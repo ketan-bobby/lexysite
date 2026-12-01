@@ -1,3 +1,4 @@
+import { OutlookBackgroundSync } from "@/components/scheduling/OutlookBackgroundSync";
 /**
  * pages/recruiter/settings.tsx — Recruiter personal settings
  *
@@ -232,6 +233,7 @@ export default function RecruiterSettings() {
               </div>
             )}
             <p className="text-xs text-muted-foreground">Calendar holds do not invite candidates. Use Lexy’s existing invitation flow for candidate emails. Disconnecting Outlook above removes both email and calendar access; it does not delete your events.</p>
+            <OutlookBackgroundSync />
           </CardContent>
         </Card>
         <CalendarPanelConsent />

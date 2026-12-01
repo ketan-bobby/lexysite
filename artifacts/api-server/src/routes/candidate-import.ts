@@ -51,9 +51,10 @@ import { ObjectStorageService } from "../lib/objectStorage.js";
 import { logger } from "../lib/logger.js";
 import { getAuthUserId } from "../lib/auth-token";
 import { findExistingCandidate } from "../lib/candidate-dedup.js";
+import { withCandidateImportDb } from "../lib/candidate-import-db";
 
 const _require = createRequire(import.meta.url);
-const pdfParse: (buf: Buffer) => Promise<{ text: string }> = _require("pdf-parse");
+const pdfParse: (buf: Uint8Array) => Promise<{ text: string }> = _require("pdf-parse");
 
 const storage = new ObjectStorageService();
 
@@ -122,7 +123,9 @@ async function extractText(file: Express.Multer.File): Promise<string> {
   const mime = file.mimetype;
 
   if (mime === "application/pdf" || name.endsWith(".pdf")) {
-    const parsed = await pdfParse(file.buffer);
+    // Give the legacy parser its own plain typed array, not a pooled Node
+    // Buffer view. Parsing must not mutate the bytes later saved to storage.
+    const parsed = await pdfParse(new Uint8Array(file.buffer));
     return parsed.text;
   }
 
@@ -227,7 +230,7 @@ router.post(
      * `tenantName`) hoping a future refactor picks them up. */
     const ImportFields = z.object({
       source: z.string().trim().min(1).max(120).optional(),
-      tenantId: z.string().trim().min(1).max(200).optional(),
+      tenantId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
       /* HRIS/ATS connectors set this to mark imports as current employees.
        * Multer gives us strings only; coerce explicitly to bool. */
       isCurrentEmployee: z.union([z.literal("true"), z.literal("1"), z.literal("false"), z.literal("0"), z.boolean()]).optional(),
@@ -268,6 +271,9 @@ router.post(
       });
     }
 
+    // The machine key has already passed. Establish ordinary, exact-tenant
+    // RLS authority rather than bypassing the unauthenticated-request guard.
+    return withCandidateImportDb(rawTenantId, async () => {
     const [tenant] = await db
       .select({ id: tenantsTable.id, name: tenantsTable.name })
       .from(tenantsTable)
@@ -303,6 +309,7 @@ router.post(
       logger.warn({ err: err.message }, "[candidate-import] Text extraction failed");
       await db.insert(candidateImportRecordsTable).values({
         batchId:      batch.id,
+        tenantId:     targetTenantId,
         fileName:     file.originalname,
         status:       "failed",
         errorMessage: `Text extraction failed: ${err.message}`,
@@ -313,6 +320,7 @@ router.post(
     if (!rawText.trim()) {
       await db.insert(candidateImportRecordsTable).values({
         batchId:      batch.id,
+        tenantId:     targetTenantId,
         fileName:     file.originalname,
         status:       "failed",
         errorMessage: "File contained no readable text",
@@ -328,6 +336,7 @@ router.post(
       logger.error({ err: err.message }, "[candidate-import] AI parse failed");
       await db.insert(candidateImportRecordsTable).values({
         batchId:      batch.id,
+        tenantId:     targetTenantId,
         fileName:     file.originalname,
         status:       "failed",
         errorMessage: `AI parsing failed: ${err.message}`,
@@ -428,6 +437,7 @@ router.post(
     if (!parsed.firstName || !parsed.lastName) {
       await db.insert(candidateImportRecordsTable).values({
         batchId:      batch.id,
+        tenantId:     targetTenantId,
         fileName:     file.originalname,
         status:       "needs_review",
         errorMessage: "Could not extract first/last name from resume",
@@ -551,6 +561,7 @@ router.post(
       logger.error({ err: err.message }, "[candidate-import] DB insert failed");
       await db.insert(candidateImportRecordsTable).values({
         batchId:      batch.id,
+        tenantId:     targetTenantId,
         fileName:     file.originalname,
         status:       "failed",
         errorMessage: err.message,
@@ -558,6 +569,7 @@ router.post(
       });
       return res.status(500).json({ error: "Failed to save candidate", detail: err.message });
     }
+    });
   },
 );
 

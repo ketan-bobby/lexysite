@@ -48,6 +48,50 @@ function decision(completed = false) {
   };
 }
 export const decisionScenarios = [
+  {
+    name: "Recorded Hold decision requires correction and preserves original review history",
+    mode: "decision",
+    initial: () => {
+      const initial = decision(true);
+      initial.wf.status = "ready";
+      const step = initial.wf.steps.at(-1);
+      step.status = "review_required";
+      step.evidence = "Original saved evidence remains available.";
+      step.humanDecision.outcome = "hold";
+      step.humanDecisionHistory = [
+        { ...step.humanDecision, outcome: "hire", reason: "Earlier reviewed hiring intent." },
+      ];
+      return initial;
+    },
+    async run({ page, posts }) {
+      await page.waitForSelector(tid("correction-open"));
+      await absent(page, tid("button-decision-hire"));
+      await absent(page, tid("input-decision-reason"));
+      await page.waitForSelector(tid("list-decision-history"));
+      assert.match(
+        await page.$eval(tid("list-decision-history"), (el) => el.textContent),
+        /Earlier reviewed hiring intent/,
+      );
+      await page.click(tid("correction-open"));
+      await page.waitForSelector(tid("correction-reason"));
+      await value(page, tid("correction-reason"), "Synthetic original intent.");
+      await page.click(tid("correction-outcome-hire"));
+      assert.equal(
+        await page.$eval(tid("correction-review"), (el) => el.disabled),
+        true,
+        "A correction reason is required even when changing Hold to Hire",
+      );
+      await fill(page, tid("correction-why"), "Independent review resolved the original concern.");
+      await page.waitForFunction(
+        (selector) => !document.querySelector(selector)?.disabled,
+        {},
+        tid("correction-review"),
+      );
+      await page.click(tid("correction-review"));
+      await page.waitForSelector(tid("correction-confirm-button"));
+      assert.equal(posts.length, 0, "Reviewing must not save or send an offer");
+    },
+  },
   ...["authority", "job approval", "current brief"].map((change) => ({
     name: `Human decision confirmation resets after losing ${change}`,
     mode: "decision",

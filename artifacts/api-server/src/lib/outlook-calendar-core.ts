@@ -9,6 +9,7 @@ export class CalendarError extends Error {
     public status: number,
     public code: string,
     message: string,
+    public providerStatus?: number,
   ) {
     super(message);
   }
@@ -37,6 +38,7 @@ export interface GraphEvent {
   attendees?: unknown[];
   hideAttendees?: boolean;
   type?: string;
+  singleValueExtendedProperties?: Array<{ id: string; value: string }>;
 }
 export type CalendarRequest = <T>(path: string, init?: RequestInit) => Promise<T>;
 
@@ -80,7 +82,7 @@ export function safeGraphPath(path: string): string {
   // Permit only that minimal identity lookup in addition to /me/ resources.
   const mailboxIdentity =
     url.pathname === "/v1.0/me" &&
-    url.searchParams.get("$select") === "id" &&
+    ["id", "id,mail,userPrincipalName"].includes(url.searchParams.get("$select") ?? "") &&
     [...url.searchParams].length === 1;
   if (
     url.origin !== "https://graph.microsoft.com" ||
@@ -108,11 +110,22 @@ async function collectEvents(request: CalendarRequest, first: string): Promise<G
       throw new CalendarError(502, "repeated_graph_page", "Outlook pagination did not advance.");
     seen.add(path);
     const result: { value: GraphEvent[]; "@odata.nextLink"?: string } = await request(path);
-    if (!Array.isArray(result.value))
+    if (!result || typeof result !== "object" || !Array.isArray(result.value))
       throw new CalendarError(
         502,
         "invalid_graph_response",
         "Outlook did not return calendar data.",
+      );
+    // A present but malformed continuation is not proof that this was the last
+    // page. In particular, false/empty/null must not turn partial reads into free time.
+    if (
+      Object.hasOwn(result, "@odata.nextLink") &&
+      (typeof result["@odata.nextLink"] !== "string" || !result["@odata.nextLink"]!.trim())
+    )
+      throw new CalendarError(
+        502,
+        "invalid_graph_page",
+        "Outlook returned incomplete calendar data.",
       );
     events.push(...result.value);
     next = result["@odata.nextLink"];

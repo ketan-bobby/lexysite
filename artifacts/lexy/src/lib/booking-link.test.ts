@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildBookingUrl, parseBookingToken, parseLinkCreated } from "./booking-link";
+import {
+  buildBookingUrl,
+  canRetainBookingUrl,
+  parseBookingToken,
+  parseLinkCreated,
+} from "./booking-link";
 
 const t = "A".repeat(43);
 test("token parsing is fragment-strict", () => {
@@ -26,4 +31,15 @@ test("created response is validated", () => {
   assert.ok(
     parseLinkCreated({ version: "v", active: true, expiresAt: "2030-01-01T00:00:00Z", token: t }),
   );
+});
+
+test("staff discard addresses after replacement, revocation or expiry", () => {
+  const now = Date.parse("2030-01-01T00:00:00Z");
+  const active = { version: "current", active: true, expiresAt: "2030-01-02T00:00:00Z" };
+  assert.equal(canRetainBookingUrl("current", active, now), true);
+  assert.equal(canRetainBookingUrl("older", active, now), false);
+  assert.equal(canRetainBookingUrl(null, active, now), false);
+  assert.equal(canRetainBookingUrl("current", { ...active, active: false }, now), false);
+  assert.equal(canRetainBookingUrl("current", { ...active, expiresAt: null }, now), false);
+  assert.equal(canRetainBookingUrl("current", active, Date.parse(active.expiresAt)), false);
 });

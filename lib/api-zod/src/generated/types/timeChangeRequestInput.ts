@@ -10,4 +10,6 @@ export interface TimeChangeRequestInput {
   confirm: boolean;
   /** @pattern ^v1_[a-f0-9]{64}$ */
   expectedVersion: string;
+  /** @maxLength 1000 */
+  availabilityNotes?: string;
 }

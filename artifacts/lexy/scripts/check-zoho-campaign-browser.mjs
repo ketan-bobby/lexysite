@@ -314,6 +314,14 @@ window.mountFixture = (connected = true) => mountZohoFixture(document.getElement
                       lastStateChangeAt: stamp,
                       needsReview: ["sending", "review_required"].includes(deliveryState),
                       delivery: "unverified",
+                      acceptanceSource:
+                        deliveryState === "sent" && receipt ? "recipient" : "unknown",
+                      attempt: "claimed",
+                      sessionEvidence: "recorded",
+                      inviteSentAt: null,
+                      holdReason: ["sending", "review_required"].includes(deliveryState)
+                        ? "Provider acceptance is unknown. The invitation remains held."
+                        : null,
                     },
                   }
                 : {}),
@@ -1656,6 +1664,9 @@ window.mountFixture = (connected = true) => mountZohoFixture(document.getElement
         assert.match(evidence, /Unknown — no confirmed acceptance/);
         assert.match(evidence, /does not prove no send/);
         assert.match(evidence, /not a confirmed send time/);
+        assert.match(evidence, /durable invitation claim remains in place/);
+        assert.match(evidence, /Verified session: session/);
+        assert.match(evidence, /Durable claim recorded/);
         assert.equal(await f.page.$eval(T("delivery-evidence-recipient"), (el) => el.open), true);
         assert.equal(
           await f.page.$$eval(`${T("delivery-evidence-recipient")} button`, (els) => els.length),

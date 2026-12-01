@@ -34,7 +34,7 @@
  */
 import { Router, type IRouter, type Request, type Response } from "express";
 import { z } from "zod";
-import { db, controlDb } from "@workspace/db";
+import { db, dbAdmin, controlDb } from "@workspace/db";
 import { jobsTable, applicationsTable, tenantsTable, usersTable, candidatesTable, candidateOutcomesTable, userNotificationsTable, jobRecruitersTable } from "@workspace/db";
 import { changeCandidateStage } from "../lib/change-candidate-stage.js";
 import { resolveLinxRequisitionTerminal, revertLinxRequisitionTerminal } from "../lib/linx-terminal.js";
@@ -699,6 +699,9 @@ router.post("/jobs", validate({ body: CreateJobBody }), async (req, res) => {
 });
 
 async function fanOutRoleOpenAlerts(jobId: string): Promise<void> {
+    // Cross-tenant, candidate-private subscription processing after an
+    // authorized publication. Never reuse the completed publisher request.
+    const db = dbAdmin;
     try {
       const [job] = await db.select({
         id: jobsTable.id, title: jobsTable.title, tenantId: jobsTable.tenantId,
@@ -960,9 +963,11 @@ router.put("/jobs/:jobId", validate({ body: UpdateJobBody }), async (req, res) =
 
   const [job] = await db.update(jobsTable)
     .set(updateData)
-    .where(eq(jobsTable.id, req.params.jobId))
+    .where(and(eq(jobsTable.id, req.params.jobId),
+      eq(jobsTable.status, existing.status),
+      eq(jobsTable.isConfidential, existing.isConfidential)))
     .returning();
-  if (!job) { res.status(404).json({ error: "Not found" }); return; }
+  if (!job) { res.status(409).json({ error: "Job changed — reload before saving" }); return; }
 
   /* Sync the join table when a roster was supplied. The roster = the whole set
      the UI sent, plus the resolved primary (so the lead is always a member). */
@@ -973,7 +978,10 @@ router.put("/jobs/:jobId", validate({ body: UpdateJobBody }), async (req, res) =
 
   const result = await jobWithCount(job);
   res.json(result);
-  if (job.status === "published" && !job.isConfidential) void fanOutRoleOpenAlerts(job.id);
+  if (job.status === "published" && !job.isConfidential
+      && (existing.status !== "published" || existing.isConfidential)) {
+    void fanOutRoleOpenAlerts(job.id);
+  }
 
   if (req.body.description && req.body.description.length > 20) {
     logger.info({ jobId: job.id }, "Job updated → re-triggering ICP agent");
@@ -1069,8 +1077,9 @@ router.patch("/jobs/:jobId/approve", validate({ body: ApproveJobBody }), async (
     }
   }
 
-  // No one may approve a work order they themselves created.
-  if (existing.createdById === user.id) {
+  // Tenant admins may approve their own work orders within the tenant ceiling above.
+  // Other approver roles still require a different reviewer.
+  if (existing.createdById === user.id && user.role !== "tenant_admin") {
     res.status(403).json({ error: "You cannot approve a work order you created. It must be reviewed by someone else." }); return;
   }
 
@@ -1239,8 +1248,11 @@ router.patch("/jobs/:jobId/publish", async (req, res) => {
     }
     const [updated] = await db.update(jobsTable)
       .set({ status: "active", updatedAt: new Date() })
-      .where(eq(jobsTable.id, req.params.jobId))
+      .where(and(eq(jobsTable.id, req.params.jobId), eq(jobsTable.status, "published")))
       .returning();
+    if (!updated) {
+      res.status(409).json({ error: "Job changed — reload before unpublishing" }); return;
+    }
     logger.info({ jobId: updated.id, by: user.id }, "Job unpublished → active");
     res.json(await jobWithCount(updated));
     return;
@@ -1252,8 +1264,11 @@ router.patch("/jobs/:jobId/publish", async (req, res) => {
   }
   const [updated] = await db.update(jobsTable)
     .set({ status: "published", updatedAt: new Date() })
-    .where(eq(jobsTable.id, req.params.jobId))
+    .where(and(eq(jobsTable.id, req.params.jobId), eq(jobsTable.status, "active")))
     .returning();
+  if (!updated) {
+    res.status(409).json({ error: "Job changed — reload before publishing" }); return;
+  }
   logger.info({ jobId: updated.id, by: user.id }, "Job published → career site");
   res.json(await jobWithCount(updated));
   void fanOutRoleOpenAlerts(updated.id);

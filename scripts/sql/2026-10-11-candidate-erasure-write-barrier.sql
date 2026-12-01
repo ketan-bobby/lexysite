@@ -43,6 +43,31 @@ DECLARE subject text; parent_ref text; prior jsonb; current_row jsonb; affected 
 BEGIN
   current_row := to_jsonb(NEW);
   IF TG_OP='UPDATE' THEN prior:=to_jsonb(OLD); END IF;
+  IF TG_TABLE_NAME='qor_interview_requests' THEN
+    -- Retain immutable replay fences. Neither relinking nor an erasure scrub
+    -- may change the employer, request identity or retry hashes.
+    IF TG_OP='UPDATE' AND
+      (current_row->'id',current_row->'tenant_id',current_row->'idempotency_hash',
+       current_row->'application_hash',current_row->'payload_hash') IS DISTINCT FROM
+      (prior->'id',prior->'tenant_id',prior->'idempotency_hash',
+       prior->'application_hash',prior->'payload_hash') THEN
+      RAISE EXCEPTION 'candidate_erased' USING ERRCODE='P0001';
+    END IF;
+    IF TG_OP='UPDATE' AND prior->>'erased_at' IS NOT NULL THEN
+      IF current_row=prior THEN RETURN NEW; END IF;
+      RAISE EXCEPTION 'candidate_erased' USING ERRCODE='P0001';
+    END IF;
+    IF current_row->>'erased_at' IS NOT NULL THEN
+      -- Exact terminal projection: every other column must be NULL. Comparing
+      -- the whole row also fails closed if future private columns are added.
+      IF TG_OP='UPDATE' AND jsonb_strip_nulls(current_row)=jsonb_build_object(
+        'id',prior->'id','tenant_id',prior->'tenant_id',
+        'idempotency_hash',prior->'idempotency_hash',
+        'application_hash',prior->'application_hash','payload_hash',prior->'payload_hash',
+        'erased_at',current_row->'erased_at','report_version',0) THEN RETURN NEW; END IF;
+      RAISE EXCEPTION 'candidate_erased' USING ERRCODE='P0001';
+    END IF;
+  END IF;
   IF TG_TABLE_NAME='candidates' THEN
     -- Authorised erasure's first anonymising UPDATE is permitted. No later
     -- update may clear its marker or rehydrate its fields.

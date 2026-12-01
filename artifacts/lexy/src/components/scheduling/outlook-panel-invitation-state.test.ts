@@ -53,6 +53,28 @@ test("receipt must match token, roster, organizer, time", () => {
   assert.ok(!samePanelReview(base, { ...base, panelRecipients: [base.panelRecipients[0]] }));
   assert.ok(!samePanelReview(base, { ...base, scheduledAt: "2035-11-01T11:00:00.000Z" }));
 });
+test("every reviewed identity and recipient is bound to the approval and receipt", () => {
+  const changes = [
+    { scheduleId: "other" },
+    { version: `v1_${"c".repeat(64)}` },
+    { recipientEmail: "other@example.invalid" },
+    { durationMinutes: 30 },
+    { approvalToken: null },
+    { panelRecipients: [{ ...base.panelRecipients[0], email: "other@example.invalid" }] },
+  ];
+  for (const change of changes) {
+    const changed = { ...base, ...change };
+    assert.equal(samePanelReview(base, changed), false, JSON.stringify(change));
+    assert.equal(
+      receiptMatchesReview(base, { ...changed, status: "accepted" }),
+      false,
+      JSON.stringify(change),
+    );
+  }
+  assert.ok(
+    samePanelReview(base, { ...base, panelRecipients: [...base.panelRecipients].reverse() }),
+  );
+});
 test("freshness", () => {
   assert.ok(isPanelReadFresh(1000, 2000));
   assert.ok(!isPanelReadFresh(1000, 1000 + 100_000));

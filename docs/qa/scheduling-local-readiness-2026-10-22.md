@@ -1,5 +1,111 @@
 # Scheduling: locally verified work and remaining builds
 
+## Candidate-selected time to controlled Outlook invitation — 2026-11-27
+
+The existing coordinator's **Invite candidate** flow is the separate external
+action after native candidate confirmation. It previews the exact recipient,
+instant (including local offset) and duration, then requires a second explicit
+**Send invitation** confirmation. Native offered-time selection still returns
+`calendarReserved: false` and `invitationSent: false`; it creates no provider
+event or invitation attempt.
+
+Candidate-only sending now requires trusted candidate confirmation evidence
+for the exact current candidate, application and proposal, not merely a
+staff-editable confirmed status. Current staff identity/scope, requisition
+approval, candidate contact/privacy rules, schedule revision and recipient are
+rechecked under locks. Calendar consent is resolved again immediately before
+the external action, and current provider availability is checked before creation.
+
+Private holds are never converted into guest meetings. A linked event blocks
+creation and directs staff to review it in Outlook. Candidate-only creation also
+shares the organizer's personal-hold/synchronization lock, so concurrent hold
+controls cannot create a competing bound event. No hold is deleted automatically.
+Panel invitations and other providers retain the shared one-attempt ledger.
+
+The committed attempt still precedes the Graph write. Lost, malformed and
+unobserved responses retain a non-retryable review state; explicit status reads
+may reconcile an exact matching provider event without another write. Native
+edits do not clear the ledger or authorize resend. Microsoft acceptance is not
+delivery, candidate RSVP or a continuing reservation. Recipient changes,
+failed refreshes, signed-in staff changes and expired times discard browser
+review; recovery never restores the previous human approval automatically.
+
+Verification:
+
+- Shared Outlook scheduling unit/route suite: **87 passed**.
+- PostgreSQL/HTTP suite: **136 of 137 passed** in the final full run. The sole
+  failure was an existing panel-directory assertion expecting an unassigned
+  interviewer to be listed. The assertion was corrected to preserve the current
+  assignment gate (assigned-member positive coverage remains in the authorization
+  unit suite), and that exact HTTP test then passed separately. This is combined
+  full-run/focused evidence, not a claimed new all-green full-suite execution.
+- The HTTP checks include the actual offered-choice → staff invitation bridge,
+  four simultaneous approvals with one provider creation, private-hold exclusion,
+  freshly busy availability, staff-only/historical candidate confirmation denial,
+  hold-operation exclusion, stale native choices, lost responses and read-only
+  reconciliation. Existing Zoom conflict fixtures now obtain genuine candidate
+  agreement instead of relying on staff-set confirmed status.
+- Candidate invitation frontend logic: **4 passed**. Strict library, API and
+  frontend typechecks passed; API build and its security guards passed on restart.
+- `pnpm run test:candidate-invitation-browser`: **7 scenarios passed** with the
+  real component/auth provider and intercepted synthetic APIs. Covered explicit
+  review/cancel/no-send, 390px double-click/receipt persistence, uncertain and
+  recipient-mismatched receipts, non-accepted outcomes, failed refresh, changed
+  recipient/staff identity and expiration. No real sign-in or Outlook call was used.
+- Both managed services started successfully. The unauthenticated coordinator
+  screenshot reached the expected sign-in screen; changed signed-in behavior was
+  checked through the mocked browser suite, not that screenshot.
+
+No new schema migration, production write, real invitation/email, interview
+model/prompt/provider configuration or billing-limit change was made. Actual
+Microsoft consent, organizer-account acceptance, invitation delivery and guest
+RSVP remain authorized environment-dependent acceptance work. Existing private
+invitation-ledger migrations/security protections are still required at rollout.
+
+## Panel-invitation regression strengthening — 2026-11-27
+
+The existing fixture-only runner and release registration were retained, without
+changing production components, approval rules or quality baselines.
+
+- Expanded browser coverage from 14 to 19 scenarios. The suite run passed 18/19;
+  the delayed-double-click case exposed a harness synchronization error: waiting
+  for Puppeteer's request event while interception deliberately held the request.
+  Synchronization now observes the intercepted POST directly, before releasing
+  its response. The targeted double-click/persistence rerun passed 1/1. All 19
+  cases were verified across these runs. The subsequent completion gate also
+  passed all 19 panel scenarios together, but failed unrelated checks; this is
+  not a claim of a passing whole-release gate.
+- Changed approval token, panel email and candidate email each invalidate an
+  already-open review. Clicking a retained obsolete confirmation cannot send;
+  a new review must show the changed recipient before the one permitted POST.
+- Both 409 and 503 GET failures now begin with approval open, discard it, and
+  require a new review even after a successful status reload.
+- Staff changes during open approval clear the reviewed organizer; late reads
+  and schedule revision changes remain covered.
+- Lost receipts and token, roster, candidate, organizer and version mismatches
+  block resend. Matching read-only recovery remains available.
+- Existing 390px reachability, recipient/organizer display, receipt persistence,
+  no automatic sending and unknown-write/remote-traffic controls remain intact.
+- Pure panel-state checks passed 5/5; release-hook checks passed 2/2, including
+  the new guard against losing the panel browser/pure-state release registration.
+- Frontend typecheck passed after rebuilding stale generated API-client
+  declarations. Formatting checks and `git diff --check` passed.
+- The broader completion check exposed stale database/Zod declarations and an
+  outdated candidate-invitation fixture. Rebuilding the declarations restored
+  the API typecheck/build guards. The candidate fixture now supplies synthetic
+  auth through the real provider and intercepts its exact auth GET; only the
+  specific shared toast script was added to its existing asset allowlist.
+  Its receipt assertion now requires the current, stronger warning against
+  claiming delivery, candidate acceptance or a continuing reservation.
+  The candidate suite passed 18/19 before that assertion correction; the
+  corrected receipt case passed 1/1. No permission or traffic-denial assertions
+  were removed.
+
+Repeat with `pnpm run test:panel-invitation-browser`. A named case can be rerun
+with `pnpm run test:panel-invitation-browser 'explicit delayed double-click'`.
+These are intercepted component regressions, not Microsoft acceptance evidence.
+No real invitation, provider call, credential or database write was used.
+
 ## Repeatable panel-invitation browser regression — 2026-10-24
 
 `pnpm run test:panel-invitation-browser` now renders the real panel invitation
@@ -130,13 +236,15 @@ passed. The metadata check additionally found and corrected an existing
 `integer` versus PostgreSQL catalog `int4` expectation for panel buffers.
 Repository-wide assisted/format gates are not claimed closed by this feature.
 
-The mock-only browser pass verified explicit review, one POST on delayed
+The original mock-only browser pass verified explicit review, one POST on delayed
 double-click, accepted receipt persistence across reload/reopen, ambiguous
 response read-only recovery, mismatched token/roster rejection, GET failure
 blocking and reachable 390px controls. A changed GET token/recipient cancelling
 an already-open review was not browser-verified; the state comparison/invalidation
-is source-reviewed and covered by pure comparison tests, not claimed as a full
-browser pass. No real account, API write or provider was exercised.
+was source-reviewed and covered by pure comparison tests, not claimed as a full
+browser pass at that point. This specific gap is now covered by the repeatable
+fixture regression above, including separate candidate and panel recipient
+changes. No real account, API write or provider was exercised.
 The final development metadata run passed all 187 checks, with ten checker
 unit tests passing.
 
@@ -614,6 +722,30 @@ Recruiter confirmation alerts are described above.
 
 ## Candidate booking-link addendum (native only)
 
+### 2026-11-27 focused verification
+
+The final native selection update now checks the booking capability's deadline
+using the database clock after asynchronous panel availability checks. Expiry
+during a panel read rolls back the status/time, action event and consumed grant
+together. The staff link control also discards its previously displayed address
+when a refreshed grant has a different version, is expired/revoked, or cannot be
+verified.
+
+Sixteen focused PostgreSQL/request-context checks passed, including the new
+expiry-during-panel-read rollback, cancellation/change-back invalidation, exact
+public proposal field allowlist, identifier-only denial and denial of calendar
+availability reads with a booking token. Eleven frontend logic checks passed;
+shared-library, frontend and API typechecks passed. These checks used a verified
+development target and isolated synthetic fixtures, with provider transports
+stubbed.
+
+The broader scheduling suite passed 133 of 134 checks before the final added
+capability check. The unrelated **panel directory contains only active
+consenting organisational staff in work-order scope** check failed its
+`unassigned-interviewer` inclusion assertion and also failed when run alone.
+This result is not a claim of full scheduling-suite readiness. No live calendar
+write, candidate email or invitation delivery was exercised.
+
 An authorized staff member can create, replace or revoke one link per pending
 human interview from the offered-times dialog. The candidate-facing page shows
 only the original proposal and currently published alternatives; a bearer
@@ -810,7 +942,25 @@ Verified:
 - A staff edit holding a real row lock is preserved. Once it commits, the
   blocked candidate compare-and-set fails instead of overwriting it.
 
-The runner requires `TEST_DEVELOPMENT_DATABASE_FINGERPRINT` and verifies it
+### Required scheduling PostgreSQL release check
+
+Run **`pnpm test:release-scheduling-postgres`** (named validation:
+`release-scheduling-postgres`) separately from `pnpm test:assisted-baseline`.
+The baseline tests the launcher's safety/status behavior without starting this
+database suite, and explicitly reports that PostgreSQL release evidence was
+**NOT RUN**. A baseline pass alone is not scheduling release approval.
+
+The release command invokes the complete existing `test:candidate-time-postgres`
+suite, without a test-name filter. It covers:
+
+- Native, offered-time and public capability confirmation.
+- Duplicate/concurrent confirmation and stale, changed, revoked or expired proposals.
+- Ordinary request-role/RLS assertions and candidate/tenant isolation.
+- Current recipient isolation, caller-only inbox reads and employer-admin fallback.
+- Event-insert rollback on all three confirmation paths and notification-insert
+  rollback of the native appointment and event.
+
+The runner requires `DATABASE_URL` plus `TEST_DEVELOPMENT_DATABASE_FINGERPRINT` and verifies the fingerprint
 before creating any schema. Obtain that non-secret, short-lived fingerprint
 through the explicit development database tool using the same query declared
 in the test. The fingerprint combines database identity and the server's
@@ -826,6 +976,56 @@ All HTTP integrations are egress-blocked except the test's own local server.
 The owned schema is dropped on teardown. The test suite is separate from the
 default baseline because it must never infer a development target from an
 arbitrary configured app connection.
+
+For the dedicated release command, absent/invalid safety configuration or
+`NODE_ENV=production` reports **NOT RUN** and exits **2**, without launching a
+database process. A mismatched fingerprint or failing suite exits **1** and is
+**FAILED**, not passed. Exit **0 / PASSED** requires the complete suite to
+succeed. Do not convert nonzero exits into successful skipped checks.
+The interactive browser fixture is disabled in this unattended command; its
+single intentional skip is not a skipped booking/notification assertion.
+
+To obtain the invocation-local fingerprint, run this exact read-only query
+through the explicitly selected **development database tool**, not a client
+using the same `DATABASE_URL` that will be tested:
+
+```sql
+SELECT md5(current_database() || ':' ||
+  (SELECT oid::text FROM pg_database WHERE datname = current_database()) ||
+  ':' || extract(epoch FROM pg_postmaster_start_time())::text) AS fingerprint;
+```
+
+Supply the result as `TEST_DEVELOPMENT_DATABASE_FINGERPRINT` for that invocation
+only. Do not commit it, persist it as a trusted default, auto-discover it from
+the target connection, or point this command at production. Server restarts
+invalidate it. The suite retains private-schema isolation without public-data
+fallback, transactional negative cases, teardown cleanup, cloned development
+RLS and the HTTP egress guard. It never needs real email or Graph traffic.
+If interrupted before teardown, review that run's exact owned schema; never
+bulk-delete fixture schemas belonging to other concurrent runs.
+
+Release-gate verification on 2026-11-27: the dedicated command passed with
+149 passing PostgreSQL/HTTP checks, zero failures and one intentional skip
+(the interactive browser fixture). The fingerprint was obtained independently
+through the explicit development database tool and supplied only for that run.
+All 11 database-free launcher tests passed, including missing configuration,
+production-mode refusal and child failure/interruption propagation. Scoped
+ESLint and diff whitespace checks passed. This is local regression evidence,
+not production or connected-provider acceptance.
+
+On the validation retry, rebuilding shared library declarations cleared the
+missing-export/type mismatches; both frontend and API typechecks passed.
+The baseline now runs `typecheck:libs` before its API check to avoid testing
+against stale declarations. The scheduling release command passed again with
+149 passing checks and the same single interactive-fixture skip, using a fresh
+independently verified development fingerprint. The 11 launcher safety checks,
+scoped lint, formatting and whitespace checks also passed.
+
+Unattended aggregate validation does not receive that invocation-local
+fingerprint and must continue to report the database gate as **NOT RUN**, not
+passed. Record the separate verified run as its evidence rather than storing a
+fingerprint in the workflow. A concurrent baseline prevented a duplicate retry
+with exit 75; that refusal is not a passing aggregate baseline result.
 
 The upgraded suite reproduced a false 404 before the fix: portal-tenant RLS
 hid an otherwise candidate-owned employer/agency schedule. Native listing and
@@ -1183,6 +1383,76 @@ The browser used synthetic users and records only; it did not test actual
 database persistence, permissions or Microsoft operations. A missing accessible
 dialog description found by that pass was added afterwards and checked by
 type/lint validation; no flow behavior changed.
+
+## Offered-time late-write and staff-authority fencing
+
+The PostgreSQL/HTTP suite now applies the actual offered-time migration to its
+owned schema, including its real erasure trigger. The reviewed barrier functions
+are rebound to that schema; request connections still use the actual middleware,
+ALS proxy and cloned development policy predicates. The offered-time table keeps
+forced RLS, no request policies and no `PUBLIC`/`lexy_app` privileges.
+
+New behavioral assertions cover:
+
+- Staff publication waiting on a schedule lock while the stored staff account is
+  suspended, marked erased, demoted to candidate, moved to another tenant or
+  deleted; primary/additional recruiter, hiring-manager and interviewer
+  assignment revocation also rejects publication. Separate waits on the staff
+  and roster rows prove those post-wait checks too.
+- Publication and candidate choice waiting on locked job, candidate or
+  application parents while approval is withdrawn, soft erasure is marked,
+  hard deletion plus a tombstone is committed, or the application is reassigned.
+  The former candidate cannot choose; publication cannot replace the old
+  candidate-bound offer using its stale version.
+- Administrative late inserts, updates and both directions of candidate
+  reparenting waiting on a candidate row. Soft erasure, tombstone-only erasure
+  and hard deletion plus tombstone each cause the actual offered-time trigger
+  to reject persistence with `candidate_erased`.
+- Direct ordinary-role SELECT/INSERT/UPDATE/DELETE all fail with insufficient
+  privilege, despite a successful administrative publication positive control.
+- Two competing publications have one winner; different competing choices
+  commit exactly one confirmation event, the winning native time, one scoped
+  staff notice, and removal of the consumed alternatives. Event insertion
+  failure restores the complete pre-choice schedule, offer, event and notice
+  state.
+
+The tests reproduced successful publication after revoked staff/recruiter access.
+The write path now reloads the stored staff identity and reconstructs scope and
+assignment predicates inside the administrative transaction after lock waits,
+holding staff and relevant additional-recruiter row locks through persistence.
+The shared staff gate also rejects an erased account.
+
+All new race cases compare the complete native schedule, offered rows,
+schedule-linked events and notices, accounting only for a deliberate competing
+interviewer edit. PostgreSQL blocking state establishes the waits; sleeps are
+only polling intervals, not evidence of a race. The fixture uses bounded
+lock/statement timeouts, bounded HTTP requests, drains pending writers before
+teardown, drops only its owned schema and verifies that namespace is gone.
+Case-local employers prevent new staff fixtures from changing unrelated alert
+recipient counts.
+
+Run the existing `test:candidate-time-postgres` command with an invocation-local
+`TEST_DEVELOPMENT_DATABASE_FINGERPRINT` obtained through the explicit development
+database tool using the suite's identity query. The existing fail-before-DDL
+target check remains required. HTTP egress is blocked except the owned harness;
+the new cases additionally assert unchanged provider-double call counters.
+No public policy, real candidate, production record, provider, email or Graph
+service is changed or contacted by these checks.
+
+Validation: the complete `test:candidate-time-postgres` run passed 184 tests
+with zero failures and one intentionally skipped opt-in browser fixture.
+The focused offered-time run passed all 41 selected tests. Shared-library
+declaration rebuild, API typecheck, scoped formatting and diff-whitespace checks
+passed; scoped lint had zero errors and the existing empty-catch warning.
+
+These are isolated development/request-role and offered-table persistence
+checks, not full destructive account erasure, installed production security,
+all delegated-management/tenant-hierarchy races or external booking acceptance.
+Soft/hard erasure markers are committed against disposable fixture subjects;
+the full erasure controller and storage cleanup are not invoked. Tombstone-only
+coverage is specifically the administrative offered-table trigger matrix, not
+a claim about the entire HTTP erasure workflow. Other provider tests in the
+full suite use doubles; this work starts no normal application workers.
 
 ## Team/live acceptance remains separate
 

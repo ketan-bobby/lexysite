@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiBase, apiFetch } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -25,6 +26,7 @@ export function TimeChangeRequest({
   const [view, setView] = useState<TimeChangeView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notes, setNotes] = useState("");
   const seq = useRef(0);
   const lock = useRef(false);
   const identity = `${staff}|${scheduleId ?? ""}|${token ?? ""}`;
@@ -79,6 +81,7 @@ export function TimeChangeRequest({
     setView(null);
     setError(null);
     setBusy(false);
+    setNotes("");
     // An old operation retains its own lock until it settles; identity guards
     // prevent its response from being shown on another schedule.
   }, [identity]);
@@ -117,6 +120,7 @@ export function TimeChangeRequest({
           : {
               confirm: true,
               expectedVersion: reviewed.version,
+              ...(!withdraw && !token ? { availabilityNotes: notes.trim() } : {}),
               ...(withdraw ? { requestId: reviewed.request!.id } : {}),
             },
         withdraw,
@@ -139,6 +143,7 @@ export function TimeChangeRequest({
       )
         throw new Error("The saved request could not be verified.");
       setView(next);
+      if (!withdraw && !staff) setNotes("");
     } catch {
       if (key === generation.current) {
         setView(null);
@@ -199,6 +204,25 @@ export function TimeChangeRequest({
                   )}
                   {!view.request.currentProposal && " · This request concerns an earlier proposal."}
                 </p>
+              )}
+              {view.request?.availabilityNotes && (
+                <p className="whitespace-pre-wrap break-words">
+                  Availability notes: {view.request.availabilityNotes}
+                </p>
+              )}
+              {!staff && !token && view.canRequest && (
+                <div className="space-y-2">
+                  <label htmlFor="time-change-availability">Availability notes (optional)</label>
+                  <Textarea
+                    id="time-change-availability"
+                    value={notes}
+                    onChange={(event) => setNotes(event.target.value)}
+                    maxLength={1000}
+                    disabled={busy}
+                    placeholder="Share suitable days, times and your time zone. Avoid sensitive personal details."
+                  />
+                  <p>{notes.length}/1000 characters · Shared with your recruiting team.</p>
+                </div>
               )}
               {!staff && !view.request && !view.canRequest && (
                 <p>

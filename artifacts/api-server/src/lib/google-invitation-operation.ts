@@ -7,7 +7,6 @@ import { eligible } from "../routes/outlook-candidate-invitations";
 import { invitationRecipientHash } from "./outlook-candidate-invitation";
 import { digest, googleStaffFailure, type GoogleStaffConfig } from "./google-staff-config";
 import { googleInvitationSnapshot } from "./google-invitation-identity";
-import { sameGoogleInvitationPanel } from "./google-invitation-panel";
 import { googleInterviewEventId, type GoogleEventDetails } from "./google-interview-event";
 import {
   googleInterviewEventChanges,
@@ -15,6 +14,8 @@ import {
 } from "./google-interview-event-changes";
 import { openGoogleCredential, sealGoogleCredential } from "./google-staff-service";
 import { googleStaffProvider } from "./google-staff-provider";
+import { sameGoogleInvitationPanel } from "./google-invitation-panel";
+import type { PreparedGooglePanelOperation } from "./google-panel-operation-availability";
 import type {
   GoogleInvitationActions,
   GoogleInvitationCaller,
@@ -63,6 +64,7 @@ export function googleInvitationOperationService(deps: {
       !g ||
       a.panelSnapshot ||
       !sameGoogleInvitationPanel(r.context.schedule.panelRevision, r.panel, g.panelSnapshot) ||
+      (r.panel && kind(r) === "cancel") ||
       a.organizerId !== caller.id ||
       a.candidateId !== r.context.candidate.id ||
       a.applicationId !== r.context.application.id ||
@@ -74,6 +76,7 @@ export function googleInvitationOperationService(deps: {
     const row = r.context;
     eligible(
       kind(r) === "cancel" ? { ...row, schedule: { ...row.schedule, status: "confirmed" } } : row,
+      true,
     );
     if (kind(r) === "reschedule" && !r.hoursAllowed) throw fail();
     if (!Array.isArray(operations(r)) || operations(r).length > 1000) throw fail();
@@ -90,8 +93,8 @@ export function googleInvitationOperationService(deps: {
       ...(r.panel
         ? {
             panelEmails: r.panel.recipients
-              .map((member) => member.email)
-              .filter((email) => email !== r.connection!.accountEmail!.trim().toLowerCase()),
+              .filter((p) => p.userId !== a.organizerId)
+              .map((p) => p.email),
           }
         : {}),
       startAt: s.scheduledAt.toISOString(),
@@ -105,17 +108,18 @@ export function googleInvitationOperationService(deps: {
       provider: "google",
       scheduleId: d.id,
       version: scheduleVersion(d),
+      connectionRevision: r.connection?.revision ?? null,
       kind: k,
       status: "unavailable",
       recipientEmail: r.context.candidate.email,
+      organizerEmail: r.connection?.accountEmail ?? null,
       ...(r.panel
         ? {
             panelRecipientEmails: r.panel.recipients
-              .map((member) => member.email)
-              .filter((email) => email !== r.connection?.accountEmail?.trim().toLowerCase()),
+              .filter((p) => p.userId !== r.attempt?.organizerId)
+              .map((p) => p.email),
           }
         : {}),
-      organizerEmail: r.connection?.accountEmail ?? null,
       previousStart: null,
       previousEnd: null,
       targetStart: k === "cancel" ? null : d.scheduledAt,
@@ -181,8 +185,13 @@ export function googleInvitationOperationService(deps: {
     r: GoogleInvitationReview,
     c: GoogleInvitationCaller,
     a: GoogleInvitationActions,
+    prepared?: PreparedGooglePanelOperation,
   ) {
     allowed(r, c);
+    if (r.panel) {
+      if (!prepared) throw fail();
+      return prepared.access(r);
+    }
     const connection = r.connection!,
       actor = { id: c.id, tenantId: c.tenantId ?? "" };
     const token = await (deps.provider ?? googleStaffProvider)(deps.config()!).refresh(
@@ -195,6 +204,25 @@ export function googleInvitationOperationService(deps: {
         sealGoogleCredential(actor, "refresh", token.refreshToken),
       );
     return token.accessToken;
+  }
+  async function prepare(r: GoogleInvitationReview, c: GoogleInvitationCaller) {
+    if (!r.panel) return undefined;
+    if (!deps.store.preparePanelAvailability) throw fail();
+    return deps.store.preparePanelAvailability(c, r);
+  }
+  async function available(
+    r: GoogleInvitationReview,
+    token: string,
+    d: GoogleEventDetails,
+    source: GoogleObservedEvent,
+    prepared?: PreparedGooglePanelOperation,
+  ) {
+    if (r.panel) {
+      if (!prepared) throw fail();
+      await prepared.check(r, d, source);
+    } else {
+      await events.available(token, d, { source, email: d.organizerEmail });
+    }
   }
   async function revoke(error: unknown, c: GoogleInvitationCaller, r: GoogleInvitationReview) {
     if (
@@ -218,6 +246,7 @@ export function googleInvitationOperationService(deps: {
       acceptedAt: op.acceptedAt ? new Date(op.acceptedAt) : null,
       previousStart: new Date(op.previousStart),
       previousEnd: new Date(op.previousEnd),
+      sourceEtag: op.sourceEtag,
       targetStart: op.targetStart ? new Date(op.targetStart) : null,
       targetEnd: op.targetEnd ? new Date(op.targetEnd) : null,
       meetUrl: op.kind === "cancel" ? null : r.attempt!.googleSnapshot!.meetUrl,
@@ -244,6 +273,7 @@ export function googleInvitationOperationService(deps: {
         return base(original);
       }
       try {
+        const prepared = await prepare(original, c);
         return await deps.store.run(
           c,
           original,
@@ -251,7 +281,7 @@ export function googleInvitationOperationService(deps: {
             allowed(r, c);
             let last = operations(r).at(-1);
             if (last?.kind === "cancel" && last.acceptedAt) return accepted(r, last);
-            const token = await access(r, c, a),
+            const token = await access(r, c, a, prepared),
               remote = await events.observe(token, details(r));
             if (last && !last.acceptedAt) {
               if (
@@ -308,15 +338,9 @@ export function googleInvitationOperationService(deps: {
       const input = parsed.data,
         original = await deps.store.read(c, id);
       allowed(original, c);
-      // Preparation may durably rotate credentials; never do that through an
-      // independent connection while this operation holds panel/grant locks.
-      const panel =
-        original.panel && input.kind === "reschedule"
-          ? await deps.store.preparePanelAvailability?.(c, original)
-          : undefined;
-      if (original.panel && input.kind === "reschedule" && !panel) throw fail();
       let intent: { review: GoogleInvitationReview; op: GoogleInvitationOperation };
       try {
+        const prepared = await prepare(original, c);
         intent = await deps.store.run(
           c,
           original,
@@ -325,14 +349,13 @@ export function googleInvitationOperationService(deps: {
             const last = operations(r).at(-1);
             if ((last && !last.acceptedAt) || last?.kind === "cancel" || !a.appendOperation)
               throw fail();
-            const token = panel ? panel.access(r) : await access(r, c, a),
+            const token = await access(r, c, a, prepared),
               d = details(r),
               source = await events.observe(token, d);
             approve(r, c, source, input, last?.id ?? null);
             if (input.kind === "reschedule") {
               if (source.startAt === d.startAt && source.endAt === d.endAt) throw fail();
-              await events.available(token, d);
-              await panel?.check(r, d, source);
+              await available(r, token, d, source, prepared);
             }
             approve(r, c, source, input, last?.id ?? null);
             if (Date.parse(input.reviewExpiresAt) - now().getTime() < 60000) throw fail();
@@ -362,6 +385,7 @@ export function googleInvitationOperationService(deps: {
         throw error;
       }
       try {
+        const prepared = await prepare(intent.review, c);
         return await deps.store.run(
           c,
           intent.review,
@@ -376,7 +400,7 @@ export function googleInvitationOperationService(deps: {
             )
               throw fail();
             allowed(r, c);
-            const token = panel ? panel.access(r) : await access(r, c, a),
+            const token = await access(r, c, a, prepared),
               d = details(r),
               source = await events.observe(token, d);
             approve(r, c, source, input, op.priorId);
@@ -386,8 +410,7 @@ export function googleInvitationOperationService(deps: {
             )
               throw fail();
             if (op.kind === "reschedule") {
-              await events.available(token, d);
-              await panel?.check(r, d, source);
+              await available(r, token, d, source, prepared);
               approve(r, c, source, input, op.priorId);
               const receipt = await events.reschedule(token, d, source, op.id);
               await a.finishOperation(op.id, receipt);

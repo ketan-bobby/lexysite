@@ -1,5 +1,13 @@
 # Lexy documentation and IT acceptance pack
 
+**Latest development release check — November 25:** read
+[the release-check report](../qa/release-check-2026-11-25.md).
+The consolidated invocation passed **68/69 checks**; its only failure was a
+Google panel fixture setup timeout. That exact scenario passed unchanged on a
+focused rerun. The original run remains failed, not relabelled 69/69. API and
+frontend tests, types, build/security guards, lint and formatting passed.
+This is evidence for controlled team acceptance, not production approval.
+
 **Current acceptance checklist:** use
 [the remaining team acceptance checklist](remaining-acceptance-2026-11-14.md)
 and its [editable execution sheet](remaining-acceptance-2026-11-14.csv).

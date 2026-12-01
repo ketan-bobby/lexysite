@@ -5,6 +5,7 @@
  * Lexy AI Hiring Platform API
  * OpenAPI spec version: 0.1.0
  */
+import type { AtsStageObservation } from "./atsStageObservation";
 import type { AtsStageOwnershipStateStatus } from "./atsStageOwnershipStateStatus";
 
 export interface AtsStageOwnershipState {
@@ -19,4 +20,5 @@ export interface AtsStageOwnershipState {
   declaredAt: string | null;
   canClaim: boolean;
   canRelease: boolean;
+  stageObservation?: AtsStageObservation;
 }

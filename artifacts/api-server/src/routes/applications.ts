@@ -49,6 +49,7 @@ import {
 import { eq, count, desc, and, inArray } from "drizzle-orm";
 import { changeCandidateStage } from "../lib/change-candidate-stage.js";
 import { AtsStageOwnershipConflict, assertNativeStageOwner, lockAtsStageOwner } from "../lib/ats-stage-owner";
+import { atsStageOwnershipErrorHandler } from "../middlewares/ats-stage-ownership";
 import { orchestrator } from "../lib/agents/orchestrator";
 import { logger } from "../lib/logger";
 import { recruiterLinkOrigin } from "../lib/sourcing-origin";
@@ -951,11 +952,5 @@ router.put(
   },
 );
 
-router.use((error: unknown, _req: import("express").Request, res: import("express").Response, next: import("express").NextFunction) => {
-  if (error instanceof AtsStageOwnershipConflict) {
-    res.status(409).json({error:error.message,code:error.code});
-    return;
-  }
-  next(error);
-});
+router.use(atsStageOwnershipErrorHandler);
 export default router;

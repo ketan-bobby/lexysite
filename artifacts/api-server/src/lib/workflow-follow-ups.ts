@@ -5,7 +5,7 @@
  * are released. No model generation, invitation links or token rotation.
  */
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   dbAdmin,
@@ -19,6 +19,7 @@ import {
   outreachEnrollmentsTable as enrollments,
   outreachStepMessagesTable as stepMessages,
   outreachCampaignsTable as campaigns,
+  outreachRepliesTable as replies,
   tenantAiBrandProfilesTable,
 } from "@workspace/db";
 import type { WorkflowFollowUpInput } from "@workspace/api-zod";
@@ -250,7 +251,9 @@ async function ready(handle: Handle, scope: WorkflowScope, workflowId: string, a
     )
   )
     fail("A follow-up has an unresolved outcome. Do not resend.");
-  const [negative] = await handle
+  // Any recorded reply ends a check-in sequence, including Interested and
+  // unclassified replies. Invitation authority is a separate workflow gate.
+  const [reply] = await handle
     .select({ id: messages.id })
     .from(messages)
     .leftJoin(sources, eq(sources.id, messages.candidateId))
@@ -265,11 +268,47 @@ async function ready(handle: Handle, scope: WorkflowScope, workflowId: string, a
             eq(sources.normalizedCandidateId, wf.candidateId),
           ),
         ),
-        eq(messages.replySentiment, "negative"),
+        or(
+          isNotNull(messages.repliedAt),
+          isNotNull(messages.replySentiment),
+          eq(messages.status, "replied"),
+        ),
       ),
     )
     .limit(1);
-  if (negative) fail("Candidate declined contact; follow-up is held.");
+  if (reply) fail("Candidate replied or declined contact; follow-up is held.");
+  // Campaign replies have their own durable store, and need not update an
+  // outreach_messages row. Check both the reply and enrollment stop receipt.
+  const [stopped] = await handle
+    .select({ id: enrollments.id })
+    .from(enrollments)
+    .innerJoin(campaigns, eq(campaigns.id, enrollments.campaignId))
+    .leftJoin(sources, eq(sources.id, enrollments.candidateId))
+    .leftJoin(
+      replies,
+      and(eq(replies.enrollmentId, enrollments.id), eq(replies.campaignId, campaigns.id)),
+    )
+    .where(
+      and(
+        eq(enrollments.tenantId, scope.tenantId),
+        eq(campaigns.tenantId, scope.tenantId),
+        or(eq(enrollments.jobId, scope.jobId), eq(campaigns.jobId, scope.jobId)),
+        or(
+          eq(enrollments.candidateId, wf.candidateId),
+          and(
+            eq(sources.tenantId, scope.tenantId),
+            eq(sources.normalizedCandidateId, wf.candidateId),
+          ),
+        ),
+        or(
+          isNotNull(replies.id),
+          isNotNull(enrollments.repliedAt),
+          inArray(enrollments.status, ["replied", "stopped"]),
+        ),
+      ),
+    )
+    .limit(1);
+  if (stopped) fail("Candidate replied or campaign contact stopped; follow-up is held.");
   const [brand] = await handle
     .select()
     .from(tenantAiBrandProfilesTable)

@@ -132,3 +132,60 @@ This adds an active-admin-to-interviewer role transition, not every possible
 role or requisition reassignment. It is not proof of cross-customer isolation,
 production cookies/proxy configuration, live Zoho/calendar/meeting providers,
 real offer delivery, or crash recovery when the ownership journal is lost.
+
+## Active-role proof tightened and rerun — 2026-11-28
+
+**PASS**, using the independently verified development database and a fresh
+isolated employer. The existing role-change scenario was already implemented;
+this rerun strengthened its evidence rather than changing application gates:
+
+- Both real password logins must resolve to the exact fixture user, employer
+  and initial tenant-admin role, with distinct HTTP-only session cookies.
+  Browser API requests carrying bearer authorization are refused by the test.
+- Before the change, both sessions must receive the exact expected workflow
+  IDs, candidate IDs/names and job ID from the list, cursor page and selected
+  detail. After the change, the retained admin must still receive those exact
+  payloads, not just a successful status.
+- The retained admin's native `PATCH /api/users/:userId` changes only the peer's
+  role to interviewer. The response and final database read confirm that the
+  peer remains active; the retained account remains an active tenant admin.
+- The peer's original cookie is checked unchanged after the privacy check.
+  Native `auth/me` still returns its exact identity and interviewer role both
+  immediately after the change and after cached content disappears.
+- Each denied list/cursor/detail response must be 403 with only error metadata;
+  no synthetic candidate names or fixture resource identifiers may appear.
+- A main-frame navigation counter and unchanged `performance.timeOrigin`
+  explicitly prove that cached rows and detail disappear without a navigation
+  or page reload. No query-cache manipulation or substituted responses are used.
+
+Command exercised once:
+
+```sh
+pnpm run test:offer-session-access --scenario=role-change --development-fingerprint=<independently-verified-development-fingerprint>
+```
+
+The native browser runner exited 0. Its `finally` cleanup removed the exact
+business records and both staff accounts and marked the ownership journal
+cleaned. An independent development SQL read for the exact recorded employer
+confirmed zero tenants, staff, jobs, candidates, applications, workflows,
+journeys, outcomes and fees. No controlled offers were created or sent.
+
+This run served the complete native `app.ts` middleware/router assembly in a
+temporary local test process, rather than starting `index.ts` and its background
+schedulers. The server had the test HTTP egress guard preloaded, exited cleanly
+with code 0, and made no provider requests. The ordinary Lexy frontend ran in
+its managed development workflow. This proves the native application and browser
+cookie path locally, not production bootstrap, cookies or proxy configuration.
+
+Synthetic screenshots, excluded from Git, are under
+`generated-artifacts/offer-session-access/offer_session_acb00d0f-66c6-4b73-a86b-d8ac1975e406/`:
+`before-revocation.jpg`, `revoked-session-hidden.jpg` and
+`authorized-session-retained.jpg`. The hidden-state image was inspected and
+shows no candidate rows or detail, with the access-denied and cached-details-hidden
+messages visible.
+
+All 12 pure journal/command guard tests, changed-source ESLint, formatting,
+browser-driver syntax and patch whitespace checks passed. The suspension and
+process-interruption browser/integration scenarios were not rerun; their earlier
+evidence and the limits above remain separate. No production or real staff data,
+LLM configuration, authorization logic or UI runtime logic was changed.

@@ -141,12 +141,24 @@ test("events require recipient, version, attempt and provider message identity",
     { offerId: randomUUID() },
     { version: 2 },
     { attemptId: randomUUID() },
-    { messageId: "another-message" },
     { recipients: ["someone-else@example.invalid"] },
   ]) {
     assert.equal(applyOfferProviderEvent(offer, { ...event(), ...change }), null);
   }
   assert.equal(applyOfferProviderEvent({ ...offer, status: "approved" }, event()), null);
+});
+test("contradictory signed receipts stay held without overwriting original receipts or responses", () => {
+  for (const status of ["sending", "send_uncertain", "sent", "accepted", "declined"] as const) {
+    const original = { ...offer, status };
+    const conflict = { ...event(), messageId: "another-message" };
+    const held = applyOfferProviderEvent(original, conflict)!;
+    assert.equal(held.status, status === "sent" ? "send_uncertain" : status);
+    assert.equal(held.deliveryReceiptId, original.deliveryReceiptId);
+    assert.equal(held.tokenHash, original.tokenHash);
+    assert.deepEqual(held.terms, original.terms);
+    assert.deepEqual(held.conflictingDeliveryReceiptIds, ["another-message"]);
+    assert.equal(applyOfferProviderEvent(held, conflict), null);
+  }
 });
 test("delivery never changes human approval, responses, terms, tokens or uncertainty", () => {
   for (const status of [

@@ -25,6 +25,7 @@ import { getLatestPeerSnapshot } from "./peer-percentile.js";
 import { awardAchievements } from "./achievement-engine.js";
 import { PLATFORM_READ_EXEMPTION, platformReadExemption } from "./platform-pool-read.js";
 import { getViewerPrivacySeal, countSealedRecruiterViews } from "./viewer-privacy.js";
+import { currentRoleOpenEvents } from "./role-alert-policy";
 
 const PORTAL_URL =
   process.env.CANDIDATE_PORTAL_URL ??
@@ -215,19 +216,6 @@ export async function runWeeklyDigest(): Promise<{ sent: number; skipped: number
         gte(candidateActionEventsTable.createdAt, sevenDaysAgo),
       ));
 
-    /* Target-company role opens in the last 7 days — brochure example digest
-       line ends with "1 new target-company role opened". Same event-type the
-       engagement endpoint already records when a tenant opens a job that
-       matches one of the candidate's saved target companies. */
-    const [{ count: roleOpens7d = 0 } = {}] = await db
-      .select({ count: sql<number>`COUNT(*)::int` })
-      .from(candidateActionEventsTable)
-      .where(and(
-        eq(candidateActionEventsTable.candidateId, cand.id),
-        eq(candidateActionEventsTable.eventType, "role_open_at_target"),
-        gte(candidateActionEventsTable.createdAt, sevenDaysAgo),
-      ));
-
     /* Pull badges earned in last 7 days (includes newlyEarned) for the digest. */
     const recentBadges = await db
       .select()
@@ -237,6 +225,11 @@ export async function runWeeklyDigest(): Promise<{ sent: number; skipped: number
         gte(candidateAchievementsTable.earnedAt, sevenDaysAgo),
       ));
 
+    const peer = await getLatestPeerSnapshot(cand.id);
+    // Resolve role disclosures last, against current publication/subscription,
+    // rather than counting historical payloads retained before withdrawal.
+    const roleOpens7d = (await currentRoleOpenEvents(cand.id, sevenDaysAgo)).length;
+
     /* Skip empty digests — nothing meaningful happened this week. */
     if (
       recruiterViews7d === 0 &&
@@ -244,8 +237,6 @@ export async function runWeeklyDigest(): Promise<{ sent: number; skipped: number
       mocksCompleted7d === 0 &&
       roleOpens7d === 0
     ) { skipped++; continue; }
-
-    const peer = await getLatestPeerSnapshot(cand.id);
 
     const payload: DigestPayload = {
       firstName: cand.firstName ?? "there",

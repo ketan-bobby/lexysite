@@ -12,6 +12,14 @@ import {
 } from "../lib/zoom-meeting-service";
 import { zoomProviderError } from "../lib/zoom-provider";
 import {
+  GetStaffZoomMeetingResponse,
+  ReviewStaffZoomMeetingResponse,
+  ApproveStaffZoomMeetingResponse,
+  ReviewStaffZoomRecoveryResponse,
+  ApproveStaffZoomRecoveryResponse,
+  GetCandidateZoomLinkResponse,
+} from "@workspace/api-zod";
+import {
   zoomMeetingRecovery,
   zoomRecoveryReview,
   zoomRecoveryApproval,
@@ -77,7 +85,8 @@ export function staffZoomLinksRouter(
       try {
         const caller = await deps.caller(getAuthUserId(req));
         const id = String(req.params.scheduleId);
-        if (kind === "read") return res.json(await deps.meetings.read(caller, id));
+        if (kind === "read")
+          return res.json(GetStaffZoomMeetingResponse.parse(await deps.meetings.read(caller, id)));
         const parsed = (kind === "review" ? zoomMeetingReview : zoomMeetingApproval).safeParse(
           req.body,
         );
@@ -87,8 +96,12 @@ export function staffZoomLinksRouter(
             .json({ code: "zoom_request_invalid", error: "Invalid Zoom meeting request." });
         return res.json(
           kind === "review"
-            ? await deps.meetings.review(caller, id, zoomMeetingReview.parse(parsed.data))
-            : await deps.meetings.approve(caller, id, zoomMeetingApproval.parse(parsed.data)),
+            ? ReviewStaffZoomMeetingResponse.parse(
+                await deps.meetings.review(caller, id, zoomMeetingReview.parse(parsed.data)),
+              )
+            : ApproveStaffZoomMeetingResponse.parse(
+                await deps.meetings.approve(caller, id, zoomMeetingApproval.parse(parsed.data)),
+              ),
         );
       } catch (error) {
         const safe = error instanceof CalendarError ? error : zoomProviderError();
@@ -112,8 +125,12 @@ export function staffZoomLinksRouter(
             .json({ code: "zoom_request_invalid", error: "Invalid recovery request." });
         return res.json(
           approve
-            ? await deps.recovery.approve(caller, id, zoomRecoveryApproval.parse(parsed.data))
-            : await deps.recovery.review(caller, id, zoomRecoveryReview.parse(parsed.data)),
+            ? ApproveStaffZoomRecoveryResponse.parse(
+                await deps.recovery.approve(caller, id, zoomRecoveryApproval.parse(parsed.data)),
+              )
+            : ReviewStaffZoomRecoveryResponse.parse(
+                await deps.recovery.review(caller, id, zoomRecoveryReview.parse(parsed.data)),
+              ),
         );
       } catch (error) {
         const safe = error instanceof CalendarError ? error : zoomProviderError();
@@ -135,7 +152,7 @@ export function staffZoomLinksRouter(
         res.status(404).json({ error: "Appointment not found." });
         return;
       }
-      res.json(result);
+      res.json(GetCandidateZoomLinkResponse.parse(result));
     } catch {
       res.status(503).json({ error: "Meeting details unavailable. Please try again." });
     }

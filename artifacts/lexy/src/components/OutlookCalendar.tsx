@@ -21,6 +21,7 @@ import { Calendar, Loader2 } from "lucide-react";
 import { useToast } from "@workspace/react-hooks/use-toast";
 import { Link } from "wouter";
 import { useAuth } from "@/lib/auth-context";
+import { OutlookBackgroundSync } from "@/components/scheduling/OutlookBackgroundSync";
 import {
   calendarActionInput,
   readCalendarReceipt,
@@ -127,6 +128,13 @@ export function OutlookAvailabilityCard({
           interviewers or send invitations. Times use your browser’s time zone:{" "}
           {Intl.DateTimeFormat().resolvedOptions().timeZone}.
         </p>
+        {onChooseSlot && (
+          <p className="text-sm text-muted-foreground">
+            Choosing here opens a draft, not a candidate booking. Save the pending interview, then
+            use <strong>Offer times</strong> and <strong>Create link</strong> to approve exactly
+            which times the candidate may book.
+          </p>
+        )}
         {connection.isError ? (
           <p role="alert">
             Connection status could not be loaded.{" "}
@@ -422,12 +430,16 @@ export function OutlookScheduleControls({
             <DialogTitle>Outlook interview hold</DialogTitle>
             <DialogDescription>
               Manage a private hold in your own calendar. No candidate or guest emails are sent.
-              Native schedule buttons do not automatically update Outlook. Use these controls to
-              keep both aligned. Outlook changes are pulled only with “Use Outlook timing”—not in
-              the background.
+              Explicit timing controls remain available. Optional background synchronization below
+              applies only to enrolled personal holds, never candidate invitations.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
+            <OutlookBackgroundSync
+              scheduleId={shown.id}
+              version={shown.version}
+              onUpdate={onUpdate}
+            />
             <p className="text-sm">
               Lexy: {localTime(shown.scheduledAt)} · {shown.durationMinutes} minutes
             </p>

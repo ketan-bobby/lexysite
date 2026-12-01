@@ -132,6 +132,7 @@ const state = (c: Context): AtsCandidateProfileState => ({
   canImport: c.canImport,
   candidateId: c.link?.candidateId ?? null,
   importedAt: c.link?.importedAt ?? null,
+  receipt: c.link ? { id: c.link.id, fields: c.link.fields, importedBy: c.link.importedBy } : null,
 });
 function versions(c: Context, i: AtsCandidateProfileInput) {
   if (!c.canImport)
@@ -243,16 +244,35 @@ export async function controlAtsCandidateProfile(
     let p: CandidateProfile;
     try {
       const connectionId = before.a.binding.connectionId;
-      if (!(await boundedAtsRead(gateway.connections())).some((c) => c.id === connectionId))
-        throw new Error("Connection unavailable");
-      const [job, application, candidate] = await boundedAtsRead(
-        Promise.all([
-          gateway.read(connectionId, `/v3/jobs?ids=${before.r.externalJobId}`),
-          gateway.read(connectionId, `/v3/applications?ids=${before.r.externalApplicationId}`),
-          gateway.read(connectionId, `/v3/candidates?ids=${before.identity.externalCandidateId}`),
-        ]),
-      );
+      const deadline = Date.now() + 25_000;
+      const check = async () => {
+        const current = await context(dbAdmin, s, workflowId, recordId, visible);
+        versions(current, i);
+        if (
+          tokenScope(before, s, workflowId, i.includeProfessional) !==
+          tokenScope(current, s, workflowId, i.includeProfessional)
+        )
+          throw new WorkflowConflict("ATS identity changed. Review again.");
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error("Profile read timed out");
+        if (
+          !(await boundedAtsRead(gateway.connections(), Math.min(10_000, remaining))).some(
+            (c) => c.id === connectionId,
+          )
+        )
+          throw new Error("Connection unavailable");
+      };
+      const read = async (path: string) => {
+        await check();
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error("Profile read timed out");
+        return boundedAtsRead(gateway.read(connectionId, path), Math.min(10_000, remaining));
+      };
+      // Validate each relationship before reading more personal information.
+      // A revoked grant or malformed job/application stops subsequent reads.
+      const job = await read(`/v3/jobs?ids=${before.r.externalJobId}`);
       previewJob(job, before.r.externalJobId);
+      const application = await read(`/v3/applications?ids=${before.r.externalApplicationId}`);
       const apps = previewApplications(application, before.r.externalJobId);
       if (
         apps.length !== 1 ||
@@ -260,8 +280,11 @@ export async function controlAtsCandidateProfile(
         apps[0].candidateId !== before.identity.externalCandidateId
       )
         throw new Error("Identity changed");
+      const candidate = await read(`/v3/candidates?ids=${before.identity.externalCandidateId}`);
       p = candidateProfile(candidate, before.identity.externalCandidateId, i.includeProfessional);
-    } catch {
+      await check();
+    } catch (error) {
+      if (error instanceof WorkflowConflict) throw error;
       throw new WorkflowConflict(
         "The selected public ATS profile is unavailable or cannot be imported. No profile was saved.",
         503,

@@ -288,9 +288,10 @@ export function WorkflowAtsPreview({
       >
         <p className="font-medium">Imported records</p>
         <p className="text-muted-foreground">
-          Saved metadata from the original import or a later successful check. There is no automatic
-          or background sync; explicit, read-only refreshes of one or selected records only update
-          the saved metadata here. The remote job stays authoritative; stages here are not editable.
+          Saved metadata from the original import or a later successful check. Refresh manually, or
+          have an employer admin explicitly approve a bounded schedule below. Scheduled checks
+          continue after this page closes; they are not account-wide sync. The remote job stays
+          authoritative; stages here are not editable.
         </p>
         <WorkflowAtsRefreshSchedule
           key={`${jobId}|${workflowId}|${bindingRevision}|${workflowRevision}`}

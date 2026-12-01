@@ -265,8 +265,8 @@ export function GoogleInterviewInvitation({ schedule }: { schedule: Schedule }) 
               saved Google panel members shown below. Nothing is sent until you review and confirm.
             </DialogDescription>
             <p className="text-xs text-muted-foreground">
-              {shown?.panelRecipientEmails
-                ? "After saving a time change or cancellation in Lexy, use Update Google or Cancel in Google to review every recipient and approve the change to the existing event. Panel membership changes need separate review; do not send a replacement invitation. Changed or uncertain receipts cannot authorize recording import."
+              {shown?.panelRecipientEmails?.length
+                ? "Panel updates and cancellations through Lexy are not supported. Check the existing event in Google Calendar; do not send a replacement invitation. Changed or uncertain receipts cannot authorize recording import."
                 : "Later edits or cancellations in Lexy do not automatically update Google. After saving the change in Lexy, use Update Google (or Cancel in Google) on the schedule to review it; do not send a replacement invitation."}
             </p>
           </DialogHeader>

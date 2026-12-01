@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeEvaluation, type EvaluationContent } from "./evaluation-synthesis";
+import {
+  mergeEvaluation,
+  evaluationClaimReview,
+  type EvaluationContent,
+} from "./evaluation-synthesis";
 import {
   EvaluationReviewEditsSchema,
   readEvaluationReviewEdits,
@@ -26,6 +30,7 @@ test("human narrative edits cannot erase server-derived assessment quality gaps"
   );
   const merged = mergeEvaluation(aiContent, edits, ["problem_solving"], source);
   assert.deepEqual(merged.riskAssessment.concerns, [warning]);
+  assert.deepEqual(merged.assessmentQualityWarnings, [warning]);
   assert.deepEqual(merged.recommendation, aiContent.recommendation);
 });
 const content: EvaluationContent = {
@@ -180,4 +185,29 @@ test("missing evidence cannot coexist with a scored competency", () => {
   const comp = mergeEvaluation(content, sealed, ["problem_solving"], binding).competencies[0];
   assert.equal(comp.score, null);
   assert.equal(comp.insufficientEvidence, true);
+});
+
+test("claim review follows the merged narrative and never carries stale AI support into edits", () => {
+  const original = { ...content, executiveSummary: "Built payment APIs using TypeScript" };
+  const source = { ...binding, aiContent: original };
+  const captured = [{ questionId: "q1", answer: "I built payment APIs using TypeScript" }];
+  const originalReview = evaluationClaimReview(original, captured, "s1");
+  assert.equal(
+    originalReview.claims.find((c) => c.field === "executiveSummary")?.status,
+    "candidate_statement",
+  );
+  const edits = sealEvaluationReviewEdits(
+    source,
+    {
+      executiveSummary: "Led a Kubernetes migration for a multinational team",
+    },
+    "staff-a",
+  );
+  const merged = mergeEvaluation(original, edits, ["problem_solving"], source);
+  const review = evaluationClaimReview(merged, captured, "s1");
+  const edited = review.claims.find((c) => c.field === "executiveSummary")!;
+  assert.equal(edited.status, "unsupported");
+  assert.deepEqual(edited.answers, []);
+  assert.equal(merged.claimEvidenceReview, undefined); // derived on read, not stored/merged
+  assert.equal(original.executiveSummary, "Built payment APIs using TypeScript");
 });

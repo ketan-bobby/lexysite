@@ -38,6 +38,8 @@ test("handoff audit binds public, enforces read-only mode and returns minimized 
   assert.equal(report.targetEnvironment, "not-independently-attested");
   assert.deepEqual(report.checks, complete());
   assert.equal(client.calls[0].text, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  assert.ok(client.calls.some((c) => c.text === "SET LOCAL statement_timeout = '10s'"));
+  assert.ok(client.calls.some((c) => c.text === "SET LOCAL lock_timeout = '2s'"));
   assert.equal(client.calls.at(-1).text, "ROLLBACK");
   assert.deepEqual(client.calls.find((c) => c.params)?.params, ["public"]);
   assert.doesNotMatch(handoffSchemaInspection(), /\b(?:BEGIN|COMMIT|ROLLBACK)\b/);
@@ -51,6 +53,7 @@ test("failed checks block release; missing, duplicate, unexpected and untyped ro
     [],
     complete().slice(1),
     [...complete(), complete()[0]],
+    [...complete(), { name: "unexpected", passed: true }],
     complete().map((r, i) => (i ? r : { ...r, name: "unexpected" })),
     complete().map((r, i) => (i ? r : { ...r, passed: "true" })),
     complete().map((r, i) => (i ? r : { ...r, passed: null })),
@@ -58,6 +61,39 @@ test("failed checks block release; missing, duplicate, unexpected and untyped ro
     const client = fixture({ rows });
     await assert.rejects(checkZohoHandoffSchema(client), /invalid handoff metadata/);
     assert.equal(client.calls.at(-1).text, "ROLLBACK");
+  }
+});
+test("CLI bounds driver waits and cleans up every transaction failure without leaking details", async () => {
+  for (const failure of ["BEGIN", "SET LOCAL", "SHOW", "WITH", "ROLLBACK"]) {
+    const client = fixture();
+    const query = client.query;
+    client.query = async (text, params) => {
+      if (text.startsWith(failure)) {
+        client.calls.push({ text, params });
+        throw Error(`PRIVATE_${failure}_DETAILS`);
+      }
+      return query(text, params);
+    };
+    const errors = [];
+    let options;
+    const code = await runZohoHandoffAudit({
+      args: [],
+      env: { DATABASE_URL: "not-a-real-credential" },
+      createClient: (config) => {
+        options = config;
+        return client;
+      },
+      output: () => assert.fail("a failed transaction must not report success"),
+      error: (message) => errors.push(message),
+    });
+    assert.equal(code, 2, failure);
+    assert.equal(options.connectionTimeoutMillis, 5000);
+    assert.equal(options.statement_timeout, 10000);
+    assert.equal(options.query_timeout, 12000);
+    assert.equal(options.idle_in_transaction_session_timeout, 15000);
+    assert.equal(client.calls.at(-2).text, "ROLLBACK");
+    assert.equal(client.calls.at(-1), "end");
+    assert.doesNotMatch(errors.join(" "), /PRIVATE_|not-a-real-credential/);
   }
 });
 test("read-only and driver failures roll back without continuing the audit", async () => {

@@ -7,6 +7,11 @@ accepted it. Do not mark an unchecked item complete from a mocked result.
 
 ## 1. Local release checks
 
+- [ ] Run the separate [Outlook candidate-invitation browser regression](../qa/outlook-invitation-browser.md)
+      with `pnpm test:outlook-invitation-browser`. It is also a required
+      `outlook-invitation-browser` release-gate step; synthetic results are not
+      evidence of actual Microsoft delivery.
+
 - [x] Repository `format` workflow passes without added ignore rules.
 - [x] Repository `assisted-baseline` workflow finishes with every required
       check passing. An incomplete progress report is not a pass.
@@ -38,8 +43,13 @@ Both new guarded commands and all 43 gate-plumbing/checker tests passed
 independently. This is not a claim of a freshly completed 44-group run; keep the
 expanded-gate release item below open until that complete run is recorded.
 
-- [x] New isolated browser command passes all 14 panel-invitation scenarios.
+- [x] Isolated panel-invitation coverage now verifies 19 scenarios, including
+      changed token/candidate/panel recipients during open approval. See the
+      [latest focused evidence](../qa/scheduling-local-readiness-2026-10-22.md#panel-invitation-regression-strengthening--2026-11-27)
+      for the suite run and targeted rerun.
 - [x] Panel-state tests are included in the frontend release manifest.
+- [x] A release-hook regression protects the required browser command, guarded
+      package scripts and pure panel-state test registration.
 - [ ] Complete expanded gate is run for the actual release.
 
 The subsequent Google read-only pilot adds another required browser step and

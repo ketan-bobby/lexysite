@@ -95,6 +95,8 @@ export function createStaffApi(initial = statuses.connected) {
     };
     if (p === "/api/google-calendar/me" && method === "GET") {
       s.gets++;
+      const fail = await take("status");
+      if (fail) return reply({ error: "Synthetic status failure." }, fail);
       return reply(clone(s.status));
     }
     assert.equal(method, "POST", "Unexpected Google staff method");
@@ -136,7 +138,7 @@ export function createStaffApi(initial = statuses.connected) {
         revision: body.revision,
         startAt: body.startAt,
         endAt: end,
-        checkedAt: "2035-10-01T09:30:00.000Z",
+        checkedAt: new Date().toISOString(),
         status: "free",
         reserved: false,
         invitationsEnabled: false,

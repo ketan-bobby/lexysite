@@ -1,5 +1,58 @@
 # Credential changes and replica/restart revocation — development verification
 
+For the standalone ordinary-logout proof against a disposable local control
+store, see [isolated logout verification](session-logout-isolated-verification.md).
+It covers two concurrent HTTP API assemblies, an API replacement, and real SQL
+storage failures without accessing shared application data.
+
+## Isolated re-verification on 2026-11-28
+
+The assigned password-reset follow-up found the durable account boundary already
+present in this checkout. It retains that implementation rather than introducing
+a competing timestamp cutoff or changing ordinary logout.
+
+Added a database-independent rerun:
+
+```sh
+pnpm --filter @workspace/api-server run test:credential-sessions-isolated
+```
+
+This command creates its own disposable, socket-only PostgreSQL cluster. It
+does not read the application's database connection or inherit provider
+credentials into its workers. It checks the server's data directory and disabled
+TCP listener before writing, applies the real control migrations, and removes
+only its own cluster after shutdown.
+
+The check exercises the real session-revocation query and HTTP middleware with
+both cookie and bearer request objects. It covers same-second issuance, an
+old-password sign-in snapshot issued after a reset, pre-rollout signed tokens
+without an epoch, unrelated accounts, unchanged hashes/profile edits, transaction
+rollback, old-hash restoration, fresh password verification/issuance, and
+session-specific logout. A second worker after a real PostgreSQL restart proves
+that rejected credentials stay rejected while known-valid credentials still work.
+All password writes are synthetic and confined to that disposable cluster.
+
+Results on 2026-11-28: the isolated PostgreSQL check passed, all 17 existing
+token/epoch/middleware tests passed, API typecheck and the managed API build
+passed, and the restarted API's `/api/healthz` reported `status: "ok"`.
+Scoped lint and formatting checks passed. The first API typecheck encountered
+stale shared-library declarations; rebuilding those declarations resolved it
+without changing application contracts.
+
+This is SQL/middleware evidence, not a new browser or native reset-route run.
+The native staff/candidate reset endpoint evidence below remains the broader
+opt-in integration check; it was not rerun against shared accounts for this task.
+
+No additional migration is introduced by this re-verification. The current
+checkout requires **0113, 0114, and 0115 in order** on the identity/control
+database. Migration 0114 adds the credential epoch and atomic password-hash
+trigger; 0115 preserves that behavior while supporting the separately implemented
+explicit all-device sign-out. The external deployment team must review/apply
+those migrations before upgrading all API replicas together. No production
+database changes or deployment were performed.
+
+## Previously recorded native verification
+
 This is the latest authentication increment. It supersedes the earlier
 handover's pending account-wide password-change and multi-process proof items.
 Production, external provider configuration and stabilized AI settings were

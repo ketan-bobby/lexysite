@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TimeChangeRequest } from "@/components/scheduling/TimeChangeRequest";
+import { CandidateGoogleMeet } from "@/components/scheduling/CandidateGoogleMeet";
 import type {
   CandidateOfferedTimes,
   CandidateTimeConfirmationReceipt,
@@ -188,7 +189,7 @@ export default function PublicInterviewBooking() {
     } catch (e) {
       setUncertain(
         e instanceof Error && e.message === "conflict"
-          ? "These times changed or a different choice was already recorded. Your selection is kept; check the latest status before choosing again."
+          ? "This time is no longer available, the offer changed, or another choice was recorded. Your selection is kept; check the latest status before choosing again."
           : "Lexy did not confirm your choice, so it may or may not have been saved. Your selection is kept. Check the latest status first; do not assume it failed.",
       );
     } finally {
@@ -242,9 +243,16 @@ export default function PublicInterviewBooking() {
         </p>
         <p className="text-sm text-muted-foreground">
           No calendar event was reserved and no invitation was sent. Your recruiter will arrange the
-          details.
+          details. To reschedule, request a different time below; your current appointment stays
+          unchanged until your recruiter reviews it. To cancel, contact your recruiter. This link
+          cannot cancel an appointment or change an Outlook invitation.
         </p>
         {token && <TimeChangeRequest token={token} scheduleId={view.receipt.scheduleId} />}
+        <CandidateGoogleMeet
+          scheduleId={view.receipt.scheduleId}
+          scheduledAt={view.receipt.scheduledAt}
+          durationMinutes={view.receipt.durationMinutes}
+        />
       </div>,
     );
 
@@ -254,8 +262,8 @@ export default function PublicInterviewBooking() {
     <>
       <p className="text-sm text-muted-foreground">
         Anyone with this link can choose a time for this interview, so keep it private. Choosing
-        records your preference in Lexy only; it does not check calendars, create an event or send
-        an invitation. This link does not verify who you are.
+        confirms the chosen time in Lexy after a fresh availability check; it does not reserve an
+        Outlook event or send an invitation. This link does not verify who you are.
       </p>
       <fieldset disabled={pending} className="space-y-2">
         <legend className="mb-1 text-sm font-medium">

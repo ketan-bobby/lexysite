@@ -21,6 +21,7 @@ import { getDataScopeTenantIds, recruiterIsAssignedToJob } from "./tenantUtils";
 import { committedMicros, MICROS_PER_CENT, operationWhere } from "./sourcing-cost-summary";
 import { workerPlanHash, internalSourcingPlanHash } from "./sourcing-worker-plan";
 import { NATIVE_SOURCING_ADAPTERS, type NativeDiscoveryResult } from "./sourcing-live-adapters";
+import { vendorUsageScope } from "./vendor-usage";
 
 type Tx = Parameters<Parameters<typeof dbAdmin.transaction>[0]>[0];
 type Lease = typeof leases.$inferSelect;
@@ -482,6 +483,7 @@ export async function dispatchNativeSourcingOperation(
   testInvoke?: (input: CostRequest, signal: AbortSignal) => Promise<NativeDiscoveryResult>,
 ) {
   if (testInvoke && process.env.NODE_ENV !== "test") fail("Test transport is not permitted.");
+  input = structuredClone(input);
   const adapter = NATIVE_SOURCING_ADAPTERS.serp;
   adapter.validate(input);
   if (!adapter.isEnabled() || (!testInvoke && !adapter.isConfigured()))
@@ -493,10 +495,22 @@ export async function dispatchNativeSourcingOperation(
     input,
     {
       bound: adapter.bound,
-      invoke: async (request, signal) => {
-        discovery = testInvoke
-          ? await testInvoke(request, signal)
-          : await adapter.invoke(request, signal);
+      invoke: async (request, signal, original) => {
+        discovery = await vendorUsageScope.run(
+          {
+            tenantId: scope.tenantId,
+            area: `workflow:sourcing-reservation-${original.reservationId}:discovery`,
+            nativeSourcingClaim: Object.freeze({
+              id: original.id,
+              reservationId: original.reservationId,
+              operationKey: original.operationKey,
+              requestHash: original.requestHash,
+              provider: "serp",
+              attemptToken: original.attemptToken,
+            }),
+          },
+          () => (testInvoke ? testInvoke(request, signal) : adapter.invoke(request, signal)),
+        );
         return {};
       },
     },
@@ -514,6 +528,7 @@ async function dispatchBoundedOperation(
     invoke(
       input: CostRequest,
       signal: AbortSignal,
+      operation: typeof ops.$inferSelect,
     ): Promise<{
       actualMicros?: number;
       billingEvidence?: string;
@@ -536,7 +551,7 @@ async function dispatchBoundedOperation(
     const timeout = AbortSignal.timeout(timer);
     const signal = stopSignal ? AbortSignal.any([timeout, stopSignal]) : timeout;
     signal.throwIfAborted();
-    const response = adapter.invoke(input, signal).then(async (result) => {
+    const response = adapter.invoke(input, signal, operation).then(async (result) => {
       if (result.actualMicros === undefined || !result.billingEvidence) {
         await markCostUncertain(scope, operation.id, operation.attemptToken);
         return { ...operation, status: "uncertain" as const };

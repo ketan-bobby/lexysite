@@ -3,6 +3,33 @@ import { absent, clone, disabled, fill, job, state, tid, value, workflow } from 
 
 export const scenarios = [
   {
+    name: "Offer inbox workflow navigation opens Overview and focuses the exact row",
+    mode: "navigation",
+    initial: () => state("draft"),
+    async run({ page, posts }) {
+      await page.click('[data-testid="offer-inbox-open-work-order"]');
+      await page.waitForFunction(
+        (id) => {
+          const selected = document.querySelector('[aria-label="Selected candidate workflow"]');
+          return (
+            document.querySelector('[role="tab"][data-state="active"]')?.textContent ===
+              "Overview" &&
+            selected === document.activeElement &&
+            selected?.classList.contains("ring-primary") &&
+            selected?.querySelector(`[data-testid="navigation-row-${id}"]`)
+          );
+        },
+        {},
+        workflow,
+      );
+      const url = new URL(page.url());
+      assert.equal(url.pathname, `/jobs/${job}`);
+      assert.equal(url.searchParams.get("workflow"), workflow);
+      assert.equal(url.searchParams.get("tab"), "overview");
+      assert.equal(posts.length, 0);
+    },
+  },
+  {
     name: "Safety guard rejects unknown API routes and non-allowlisted delivery actions",
     initial: () => state("approved"),
     expectedViolations: [

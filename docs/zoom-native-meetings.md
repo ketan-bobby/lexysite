@@ -39,10 +39,15 @@ schema rollout; no production migration runs at server startup.
    returned to the browser.
 3. Open an eligible, confirmed non-AI appointment in the coordinator and choose
    **Zoom meeting → Review creation**.
-4. Check the exact appointment time, duration and host, then confirm in Zoom.
+4. Check the exact appointment time, duration, candidate email, staff attendees
+   and host, then confirm in Zoom.
    A durable local intent is written before the provider call.
 5. If staff change the native appointment time, the old candidate link is hidden.
-   The original host must review the new time and confirm the Zoom update.
+   The solo native reschedule workflow saves `rescheduled`; a saved panel change
+   saves `pending`. Neither is confirmation. First confirm the new appointment
+   in Lexy using the native confirmation workflow. Only after it is `confirmed`
+   may the original host review the new time and confirm the Zoom update.
+   Reconfirmation alone never updates Zoom or restores a stale Join link.
 6. Cancellation likewise requires a fresh, explicit review by the original host.
    Removing a manual link or cancelling only the native appointment does not
    itself cancel a Zoom meeting.
@@ -53,6 +58,23 @@ RSVP or change a hiring decision. Those remain distinct workflows.
 Candidates can read only their own current participant link. A provider-accepted
 native meeting is labelled separately from a staff-provided link. Host start URLs,
 OAuth credentials and other people's calendar information are never serialized.
+Managed Join reads verify the known original meeting's host, operation marker,
+topic, time, duration and participant URL through the original host's current
+grant, then re-read candidate ownership and local authority. Provider uncertainty
+hides the link; it never falls back to an older ready result. These reads never
+mutate Zoom or hold database booking locks during network calls.
+
+Joining remains possible at the scheduled start, throughout the appointment and
+for a one-hour reconnection grace after its end. Sending/creating/updating still
+requires a future eligible appointment. Private reviewer edits do not remove a
+Join link. Cancellation of the known meeting can be explicitly reviewed even
+after its native appointment was cancelled or ended.
+
+Creating a Google/Outlook calendar invitation is blocked while a manual Zoom
+publication or active/unresolved managed Zoom operation exists. Conversely a
+calendar invitation attempt blocks Zoom creation. Both claims share the existing
+schedule lock; no provider switch can bypass an uncertain first operation.
+This does not send or block separately governed non-calendar invitation email.
 
 ## Uncertain outcomes and account changes
 
@@ -71,6 +93,9 @@ Creation and time-update recovery require Zoom to return the exact operation
 reference stored in its agenda, the original host, matching meeting identity,
 topic, time and duration. Confirmation re-reads the provider and rejects changed
 evidence, expired approval, changed account/appointment or lost authority.
+The review also binds the current candidate/contact snapshot, including for a
+cancellation. Candidate erasure or do-not-contact blocks recovery confirmation;
+it never authorizes a provider lookup or bypass of the unresolved hold.
 Cancellation recovery requires Zoom's documented missing-meeting response for
 the already-saved meeting ID; a generic 404 or permission failure is not proof.
 Local resolution and its audit record commit atomically. No recovery operation
@@ -93,6 +118,27 @@ Automated tests use isolated PostgreSQL fixtures and simulated Zoom responses,
 including approval replay, concurrent creation, changed times, cancellation,
 candidate isolation, OAuth browser binding and a provider-accepted/lost response.
 They make no live Zoom calls and send no candidate emails.
+Run `pnpm --filter @workspace/api-server run test:zoom-native-isolated`.
+The runner creates a temporary local PostgreSQL cluster, verifies its data
+directory before schema changes, strips inherited integration credentials and
+blocks HTTP egress except its own test server. It applies the real Zoom
+migrations and checks forced-RLS/private-table readiness. Its minimal erasure
+trigger is a fixture, not proof of production erasure behavior.
+
+Run the focused recovery regression checks with the independently verified
+development database fingerprint required by the scheduling fixture:
+
+```sh
+pnpm --filter @workspace/api-server exec tsx --experimental-test-module-mocks \
+  --import ../../scripts/test-egress-guard.mjs --test \
+  --test-name-pattern='Zoom recovery|Zoom cancellation recovery' \
+  src/routes/candidate-schedule-confirmation.integration.test.ts
+pnpm --filter @workspace/api-server exec tsx --test src/lib/zoom-provider.test.ts
+```
+
+These checks cover lost create/update/delete replies, unknown and missing
+evidence, stale reviews, host/account/operation changes, tenant isolation,
+candidate compliance, concurrent confirmation and atomic audit rollback.
 
 Live acceptance still requires a correctly configured OAuth application and an
 authorized staff account: connect, create one test meeting, change its time,

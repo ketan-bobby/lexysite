@@ -9,6 +9,8 @@ import {
   jobsTable,
   interviewSchedulesTable,
   interviewOfferedTimesTable,
+  usersTable,
+  jobRecruitersTable,
 } from "@workspace/db";
 import { PublishStaffOfferedTimesBody, ChooseCandidateOfferedTimeBody } from "@workspace/api-zod";
 import { z } from "zod";
@@ -27,6 +29,7 @@ import { scheduleVersion, scheduleSnapshotPredicate } from "../lib/coordinator-s
 import { makeOfferedTimes, offeredTimesView } from "../lib/interview-offered-times";
 import { offeredTimesSchemaUnavailable } from "../lib/offered-times-errors";
 import { logger } from "../lib/logger";
+import { claimBookingAvailability } from "../lib/interview-booking-availability";
 
 const router = Router();
 const publishInput = PublishStaffOfferedTimesBody.extend({
@@ -47,44 +50,51 @@ export async function ownedSchedule(
   requirePending = true,
 ) {
   const candidateId = typeof owner === "string" ? owner : null;
-  const staff = typeof owner === "string" ? null : owner;
-  const allowed = staff ? await getDataScopeTenantIds(staff) : null;
-  const query = tx
-    .select({
-      schedule: interviewSchedulesTable,
-      candidateId: applicationsTable.candidateId,
-      jobId: jobsTable.id,
-      jobStatus: jobsTable.status,
-    })
-    .from(interviewSchedulesTable)
-    .innerJoin(applicationsTable, eq(applicationsTable.id, interviewSchedulesTable.applicationId))
-    .innerJoin(jobsTable, eq(jobsTable.id, applicationsTable.jobId))
-    .innerJoin(candidatesTable, eq(candidatesTable.id, applicationsTable.candidateId))
-    .where(
-      and(
-        eq(interviewSchedulesTable.id, scheduleId),
-        isNull(candidatesTable.dataErasedAt),
-        or(
-          eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
-          eq(interviewSchedulesTable.tenantId, jobsTable.tenantId),
+  let staff = typeof owner === "string" ? null : owner;
+  // Build predicates afresh after lock waits; assignment ID arrays and caller
+  // snapshots captured before a wait are not current authorization.
+  const read = async (takeLock: boolean) => {
+    const allowed = staff ? await getDataScopeTenantIds(staff, tx) : null;
+    const statement = tx
+      .select({
+        schedule: interviewSchedulesTable,
+        candidateId: applicationsTable.candidateId,
+        jobId: jobsTable.id,
+        jobStatus: jobsTable.status,
+        jobTenantId: jobsTable.tenantId,
+        candidateDoNotContact: candidatesTable.doNotContact,
+      })
+      .from(interviewSchedulesTable)
+      .innerJoin(applicationsTable, eq(applicationsTable.id, interviewSchedulesTable.applicationId))
+      .innerJoin(jobsTable, eq(jobsTable.id, applicationsTable.jobId))
+      .innerJoin(candidatesTable, eq(candidatesTable.id, applicationsTable.candidateId))
+      .where(
+        and(
+          eq(interviewSchedulesTable.id, scheduleId),
+          isNull(candidatesTable.dataErasedAt),
+          or(
+            eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
+            eq(interviewSchedulesTable.tenantId, jobsTable.tenantId),
+          ),
+          candidateId ? eq(applicationsTable.candidateId, candidateId) : undefined,
+          staff ? compliantCandidatePredicate() : undefined,
+          staff && allowed !== null ? inArray(jobsTable.tenantId, allowed) : undefined,
+          staff?.role === "recruiter"
+            ? inArray(jobsTable.id, await getRecruiterAssignedJobIds(staff, tx))
+            : undefined,
+          staff?.role === "hiring_manager"
+            ? eq(jobsTable.assignedHiringManagerId, staff.id)
+            : undefined,
+          staff?.role === "interviewer"
+            ? eq(interviewSchedulesTable.interviewerId, staff.id)
+            : undefined,
         ),
-        candidateId ? eq(applicationsTable.candidateId, candidateId) : undefined,
-        staff ? compliantCandidatePredicate() : undefined,
-        staff && allowed !== null ? inArray(jobsTable.tenantId, allowed) : undefined,
-        staff?.role === "recruiter"
-          ? inArray(jobsTable.id, await getRecruiterAssignedJobIds(staff))
-          : undefined,
-        staff?.role === "hiring_manager"
-          ? eq(jobsTable.assignedHiringManagerId, staff.id)
-          : undefined,
-        staff?.role === "interviewer"
-          ? eq(interviewSchedulesTable.interviewerId, staff.id)
-          : undefined,
-      ),
-    )
-    .limit(1);
+      )
+      .limit(1);
+    return takeLock ? statement.for("update", { of: interviewSchedulesTable }) : statement;
+  };
   // Both publication and selection lock the schedule first, then the offer.
-  let [row] = lock ? await query.for("update", { of: interviewSchedulesTable }) : await query;
+  let [row] = await read(lock);
   if (!row) throw new CandidateConfirmationError(404, "Interview schedule not found.");
   if (lock) {
     // Fence late writes after erasure, application reassignment or withdrawal
@@ -104,7 +114,28 @@ export async function ownedSchedule(
       .from(jobsTable)
       .where(eq(jobsTable.id, row.jobId))
       .for("share");
-    [row] = await query;
+    if (staff) {
+      await tx
+        .select({ id: usersTable.id })
+        .from(usersTable)
+        .where(eq(usersTable.id, staff.id))
+        .for("share");
+      staff = await calendarStaff(staff.id, tx);
+      // The job lock covers primary assignment; lock additional assignments
+      // too, so roster deletion cannot commit between the fresh check and write.
+      if (staff.role === "recruiter")
+        await tx
+          .select({ id: jobRecruitersTable.id })
+          .from(jobRecruitersTable)
+          .where(
+            and(
+              eq(jobRecruitersTable.jobId, row.jobId),
+              eq(jobRecruitersTable.recruiterUserId, staff.id),
+            ),
+          )
+          .for("share");
+    }
+    [row] = await read(false);
     if (!row) throw new CandidateConfirmationError(404, "Interview schedule not found.");
   }
   const nowResult = await tx.execute(sql`SELECT clock_timestamp() AS now`);
@@ -281,6 +312,7 @@ export async function chooseOfferedTime(
     current: Awaited<ReturnType<typeof ownedSchedule>>,
     selected: string,
   ) => Promise<void>,
+  capabilityExpiresAt?: Date,
 ) {
   const row = await ownedSchedule(tx, scheduleId, candidateId, true);
   const view = offeredTimesView(
@@ -307,8 +339,10 @@ export async function chooseOfferedTime(
     (view.expiresAt && current.now >= Date.parse(view.expiresAt))
   )
     throw new CandidateConfirmationError(409, "This offered time expired. Reload before choosing.");
-  await beforeSave?.(current, selected);
+  await claimBookingAvailability(tx, current, selected);
   await assertPanelConfirmation(tx, current.schedule, selected);
+  // Capability expiry must be checked after the bounded provider reads too.
+  await beforeSave?.(current, selected);
   const [saved] = await tx
     .update(interviewSchedulesTable)
     .set({ scheduledAt: new Date(selected), status: "confirmed" })
@@ -318,6 +352,11 @@ export async function chooseOfferedTime(
         sql`${new Date(selected)}::timestamptz > clock_timestamp()`,
         view.expiresAt
           ? sql`${new Date(view.expiresAt)}::timestamptz > clock_timestamp()`
+          : undefined,
+        // Panel availability checks can outlast a bearer grant. Enforce its
+        // deadline at the actual write, not just before asynchronous checks.
+        capabilityExpiresAt
+          ? sql`${capabilityExpiresAt}::timestamptz > clock_timestamp()`
           : undefined,
       ),
     )

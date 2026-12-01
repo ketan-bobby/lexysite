@@ -7,15 +7,44 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { eq, inArray, and, sql } from "drizzle-orm";
-import { PgTable } from "drizzle-orm/pg-core";
 import * as tables from "@workspace/db";
 import { createTransactionalDb } from "../test-fixtures/transactional-db";
 
-const fixture = await createTransactionalDb(
-  (Object.values(tables) as unknown[]).filter(
-    (value): value is PgTable => value instanceof PgTable,
-  ),
-);
+// Clone the reporting/auth dependencies, not every exported product table.
+// Unrelated, not-yet-migrated calendar features must not prevent this private
+// reporting fixture from starting. Missing required tables still fail explicitly.
+const fixture = await createTransactionalDb([
+  tables.tenantsTable,
+  tables.usersTable,
+  tables.jobsTable,
+  tables.candidatesTable,
+  tables.applicationsTable,
+  tables.interviewPlansTable,
+  tables.interviewSessionsTable,
+  tables.candidateEventsTable,
+  tables.candidateOutcomesTable,
+  tables.candidateJobIntelligenceTable,
+  tables.recruitingWorkflowsTable,
+  tables.recruitingWorkflowEventsTable,
+  tables.candidateEmbeddingsTable,
+  tables.icpTable,
+  tables.sourcedCandidatesTable,
+  tables.agentRunsTable,
+  tables.aiDecisionLogTable,
+  tables.communicationEventsTable,
+  tables.ghostingRisksTable,
+  tables.outreachCampaignsTable,
+  tables.pipelineRunEventsTable,
+  tables.pipelineRunsTable,
+  tables.recruiterInboxTable,
+  tables.similarHireModelsTable,
+  tables.talentPoolSubmissionsTable,
+  tables.tenantDecisionPoliciesTable,
+  tables.tenantScoringWeightsTable,
+  tables.jobRecruitersTable,
+  tables.recruiterManagersTable,
+  tables.recruiterAdminClientsTable,
+]);
 // Import AFTER replacing @workspace/db; its seeding and HTTP routers must both
 // use the private pool. Its cleanup hook runs before fixture.close below.
 const { complianceFixtureExtensions } = await import("./compliance-no-erased-dnc-in-counts.test");

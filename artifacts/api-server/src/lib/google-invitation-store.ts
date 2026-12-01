@@ -13,6 +13,8 @@ import { googleStaffFailure } from "./google-staff-config";
 import { googleCandidateInvitationSnapshot } from "./google-invitation-identity";
 import { visibleSchedule } from "../routes/outlook-calendar";
 import { lockCurrent, requireAttemptStorage } from "../routes/outlook-candidate-invitations";
+import { assertPanelCandidateConsent } from "./outlook-panel-candidate-consent";
+import { assertNoZoomMeeting } from "./calendar-zoom-exclusion";
 import { readGoogleInvitationPanel, type GoogleInvitationPanel } from "./google-invitation-panel";
 import {
   prepareGooglePanelOperation,
@@ -146,14 +148,28 @@ export function googleInvitationStore(
     async run(caller, original, fn, allowCancelled = false) {
       return database.transaction(async (tx) => {
         await proof(tx);
-        const context = await lockCurrent(tx, caller, original.context, allowCancelled);
+        // Operation controls also accept the native reschedule dialog's
+        // "rescheduled" status. Initial sends keep their confirmed-only gate.
+        const context = await lockCurrent(
+          tx,
+          caller,
+          original.context,
+          allowCancelled,
+          allowCancelled,
+        );
         await tx.select().from(usersTable).where(eq(usersTable.id, caller.id)).for("share");
-        const current = await calendarStaff(caller.id);
+        const current = await calendarStaff(caller.id, tx);
         if (current.role !== caller.role || current.tenantId !== caller.tenantId)
           throw googleStaffFailure("google_account_changed", 409);
         const review = await load(tx, caller, context, true);
+        // Staff-set confirmation is not candidate agreement. Check under the
+        // schedule lock both before claiming and before the first provider write.
+        // Accepted-event reads/operations retain their separate approval rules.
+        if (!review.attempt || review.attempt.status === "attempted")
+          await assertPanelCandidateConsent(tx, context);
         return fn(review, {
           async insert(value) {
+            await assertNoZoomMeeting(tx, context.schedule.id);
             const [saved] = await tx.insert(attempts).values(value).returning();
             if (!saved) throw googleStaffFailure();
             return saved;

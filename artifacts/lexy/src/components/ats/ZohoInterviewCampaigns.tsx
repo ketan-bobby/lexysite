@@ -228,8 +228,11 @@ export function ZohoInterviewCampaigns({
     refetchInterval: 6000,
   });
 
-  const jobs = workspace.data?.jobs ?? [];
-  const campaigns = workspace.data?.campaigns ?? [];
+  // A failed authorization/privacy refresh must not leave older recipient evidence visible.
+  const workspaceData =
+    workspace.dataUpdatedAt > workspace.errorUpdatedAt ? workspace.data : undefined;
+  const jobs = workspaceData?.jobs ?? [];
+  const campaigns = workspaceData?.campaigns ?? [];
   const job = jobs.find((j) => j.id === jobId);
   const plan = job?.plans.find((p) => p.id === planId);
   const jobTitle = (id: string) => jobs.find((j) => j.id === id)?.title;
@@ -328,7 +331,7 @@ export function ZohoInterviewCampaigns({
   }
 
   if (!enabled) return null;
-  const d = detail.data;
+  const d = workspaceData && detail.dataUpdatedAt > detail.errorUpdatedAt ? detail.data : undefined;
   const running = d ? d.recipients.some((r) => ACTIVE.has(r.state)) : false;
 
   return (
@@ -384,7 +387,7 @@ export function ZohoInterviewCampaigns({
         </div>
       )}
 
-      {workspace.data && (
+      {workspaceData && (
         <>
           {canContact && (
             <div className="space-y-3 rounded border bg-muted/30 p-3">
@@ -711,6 +714,40 @@ export function ZohoInterviewCampaigns({
                           </summary>
                           {r.deliveryEvidence ? (
                             <dl className="mt-2 space-y-2">
+                              {r.deliveryEvidence.needsReview && (
+                                <div>
+                                  <dt className="text-muted-foreground">Current hold</dt>
+                                  <dd>
+                                    {r.deliveryEvidence.holdReason ??
+                                      "Outcome unknown; review required."}
+                                  </dd>
+                                  <dd>
+                                    No resend or release is available here. The durable invitation
+                                    claim remains in place.
+                                  </dd>
+                                </div>
+                              )}
+                              <div>
+                                <dt className="text-muted-foreground">Persisted attempt</dt>
+                                <dd>
+                                  {r.deliveryEvidence.attempt === "claimed"
+                                    ? "Durable claim recorded — not proof the provider was reached."
+                                    : "Unknown — no attempt evidence available."}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="text-muted-foreground">Campaign session evidence</dt>
+                                <dd className="break-all">
+                                  {r.deliveryEvidence.sessionEvidence === "recorded"
+                                    ? `Verified session: ${r.sessionId}`
+                                    : "Unknown — no matching campaign session available."}
+                                </dd>
+                                <dd>
+                                  Invitation timestamp:{" "}
+                                  {r.deliveryEvidence.inviteSentAt ??
+                                    "Not recorded; this does not prove no send."}
+                                </dd>
+                              </div>
                               <div>
                                 <dt className="text-muted-foreground">Provider acceptance</dt>
                                 <dd>
@@ -719,6 +756,15 @@ export function ZohoInterviewCampaigns({
                                     : r.deliveryEvidence.acceptance === "simulated"
                                       ? "Simulated — no real email sent."
                                       : "Unknown — no confirmed acceptance recorded."}
+                                </dd>
+                                <dd>
+                                  {r.deliveryEvidence.acceptanceSource === "audit"
+                                    ? "Source: saved email acceptance audit matched to this exact campaign recipient and session. The hold remains unchanged."
+                                    : r.deliveryEvidence.acceptanceSource === "conflicting"
+                                      ? "Conflicting saved provider references — investigate with your team. No resend permitted."
+                                      : r.deliveryEvidence.acceptanceSource === "recipient"
+                                        ? "Source: saved recipient outcome."
+                                        : "No independently matched acceptance audit shown."}
                                 </dd>
                               </div>
                               <div>

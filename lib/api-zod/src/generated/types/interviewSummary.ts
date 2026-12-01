@@ -5,6 +5,7 @@
  * Lexy AI Hiring Platform API
  * OpenAPI spec version: 0.1.0
  */
+import type { ClaimEvidenceReview } from "./claimEvidenceReview";
 import type { InterviewSummaryRecommendation } from "./interviewSummaryRecommendation";
 import type { TranscriptEntry } from "./transcriptEntry";
 
@@ -17,6 +18,7 @@ export interface InterviewSummary {
   redFlags: string[];
   recommendation: InterviewSummaryRecommendation;
   recruiterSummary: string;
+  claimEvidenceReview?: ClaimEvidenceReview;
   transcript: TranscriptEntry[];
   createdAt: string;
 }

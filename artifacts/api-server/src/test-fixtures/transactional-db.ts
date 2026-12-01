@@ -12,7 +12,11 @@ import * as schema from "@workspace/db";
 
 export async function createTransactionalDb(
   tables: Table[],
-  options: { requestContext?: boolean } = {},
+  options: {
+    requestContext?: boolean;
+    lockTimeoutMs?: number;
+    statementTimeoutMs?: number;
+  } = {},
 ) {
   const name = `fixture_pilot_${crypto.randomUUID().replaceAll("-", "")}`;
   assert.match(name, /^fixture_pilot_[a-f0-9]{32}$/);
@@ -42,6 +46,14 @@ export async function createTransactionalDb(
       const release = client.release.bind(client);
       try {
         await query(`SET search_path = "${name}", pg_catalog`);
+        for (const [setting, value] of [
+          ["lock_timeout", options.lockTimeoutMs],
+          ["statement_timeout", options.statementTimeoutMs],
+        ] as const) {
+          if (value === undefined) continue;
+          assert.ok(Number.isSafeInteger(value) && value > 0 && value <= 60_000);
+          await query(`SELECT set_config('${setting}', $1, false)`, [`${value}ms`]);
+        }
       } catch (error) {
         release(true);
         throw error;
@@ -93,6 +105,15 @@ export async function createTransactionalDb(
       async close() {
         try {
           await maintenance.query(`DROP SCHEMA "${name}" CASCADE`);
+          const remaining = await maintenance.query(
+            "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1",
+            [name],
+          );
+          assert.equal(
+            remaining.rows.length,
+            0,
+            "Owned transaction fixture schema survived cleanup",
+          );
         } finally {
           maintenance.release(true);
           await schema.pool.end();

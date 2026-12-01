@@ -17,8 +17,17 @@ export function googleCandidateInvitationSnapshot(
   return digest(
     JSON.stringify([
       candidateTimeVersion(schedule),
+      schedule.tenantId,
+      schedule.applicationId,
+      schedule.interviewerId,
+      schedule.location ?? null,
       application.id,
+      application.tenantId,
+      application.jobId,
+      job.id,
+      job.tenantId,
       candidate.id,
+      candidate.userId,
       candidate.email.trim().toLowerCase(),
       job.title,
       caller.id,

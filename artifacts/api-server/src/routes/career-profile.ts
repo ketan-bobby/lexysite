@@ -1,3 +1,4 @@
+import { currentRoleOpenEvents } from "../lib/role-alert-policy";
 /**
  * career-profile.ts — Candidate career profile API routes.
  *
@@ -2492,18 +2493,8 @@ router.get("/portal/engagement", async (req: any, res) => {
           delta: latestSnap.readinessScore - oldSnap.readinessScore }
       : null;
 
-    /* ── Recent role-open-at-target events (brochure slide 7 — "On open") ──
-       Most-recent N alerts, joined to nothing (payload carries the
-       displayable fields). Drives the "Stripe just opened SRE Lead" card. */
-    const roleOpenRows = await db.select()
-      .from(candidateActionEventsTable)
-      .where(and(
-        eq(candidateActionEventsTable.candidateId, candidateId),
-        eq(candidateActionEventsTable.eventType, "role_open_at_target"),
-        gte(candidateActionEventsTable.createdAt, thirtyDaysAgo),
-      ))
-      .orderBy(desc(candidateActionEventsTable.createdAt))
-      .limit(5);
+    // Reconcile historical alerts with current publication and subscription.
+    const roleOpenRows = (await currentRoleOpenEvents(candidateId, thirtyDaysAgo)).slice(0, 5);
     const recentRoleOpens = roleOpenRows.map(r => ({
       jobId:       (r.payload as any)?.jobId ?? null,
       companyName: (r.payload as any)?.companyName ?? "A target company",
@@ -3442,7 +3433,9 @@ router.get("/portal/opportunities", async (req: any, res) => {
       })
       .from(jobsTable)
       .leftJoin(tenantsTable, eq(jobsTable.tenantId, tenantsTable.id))
-      .where(inArray(jobsTable.status, ["active", "paused"]))
+      // Internal approval (active) and paused work orders are not public.
+      // Use the same employer publication boundary as candidate role alerts.
+      .where(and(eq(jobsTable.status, "published"), eq(jobsTable.isConfidential, false)))
       .orderBy(desc(jobsTable.createdAt))
       .limit(80);
 
@@ -3596,7 +3589,7 @@ router.get("/portal/opportunities", async (req: any, res) => {
       .map(j => {
         const raw = scoreJob(j);
         const pct = raw === 0 ? 0 : Math.min(99, Math.round((raw / MAX_RAW_SCORE) * 100));
-        return { ...j, _score: pct, _rawScore: raw, isFuture: j.status === "paused" };
+        return { ...j, _score: pct, _rawScore: raw, isFuture: false };
       })
       .filter(j => j._rawScore >= 4)
       .sort((a, b) => {
@@ -4033,7 +4026,7 @@ router.get("/portal/career-progress", async (req: any, res) => {
       .orderBy(desc(candidateProgressSnapshotsTable.createdAt))
       .limit(7);
 
-    const recentActions = await db
+    const rawRecentActions = await db
       .select()
       .from(candidateActionEventsTable)
       .where(
@@ -4044,6 +4037,13 @@ router.get("/portal/career-progress", async (req: any, res) => {
       )
       .orderBy(desc(candidateActionEventsTable.createdAt))
       .limit(20);
+
+    const visibleRoleEvents = new Map(
+      (await currentRoleOpenEvents(candidateId, sevenDaysAgo)).map(event => [event.id, event]),
+    );
+    const recentActions = rawRecentActions.flatMap(event =>
+      event.eventType !== "role_open_at_target" ? [event] :
+        visibleRoleEvents.has(event.id) ? [visibleRoleEvents.get(event.id)!] : []);
 
     const oldest = snapshots.length > 0 ? snapshots[snapshots.length - 1] : null;
 
@@ -4130,7 +4130,14 @@ router.post("/portal/log-action", validate({ body: LogActionBody }), async (req:
        and the who-viewed-you surfaces — a candidate-supplied insert here could
        spoof view counts / burst emails. "role_open_at_target" is emitted only
        by lib/market-event-emitter.ts on real job creation. */
-    const RESERVED_EVENT_TYPES = new Set(["recruiter_view", "role_open_at_target"]);
+    // Scheduling events are authority evidence, not client telemetry.
+    const RESERVED_EVENT_TYPES = new Set([
+      "recruiter_view",
+      "role_open_at_target",
+      "interview_time_confirmed",
+      "interview_time_change_requested",
+      "interview_time_change_withdrawn",
+    ]);
     if (RESERVED_EVENT_TYPES.has(eventType)) {
       return res.status(400).json({ error: "Reserved event type" });
     }
@@ -4487,6 +4494,12 @@ router.get("/portal/me/export", async (req: any, res) => {
         : null,
     }));
 
+    const visibleExportRoles = new Map(
+      (await currentRoleOpenEvents(candidateId, new Date(0))).map(event => [event.id, event]),
+    );
+    const exportedActions = actionEvents.flatMap(event =>
+      event.eventType !== "role_open_at_target" ? [event] :
+        visibleExportRoles.has(event.id) ? [visibleExportRoles.get(event.id)!] : []);
     const payload = {
       exportedAt:        new Date().toISOString(),
       schemaVersion:     1,
@@ -4501,7 +4514,7 @@ router.get("/portal/me/export", async (req: any, res) => {
       outreachEnrollments,
       nurturePool,
       communicationEvents: communications,
-      actionEvents,
+      actionEvents: exportedActions,
       skillScores,
       verifications,
       jobIntelligence:   intelligence,
@@ -4571,7 +4584,7 @@ router.delete("/portal/me", async (req: any, res) => {
        their resume bytes. Orphan S3 objects (commit-then-S3-fail) are
        acceptable and cleaned up by the audit retry pipeline. */
     const purge: Record<string, any> = { candidateId };
-    const { purgeCandidateLinkedData, collectCandidateRecordingPaths } = await import("../lib/candidate-erasure");
+    const { purgeCandidateLinkedData, collectCandidateRecordingPaths, purgeCandidateInterviewChildren } = await import("../lib/candidate-erasure");
     const { stageErasureCleanup, processErasureCleanup } = await import("../lib/erasure-cleanup");
     let recordingPaths: string[] = [];
     let cleanupRequestId = "";
@@ -4581,11 +4594,8 @@ router.delete("/portal/me", async (req: any, res) => {
       outreachEnrollmentsTable,
       nurturePoolTable,
       applicationsTable: appTable,
-      interviewSummariesTable,
-      interviewSchedulesTable: schedTable,
       verificationRecordsTable,
     } = await import("@workspace/db");
-    const { inArray } = await import("drizzle-orm");
 
     await db.transaction(async (tx) => {
       recordingPaths = await collectCandidateRecordingPaths(tx, candidateId);
@@ -4661,15 +4671,9 @@ router.delete("/portal/me", async (req: any, res) => {
         .returning({ id: appTable.id });
       (purge as any).__gdprAffectedAppIds = __affected.map((a) => a.id);
 
-      const sessions = await tx.select({ id: interviewSessionsTable.id })
-        .from(interviewSessionsTable)
-        .where(eq(interviewSessionsTable.candidateId, candidateId));
-      const sessionIds = sessions.map(s => s.id);
-      if (sessionIds.length > 0) {
-        await tx.delete(interviewSummariesTable).where(inArray(interviewSummariesTable.interviewSessionId, sessionIds));
-      }
-      await tx.delete(interviewSessionsTable)
-        .where(eq(interviewSessionsTable.candidateId, candidateId));
+      await purgeCandidateInterviewChildren(tx, candidateId);
+      // Keep sessions until the shared cascade has resolved session-only queue
+      // payloads and tenant-scoped ATS receipts; it deletes the sessions itself.
       await tx.delete(candidateActionEventsTable)
         .where(eq(candidateActionEventsTable.candidateId, candidateId));
       await tx.delete(candidateSkillScoresTable)

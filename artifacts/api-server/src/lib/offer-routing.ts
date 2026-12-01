@@ -84,6 +84,8 @@ export async function offerAuthority(
     canApprove,
     canSend,
     canWithdraw: canManageTerms || canApprove || canSend,
+    // This grants evidence review, not assignment, approval or send authority.
+    canReconcile: Boolean(native && (canManageTerms || canSend || canConfigure)),
   };
 }
 
@@ -115,7 +117,8 @@ function ownershipRecovery(row: Row, authority: Awaited<ReturnType<typeof offerA
   if (
     !offer ||
     config?.mode !== "native" ||
-    ["withdrawn", "expired"].includes(offerView(offer).status)
+    (["withdrawn", "expired"].includes(offerView(offer).status) &&
+      !offer.conflictingDeliveryReceiptIds?.length)
   )
     return null;
   const unavailableRoles = offerRoles
@@ -123,6 +126,10 @@ function ownershipRecovery(row: Row, authority: Awaited<ReturnType<typeof offerA
     .map(([role]) => role);
   if (!unavailableRoles.length) return null;
   const blockers: string[] = [];
+  if (offer.conflictingDeliveryReceiptIds?.length)
+    blockers.push(
+      "Conflicting original-attempt provider evidence requires investigation before ownership recovery.",
+    );
   if (["sending", "send_uncertain"].includes(offer.status))
     blockers.push(
       "Delivery is in flight or uncertain. Reconcile the original attempt; recovery cannot release or retry its claim.",
@@ -242,6 +249,16 @@ export async function configureOfferRouting(
         );
       if (row.revision !== input.expectedRevision)
         throw new WorkflowConflict("Workflow changed. Refresh before configuring offer ownership.");
+      if (
+        row.steps.some((step) =>
+          [step.controlledOffer, ...(step.controlledOfferHistory ?? [])].some(
+            (offer) => offer?.conflictingDeliveryReceiptIds?.length,
+          ),
+        )
+      )
+        throw new WorkflowConflict(
+          "Conflicting original delivery evidence remains held. Closed offers and history cannot bypass this hold through reconfiguration.",
+        );
       const siblings = await tx
         .select({ id: workflows.id, steps: workflows.steps })
         .from(workflows)

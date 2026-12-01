@@ -38,7 +38,7 @@ import { logger } from "../lib/logger";
 import { getAuthUserId } from "../lib/auth-token";
 import { validate } from "../middlewares/validate";
 import { getAllowedTenantIds } from "../lib/tenantUtils";
-import { purgeCandidateLinkedData, collectCandidateRecordingPaths } from "../lib/candidate-erasure";
+import { purgeCandidateLinkedData, collectCandidateRecordingPaths, purgeCandidateInterviewChildren } from "../lib/candidate-erasure";
 import { stageErasureCleanup, processErasureCleanup, latestCandidateCleanup } from "../lib/erasure-cleanup";
 
 const AddDncBody = z.object({
@@ -246,14 +246,11 @@ router.delete("/dnc/:candidateId/data", async (req, res) => {
       candidateJobIntelligenceTable,
       outreachMessagesTable,
       interviewSessionsTable,
-      interviewSummariesTable,
-      interviewSchedulesTable,
       candidateActionEventsTable,
       candidateSkillScoresTable,
       verificationRecordsTable,
       candidateCareerProfilesTable,
     } = await import("@workspace/db");
-    const { inArray } = await import("drizzle-orm");
 
     await db.transaction(async (tx) => {
       recordingPaths = await collectCandidateRecordingPaths(tx, candidateId);
@@ -344,18 +341,14 @@ router.delete("/dnc/:candidateId/data", async (req, res) => {
         .where(eq(outreachMessagesTable.candidateId, candidateId));
       purgeSummary.outreachMessages = (omDel as any)?.rowCount ?? "ok";
 
-      /* Pull session ids first so we can purge their child rows by id. */
+      /* Count sessions before the shared cascade removes them. */
       const sessions = await tx.select({ id: interviewSessionsTable.id })
         .from(interviewSessionsTable)
         .where(eq(interviewSessionsTable.candidateId, candidateId));
-      const sessionIds = sessions.map(s => s.id);
-      if (sessionIds.length > 0) {
-        await tx.delete(interviewSummariesTable)
-          .where(inArray(interviewSummariesTable.interviewSessionId, sessionIds));
-      }
-      const sessDel = await tx.delete(interviewSessionsTable)
-        .where(eq(interviewSessionsTable.candidateId, candidateId));
-      purgeSummary.interviewSessions = (sessDel as any)?.rowCount ?? "ok";
+      await purgeCandidateInterviewChildren(tx, candidateId);
+      // The shared cascade must still resolve session-only queue payloads and
+      // tenant-scoped ATS receipts. It removes these sessions after their children.
+      purgeSummary.interviewSessions = sessions.length;
 
       const aeDel = await tx.delete(candidateActionEventsTable)
         .where(eq(candidateActionEventsTable.candidateId, candidateId));

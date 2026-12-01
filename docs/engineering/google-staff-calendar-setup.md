@@ -122,6 +122,15 @@ forced RLS, absent policies and revoked public/application-role grants.
   reconnection. There are no automatic provider retries.
 - Results clear on input, identity, tenant, connection revision, focus or error.
   Response validation binds the exact interval and forbids write-enabled receipts.
+- Failed status refreshes hide cached account details and interval controls until
+  a fresh successful read. Local status is refreshed every minute without
+  querying Google availability. Interval results expire within one minute;
+  invalid/stale receipt timestamps and provider reads over 30 seconds fail closed.
+- Missing or suspended owning employers cannot use the staff calendar endpoints.
+  Working hours are re-read before a private availability result is published.
+
+Latest isolated evidence:
+[Staff calendar authorization and freshness](../qa/google-staff-calendar-2026-11-27.md).
 
 ## Live acceptance still required
 

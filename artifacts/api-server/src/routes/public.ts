@@ -730,7 +730,7 @@ router.get("/jobs", async (req, res) => {
         createdAt:      jobsTable.createdAt,
       })
       .from(jobsTable)
-      .where(eq(jobsTable.status, "published"))
+      .where(and(eq(jobsTable.status, "published"), eq(jobsTable.isConfidential, false)))
       .orderBy(desc(jobsTable.createdAt));
 
     res.json({ data: jobs, total: jobs.length });
@@ -759,7 +759,7 @@ router.get("/jobs/:id", async (req, res): Promise<void> => {
         createdAt:      jobsTable.createdAt,
       })
       .from(jobsTable)
-      .where(eq(jobsTable.id, req.params.id))
+      .where(and(eq(jobsTable.id, req.params.id), eq(jobsTable.isConfidential, false)))
       .limit(1);
 
     if (rows.length === 0) {

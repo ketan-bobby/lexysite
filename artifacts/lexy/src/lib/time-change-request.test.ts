@@ -16,6 +16,7 @@ const view = {
     reviewedAt: null,
     withdrawnAt: null,
     currentProposal: true,
+    availabilityNotes: null,
   },
 };
 test("a time-change receipt is explicit about unchanged appointments and no invitation", () => {
@@ -27,6 +28,8 @@ test("a time-change receipt is explicit about unchanged appointments and no invi
     { ...view, request: undefined },
     { ...view, version: "invalid" },
     { ...view, durationMinutes: 0 },
+    { ...view, request: { ...view.request, availabilityNotes: 42 } },
+    { ...view, request: { ...view.request, availabilityNotes: "x".repeat(1001) } },
     { ...view, request: { ...view.request, requestedAt: "invalid" } },
   ])
     assert.throws(() => readTimeChangeView(bad, view.scheduleId));

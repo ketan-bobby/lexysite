@@ -160,6 +160,7 @@ export type ControlledOfferRecord = {
   deliveryStartedAt?: string;
   deliveryReceiptId?: string;
   deliveryAttemptId?: string;
+  conflictingDeliveryReceiptIds?: string[];
   providerDelivery?: {
     provider: "ses";
     messageId: string;
@@ -179,6 +180,10 @@ export type ControlledOfferRecord = {
     checkedBy: string;
     reason: string;
     evidenceReference?: string;
+    deliveryAttemptId?: string;
+    offerId?: string;
+    version?: number;
+    receiptIds?: string[];
   };
   respondedAt?: string;
   responseReason?: string;

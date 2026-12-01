@@ -54,6 +54,7 @@ async function buildAll() {
       "oracledb",
       "mongodb-client-encryption",
       "nodemailer",
+      "mailparser",
       "handlebars",
       "knex",
       "typeorm",
@@ -108,18 +109,6 @@ async function buildAll() {
     ],
     sourcemap: "linked",
     plugins: [
-      {
-        name: "nodemailer-addressparser-extension",
-        setup(build) {
-          build.onResolve(
-            { filter: /^nodemailer\/lib\/addressparser$/ },
-            () => ({
-              path: "nodemailer/lib/addressparser/index.js",
-              external: true,
-            }),
-          );
-        },
-      },
       // pino relies on workers to handle logging, instead of externalizing it we use a plugin to handle it
       esbuildPluginPino({ transports: ["pino-pretty"] })
     ],

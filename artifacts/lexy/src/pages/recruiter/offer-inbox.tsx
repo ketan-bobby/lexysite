@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { useSearch, useLocation, Link } from "wouter";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useSearch, useLocation } from "wouter";
 import { useQueries } from "@tanstack/react-query";
 import {
   getEmployerOfferInbox,
@@ -14,9 +14,16 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { WorkflowControlledOffer } from "@/components/jobs/WorkflowControlledOffer";
 import { WorkflowOfferRouting } from "@/components/jobs/WorkflowOfferRouting";
+import { OfferWorkflowLink } from "@/components/jobs/WorkflowNavigation";
 import { Loader2, RefreshCw, Search } from "lucide-react";
 import { offerInboxNeedsAction } from "@/lib/offer-inbox-action";
-import { offerInboxPages, refreshOfferInboxPages } from "@/lib/offer-inbox-pages";
+import {
+  offerInboxPageKey,
+  offerInboxPages,
+  refreshOfferInboxPages,
+  retainOfferInboxDenial,
+  type OfferInboxDenial,
+} from "@/lib/offer-inbox-pages";
 
 const PAGE = 25;
 const POLL = 15000;
@@ -78,10 +85,12 @@ function Detail({ id, onGone, onClose }: { id: string; onGone: () => void; onClo
       enabled: !!id,
       queryKey: getGetEmployerOfferInboxItemQueryKey(id),
       refetchInterval: POLL,
-      retry: (n, e) => errStatus(e) !== 404 && errStatus(e) !== 403 && n < 1,
+      retry: (n, e) => ![401, 403, 404].includes(errStatus(e) ?? 0) && n < 1,
     },
   });
-  const gone = errStatus(q.error) === 404;
+  const readError = q.error ?? q.failureReason;
+  const gone = errStatus(readError) === 404;
+  const denied = [401, 403].includes(errStatus(readError) ?? 0);
   useEffect(() => {
     if (gone) onGone();
   }, [gone, onGone]);
@@ -99,10 +108,10 @@ function Detail({ id, onGone, onClose }: { id: string; onGone: () => void; onClo
         This offer is no longer assigned to you or was removed.
       </p>
     );
-  if (q.isError || !q.data)
+  if (denied || q.isError || !q.data)
     return (
       <div role="alert" className="space-y-2 text-sm" data-testid="offer-inbox-detail-error">
-        <p className="text-destructive">Could not load this offer. {errMsg(q.error)}</p>
+        <p className="text-destructive">Could not load this offer. {errMsg(readError)}</p>
         <Button size="sm" variant="outline" onClick={() => q.refetch()}>
           Retry
         </Button>
@@ -166,13 +175,7 @@ function Detail({ id, onGone, onClose }: { id: string; onGone: () => void; onClo
           </p>
         </section>
       )}
-      <Link
-        href={`/jobs/${entry.jobId}`}
-        className="inline-block text-sm underline"
-        data-testid="offer-inbox-open-work-order"
-      >
-        Open work order
-      </Link>
+      <OfferWorkflowLink jobId={entry.jobId} workflowId={entry.workflowId} />
       {entry.mode === "native" ? (
         <WorkflowControlledOffer wf={{ id: entry.workflowId }} jobId={entry.jobId} />
       ) : (
@@ -195,8 +198,12 @@ export default function OfferInboxPage() {
   const selected = new URLSearchParams(search).get("workflow") ?? "";
   const [filter, setFilter] = useState<Filter>("pending");
   const [term, setTerm] = useState("");
-  const [cursors, setCursors] = useState<string[]>([]);
+  const [loadedPages, setLoadedPages] = useState<{ cursor: string; requestId: number }[]>([]);
+  const cursors = loadedPages.map((page) => page.cursor);
+  const pageSession = useId();
+  const pageRequest = useRef(0);
   const [paginationNotice, setPaginationNotice] = useState(false);
+  const [denial, setDenial] = useState<OfferInboxDenial>(null);
 
   const q = useGetEmployerOfferInbox(
     { limit: PAGE },
@@ -205,10 +212,14 @@ export default function OfferInboxPage() {
     },
   );
   const pageQs = useQueries({
-    queries: cursors.map((c) => {
-      const params = { limit: PAGE, cursor: c };
+    queries: loadedPages.map(({ cursor, requestId }) => {
+      const params = { limit: PAGE, cursor };
       return {
-        queryKey: getGetEmployerOfferInboxQueryKey(params),
+        queryKey: offerInboxPageKey(
+          getGetEmployerOfferInboxQueryKey(params),
+          pageSession,
+          requestId,
+        ),
         queryFn: ({ signal }: { signal: AbortSignal }) => getEmployerOfferInbox(params, { signal }),
         refetchInterval: POLL,
       };
@@ -216,23 +227,28 @@ export default function OfferInboxPage() {
   });
   const lastQ = pageQs.length ? pageQs[pageQs.length - 1] : null;
   const moreBusy = !!lastQ && lastQ.isLoading;
-  const moreErr = pageQs.find((p) => p.isError);
+  const moreErr = pageQs.find((p) => p.isError || p.failureReason);
+  const pageView = offerInboxPages(q, pageQs, cursors);
+  const nextDenial = retainOfferInboxDenial(denial, pageView, q);
+  // Adjust before committing children: an effect would permit a private frame.
+  if (nextDenial !== denial) setDenial(nextDenial);
   const {
-    rows,
     nextCursor: cursor,
-    accessDenied,
-    accessError,
-    canShowDetail,
     paginationChanged,
     paginationLoop,
     retainedCursorCount,
-  } = offerInboxPages(q, pageQs, cursors);
+    complete,
+  } = pageView;
+  const accessDenied = pageView.accessDenied || nextDenial !== null;
+  const accessError = pageView.accessError ?? nextDenial?.error;
+  const rows = accessDenied ? [] : pageView.rows;
+  const canShowDetail = !accessDenied && pageView.canShowDetail;
 
   useEffect(() => {
     // Never erase a known denial merely because its page has become obsolete.
     if (!paginationChanged || accessDenied || q.isError) return;
     setPaginationNotice(true);
-    setCursors((current) =>
+    setLoadedPages((current) =>
       current.length > retainedCursorCount ? current.slice(0, retainedCursorCount) : current,
     );
   }, [paginationChanged, retainedCursorCount, accessDenied, q.isError]);
@@ -259,16 +275,19 @@ export default function OfferInboxPage() {
     refreshOfferInboxPages(
       () => q.refetch(),
       () => {
-        setCursors([]);
-        setPaginationNotice(false);
+        setLoadedPages([]);
+        setPaginationNotice(true);
       },
       q.dataUpdatedAt,
     );
   const loadMore = () => {
     if (cursor) {
-      setCursors((current) => {
+      const requestId = ++pageRequest.current;
+      setLoadedPages((current) => {
         const prefix = current.slice(0, retainedCursorCount);
-        return prefix.includes(cursor) ? prefix : [...prefix, cursor];
+        return prefix.some((page) => page.cursor === cursor)
+          ? prefix
+          : [...prefix, { cursor, requestId }];
       });
     }
   };
@@ -282,6 +301,10 @@ export default function OfferInboxPage() {
             <p className="text-sm text-muted-foreground">
               Offers where you are an assigned owner, approver, sender or contact. Nothing is sent
               automatically.
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Action alerts open the current saved offer. Recheck its version and your role before
+              acting; approval and sending are separate human decisions.
             </p>
           </div>
           <Button
@@ -327,7 +350,13 @@ export default function OfferInboxPage() {
               />
             </label>
             <p className="text-xs text-muted-foreground" role="status">
-              Showing {shown.length} of {rows.length} loaded{cursor ? "; more available" : ""}.
+              Showing {shown.length} of {rows.length} loaded
+              {cursor
+                ? "; more available"
+                : complete
+                  ? "; end of current results"
+                  : "; results not yet complete"}
+              .
             </p>
 
             {!q.isLoading && !q.isError && !accessDenied && paginationNotice && (
@@ -336,9 +365,10 @@ export default function OfferInboxPage() {
                 className="text-xs text-muted-foreground"
                 data-testid="offer-inbox-pagination-changed"
               >
-                Offer ordering changed. Later pages were reset to avoid missing offers. Use Load
-                more, if available, to continue from the current results. Your filters and selected
-                offer have not changed.
+                The inbox was refreshed or its ordering changed. Later pages were reset to avoid
+                missing offers. Use Load more, if available, to continue from the current results.
+                Your filters and selected offer have not changed. A reset does not mean every offer
+                has been loaded.
               </p>
             )}
             {!q.isLoading && !q.isError && !accessDenied && paginationLoop && (
@@ -359,12 +389,14 @@ export default function OfferInboxPage() {
               >
                 <p>
                   A loaded page could not be refreshed. Its cached offers are hidden until a
-                  successful retry. {errMsg(moreErr.error)}
+                  successful retry. {errMsg(moreErr.error ?? moreErr.failureReason)}
                 </p>
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => pageQs.forEach((p) => p.isError && p.refetch())}
+                  onClick={() =>
+                    pageQs.forEach((p) => (p.isError || p.failureReason) && p.refetch())
+                  }
                 >
                   Retry page
                 </Button>
@@ -385,7 +417,7 @@ export default function OfferInboxPage() {
                   Retry
                 </Button>
               </div>
-            ) : rows.length === 0 && !moreErr && !cursor && !paginationLoop ? (
+            ) : rows.length === 0 && complete ? (
               <div
                 className="rounded-lg border border-dashed border-border p-6 text-sm"
                 data-testid="offer-inbox-empty"

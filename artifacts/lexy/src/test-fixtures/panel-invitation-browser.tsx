@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { User } from "@workspace/api-client-react";
 import { AuthProvider, useAuth } from "../lib/auth-context";
 import { OutlookPanelInvitation } from "../components/scheduling/OutlookPanelInvitation";
+import { OutlookCandidateInvitation } from "../components/scheduling/OutlookCandidateInvitation";
 import { GoogleStaffCalendar } from "../components/scheduling/GoogleStaffCalendar";
 import { GoogleInterviewInvitation } from "../components/scheduling/GoogleInterviewInvitation";
 import { GoogleInvitationOperation } from "../components/scheduling/GoogleInvitationOperation";
@@ -23,6 +24,7 @@ export function mountPanelInvitationFixture(
   googleStaff = false,
   googleInvite = false,
   googleOperation = false,
+  candidateOnly = false,
 ) {
   if (!import.meta.env.DEV) throw new Error("Panel invitation fixture is development-only");
   const client = new QueryClient({
@@ -59,7 +61,9 @@ export function mountPanelInvitationFixture(
         <AuthProvider>
           <main className="p-4">
             <CurrentActor />
-            {googleOperation ? (
+            {candidateOnly ? (
+              <OutlookCandidateInvitation schedule={schedule} />
+            ) : googleOperation ? (
               <GoogleInvitationOperation schedule={schedule} />
             ) : googleInvite ? (
               <GoogleInterviewInvitation schedule={schedule} />

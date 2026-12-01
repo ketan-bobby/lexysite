@@ -10,6 +10,9 @@ import {
   jobsTable,
   candidatesTable,
   candidateEvaluationsTable,
+  applicationsTable,
+  interviewPlansTable,
+  interviewSessionsTable,
 } from "@workspace/db";
 import { issueToken } from "../lib/auth-token";
 import { COMPETENCY_LIBRARY } from "../lib/competency-library";
@@ -27,6 +30,9 @@ const job = prefix + "job",
   report = prefix + "report",
   legacy = prefix + "legacy";
 const key = Object.keys(COMPETENCY_LIBRARY)[0];
+const sourceSession = prefix + "source-session",
+  otherSession = prefix + "private-session";
+const otherJob = prefix + "other-job";
 let server: Server;
 let base = "";
 const token = (id = admin, role = "tenant_admin", tenantId = tenant) =>
@@ -97,9 +103,47 @@ before(async () => {
     doNotContact: true,
     pool: "tenant",
   });
+  await dbAdmin.insert(jobsTable).values({
+    id: otherJob,
+    tenantId: tenant,
+    title: "Other role",
+    description: "Not this report",
+  });
+  for (const [j, s, answer, created] of [
+    [job, sourceSession, "I built payment APIs using TypeScript", "2026-01-01"],
+    [
+      otherJob,
+      otherSession,
+      "PRIVATE_ANSWER_SENTINEL built payment APIs using TypeScript",
+      "2026-02-01",
+    ],
+  ]) {
+    await dbAdmin.insert(applicationsTable).values({
+      id: s + "-app",
+      jobId: j,
+      tenantId: tenant,
+      candidateId: candidate,
+    });
+    await dbAdmin.insert(interviewPlansTable).values({
+      id: s + "-plan",
+      jobId: j,
+      tenantId: tenant,
+      title: "Synthetic job assessment",
+    });
+    await dbAdmin.insert(interviewSessionsTable).values({
+      id: s,
+      tenantId: tenant,
+      candidateId: candidate,
+      applicationId: s + "-app",
+      planId: s + "-plan",
+      status: "completed",
+      createdAt: new Date(created),
+      answers: [{ questionId: "q-api", answer }],
+    });
+  }
   const content = {
     headline: "Original",
-    executiveSummary: "Job assessment",
+    executiveSummary: "Built payment APIs using TypeScript",
     roleAlignment: "",
     competencies: [
       {
@@ -126,7 +170,7 @@ before(async () => {
         kind: "job_bound_evaluation_v1",
         jobId: job,
         candidateId: candidate,
-        interviewSessionId: "synthetic-job-session",
+        interviewSessionId: sourceSession,
       },
     },
     privateExtra: "PRIVATE_RAW_BLOB_SENTINEL",
@@ -152,7 +196,16 @@ after(async () => {
   await dbAdmin
     .delete(candidateEvaluationsTable)
     .where(inArray(candidateEvaluationsTable.id, [report, legacy]));
-  await dbAdmin.delete(jobsTable).where(eq(jobsTable.id, job));
+  await dbAdmin
+    .delete(interviewSessionsTable)
+    .where(inArray(interviewSessionsTable.id, [sourceSession, otherSession]));
+  await dbAdmin
+    .delete(interviewPlansTable)
+    .where(inArray(interviewPlansTable.id, [sourceSession + "-plan", otherSession + "-plan"]));
+  await dbAdmin
+    .delete(applicationsTable)
+    .where(inArray(applicationsTable.id, [sourceSession + "-app", otherSession + "-app"]));
+  await dbAdmin.delete(jobsTable).where(inArray(jobsTable.id, [job, otherJob]));
   await dbAdmin.delete(candidatesTable).where(eq(candidatesTable.id, candidate));
   await dbAdmin
     .delete(usersTable)
@@ -166,7 +219,41 @@ test("legacy notes are suppressed and approval cannot silently certify withheld 
   assert.equal(r.body.evaluation.reviewEditsStatus, "requires_review");
   assert.ok(r.body.evaluation.aiContent);
   assert.ok(!JSON.stringify(r.body).includes("SENTINEL"));
+  const claim = r.body.evaluation.content.claimEvidenceReview.claims.find(
+    (c: any) => c.field === "executiveSummary",
+  );
+  assert.equal(claim.status, "candidate_statement");
+  assert.equal(claim.answers[0].sessionId, sourceSession);
+  assert.equal(claim.answers[0].questionId, "q-api");
   assert.equal((await call(`/${report}/approve`, "POST")).status, 409);
+});
+
+test("an out-of-job source never falls back to the latest interview or private answers", async () => {
+  const [stored] = await dbAdmin
+    .select()
+    .from(candidateEvaluationsTable)
+    .where(eq(candidateEvaluationsTable.id, report));
+  const content = structuredClone(stored.aiContent) as any;
+  content.evidenceBasis.provenance.interviewSessionId = otherSession;
+  try {
+    await dbAdmin
+      .update(candidateEvaluationsTable)
+      .set({ aiContent: content })
+      .where(eq(candidateEvaluationsTable.id, report));
+    const read = await call(`/${job}/${candidate}`);
+    assert.equal(read.status, 200);
+    assert.ok(
+      read.body.evaluation.content.claimEvidenceReview.claims.every(
+        (c: any) => c.status === "unsupported" && c.answers.length === 0,
+      ),
+    );
+    assert.ok(!JSON.stringify(read.body).includes("PRIVATE_ANSWER_SENTINEL"));
+  } finally {
+    await dbAdmin
+      .update(candidateEvaluationsTable)
+      .set({ aiContent: stored.aiContent })
+      .where(eq(candidateEvaluationsTable.id, report));
+  }
 });
 
 test("authorized edits persist after reload, keep baseline safe, and preserve withheld notes", async () => {
@@ -192,6 +279,10 @@ test("authorized edits persist after reload, keep baseline safe, and preserve wi
   assert.equal(e.content.recruiterComments, "Transcript quality needs human review");
   assert.equal(e.content.verification.summary, "Job identity still needs review");
   assert.equal(e.content.competencies[0].score, 0);
+  assert.equal(
+    e.content.claimEvidenceReview.claims.find((c: any) => c.field === "headline").claim,
+    "Corrected headline",
+  );
   assert.equal(e.aiContent.headline, "Original");
   assert.equal(e.reviewEditsStatus, "verified");
   assert.ok(!JSON.stringify(e).includes("SENTINEL"));
@@ -231,6 +322,15 @@ test("forged metadata, protected fields and foreign/nonstaff/unassigned writers 
   assert.equal(
     (await call(`/${job}/${candidate}`, "GET", undefined, token(self, "candidate"))).status,
     403,
+  );
+  assert.equal(
+    (await call(`/${job}/${candidate}`, "GET", undefined, token(outsider, "tenant_admin", foreign)))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await call(`/${job}/${candidate}`, "GET", undefined, token(recruiter, "recruiter"))).status,
+    404,
   );
 });
 

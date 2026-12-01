@@ -3,12 +3,13 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import {
   dbAdmin,
   usersTable,
+  jobsTable,
   atsRefreshSchedulesTable as schedules,
   atsRefreshRunsTable as runs,
   atsImportedApplicationsTable as imports,
 } from "@workspace/db";
 import type { AtsScheduleInput, AtsScheduleState } from "@workspace/api-zod";
-import { WorkflowConflict, type WorkflowScope } from "./recruiting-workflows";
+import { WorkflowConflict, fingerprint, type WorkflowScope } from "./recruiting-workflows";
 import { scopedRow, offerAuthority } from "./offer-routing";
 import { authorizedAtsPreview } from "./ats-verification";
 import { atsPreviewIdentity } from "./ats-preview";
@@ -16,6 +17,68 @@ import { lock } from "./ats-imports";
 
 type Handle = Parameters<typeof authorizedAtsPreview>[0];
 export type ScheduleVisible = Parameters<typeof authorizedAtsPreview>[3];
+
+/** Approval covers the exact saved people/applications, not a mutable list of IDs. */
+export async function scheduleRecordAuthority(
+  h: Handle,
+  scope: WorkflowScope,
+  workflowId: string,
+  input: {
+    recordIds: string[];
+    expectedWorkflowRevision: number;
+    expectedBindingRevision: number;
+  },
+  visible: ScheduleVisible,
+) {
+  const [job] = await h
+    .select()
+    .from(jobsTable)
+    .where(and(eq(jobsTable.id, scope.jobId), eq(jobsTable.tenantId, scope.tenantId)));
+  if (!job || job.isConfidential !== false)
+    throw new WorkflowConflict("The saved job is unavailable for scheduled reads.", 403);
+  const allocation = await authorizedAtsPreview(h, scope, workflowId, visible, input);
+  const records = await h
+    .select()
+    .from(imports)
+    .where(
+      and(
+        eq(imports.tenantId, scope.tenantId),
+        eq(imports.jobId, scope.jobId),
+        eq(imports.accountRef, allocation.binding.accountRef),
+        eq(imports.externalJobId, allocation.mapping.externalJobId),
+        inArray(imports.id, input.recordIds),
+      ),
+    );
+  if (
+    !records.length ||
+    records.length > 10 ||
+    records.length !== input.recordIds.length ||
+    records.some(
+      (r) =>
+        r.snapshot.job.id !== r.externalJobId ||
+        r.snapshot.application.id !== r.externalApplicationId ||
+        [r.externalJobId, r.externalApplicationId, r.snapshot.application.candidateId].some(
+          (id) => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)),
+        ),
+    )
+  )
+    throw new WorkflowConflict("Imported record not found or identity changed.", 404);
+  return {
+    records,
+    hash: fingerprint({
+      allocation: atsPreviewIdentity(scope, workflowId, input.expectedWorkflowRevision, allocation),
+      records: records
+        .map((r) => ({
+          id: r.id,
+          accountRef: r.accountRef,
+          externalJobId: r.externalJobId,
+          externalApplicationId: r.externalApplicationId,
+          baseline: r.snapshot,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    }),
+  };
+}
 
 export async function scheduleAdmin(
   h: Handle,
@@ -37,7 +100,7 @@ export async function scheduleAdmin(
     );
   const row = await scopedRow(h, scope, workflowId, visible);
   const authority = await offerAuthority(h, scope, row);
-  if (!authority.canConfigure)
+  if (!authority.canConfigure || !authority.available.some((person) => person.id === scope.actorId))
     throw new WorkflowConflict("Employer ownership authority is required.", 403);
   return row;
 }
@@ -154,21 +217,13 @@ export async function controlAtsSchedule(
       );
     if (workflow.revision !== input.expectedWorkflowRevision)
       throw new WorkflowConflict("Workflow changed. Reload before approving a schedule.");
-    const allocation = await authorizedAtsPreview(tx, scope, workflowId, visible, input);
-    const records = await tx
-      .select({ id: imports.id })
-      .from(imports)
-      .where(
-        and(
-          eq(imports.tenantId, scope.tenantId),
-          eq(imports.jobId, scope.jobId),
-          eq(imports.accountRef, allocation.binding.accountRef),
-          eq(imports.externalJobId, allocation.mapping.externalJobId),
-          inArray(imports.id, ids),
-        ),
-      );
-    if (records.length !== ids.length)
-      throw new WorkflowConflict("Imported record not found.", 404);
+    const authority = await scheduleRecordAuthority(
+      tx,
+      scope,
+      workflowId,
+      { ...input, recordIds: ids },
+      visible,
+    );
     const [running] = await tx
       .select({ id: runs.id })
       .from(runs)
@@ -192,7 +247,7 @@ export async function controlAtsSchedule(
       intervalMinutes: input.intervalMinutes!,
       bindingRevision: input.expectedBindingRevision,
       workflowRevision: input.expectedWorkflowRevision,
-      authorityHash: atsPreviewIdentity(scope, workflowId, workflow.revision, allocation),
+      authorityHash: authority.hash,
       nextRunAt: new Date(now.getTime() + input.intervalMinutes! * 60_000),
       blockedReason: null,
       updatedAt: now,

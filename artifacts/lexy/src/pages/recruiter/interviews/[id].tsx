@@ -36,6 +36,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@workspace/react-hooks/use-toast";
 import { generateInterviewReportPdf } from "@/lib/interview-report-pdf";
 import { interviewEvaluationWarning, isValidInterviewScore, INTERVIEW_SCORE_STRONG, INTERVIEW_SCORE_MODERATE } from "@/lib/interview-turn-policy";
+import { ClaimEvidenceReview } from "@/components/recruiter/ClaimEvidenceReview";
 import { downloadEvaluationReportPdf, type EvaluationReportPdfData } from "@/lib/evaluation-report-pdf";
 import type { Evaluation, EvaluationGetResponse, RecommendationBand } from "@/lib/evaluation-types";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -455,6 +456,7 @@ export default function InterviewDetail() {
       redFlags: (summary as any)?.redFlags ?? [],
       recommendation: (summary as any)?.recommendation ?? "maybe",
       aiSummary: (summary as any)?.recruiterSummary ?? "",
+      claimEvidenceReview: summary?.claimEvidenceReview,
       recruiterComments: comments,
     });
   };
@@ -649,6 +651,7 @@ export default function InterviewDetail() {
             const focusDirective: string = (plan as any)?.focusDirective ?? "";
             return (
               <>
+                <ClaimEvidenceReview review={summary?.claimEvidenceReview} />
                 {evaluationWarning && (
                   <Card role="alert" className="border-amber-500/40 bg-amber-500/10">
                     <CardContent className="p-4">

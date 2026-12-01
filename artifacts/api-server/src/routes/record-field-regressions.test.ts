@@ -31,7 +31,10 @@ function load<T>(code: string, context: Record<string, unknown>): T {
 }
 const campaignRead = pick(
   "./invites.ts",
-  (n) => ts.isVariableDeclaration(n) && n.name.getText() === "candidatesRaw",
+  (n) =>
+    ts.isVariableDeclaration(n) &&
+    n.name.getText() === "page" &&
+    n.getText().includes("jobTitle: candidatesTable.currentTitle"),
 );
 const employerRead = pick(
   "./career-profile.ts",
@@ -55,10 +58,16 @@ test("campaign projection uses stored fields, retaining response aliases and ten
   };
   for (const allowed of [null, [], ["allowed-tenant"]]) {
     const { read } = load<{ read: () => Promise<unknown> }>(
-      `export async function read() { const ${campaignRead}; return candidatesRaw; }`,
+      `export async function read() { const ${campaignRead}; return page; }`,
       {
         candidatesTable: table,
         allowedTenantIds: allowed,
+        ownedJobs: null,
+        cursor: undefined,
+        limit: 200,
+        and: (...conditions: unknown[]) => conditions.filter((value) => value !== undefined),
+        asc: (column: unknown) => ({ ascending: column }),
+        compliantCandidatePredicate: () => "compliant-candidate",
         inArray: (column: unknown, values: unknown) => ({ column, values }),
         db: {
           select: (fields: Record<string, unknown>) => {
@@ -70,19 +79,19 @@ test("campaign projection uses stored fields, retaining response aliases and ten
                 assert.equal(selected, table);
                 return {
                   where: (condition: unknown) => {
-                    assert.deepEqual(
-                      plain(condition ?? null),
-                      allowed === null
-                        ? null
-                        : {
-                            column: "tenantId",
-                            values: allowed,
-                          },
-                    );
+                    assert.deepEqual(plain(condition ?? null), [
+                      ...(allowed === null ? [] : [{ column: "tenantId", values: allowed }]),
+                      "compliant-candidate",
+                    ]);
                     return {
-                      limit: async (limit: number) => {
-                        assert.equal(limit, 200);
-                        return [{ jobTitle: "Engineer", company: "Employer" }];
+                      orderBy: (order: unknown) => {
+                        assert.deepEqual(plain(order), { ascending: table.id });
+                        return {
+                          limit: async (limit: number) => {
+                            assert.equal(limit, 201, "pagination reads one extra row");
+                            return [{ jobTitle: "Engineer", company: "Employer" }];
+                          },
+                        };
                       },
                     };
                   },

@@ -93,6 +93,20 @@ type ErasureTransaction = {
   execute: (query: ReturnType<typeof sql>) => Promise<unknown>;
 };
 
+/** Authorise the subject first; run before deleting sessions or applications. */
+export async function purgeCandidateInterviewChildren(tx: ErasureTransaction, candidateId: string) {
+  await tx.execute(sql`DELETE FROM interview_summaries
+    WHERE interview_session_id IN (SELECT id FROM interview_sessions WHERE candidate_id = ${candidateId})`);
+  // Applications may live in the agency tenant while the job lives in a
+  // client tenant. Neither a session id nor the candidate's home tenant proves
+  // schedule ownership. Bind both the application and its actual tenant roots.
+  await tx.execute(sql`DELETE FROM interview_schedules s USING applications a
+    WHERE a.candidate_id=${candidateId} AND s.application_id=a.id
+      AND (s.tenant_id=a.tenant_id OR EXISTS (
+        SELECT 1 FROM jobs j WHERE j.id=a.job_id AND j.tenant_id=s.tenant_id
+      ))`);
+}
+
 /** Snapshot while holding the candidate lock, before deleting session/profile rows. */
 export async function collectCandidateRecordingPaths(tx: ErasureTransaction, candidateId: string) {
   // Only an authorised erasure controller may call this function. Stay on the
@@ -264,10 +278,7 @@ export async function purgeCandidateLinkedData(
         THEN e.note::jsonb ELSE '{}'::jsonb END)->>'sessionId'=s.id`);
   await tx.execute(sql`DELETE FROM recruiting_workflow_events
     WHERE workflow_id IN (SELECT id FROM recruiting_workflows WHERE candidate_id = ${candidateId})`);
-  await tx.execute(sql`DELETE FROM interview_summaries
-    WHERE interview_session_id IN (SELECT id FROM interview_sessions WHERE candidate_id = ${candidateId})`);
-  await tx.execute(sql`DELETE FROM interview_schedules
-    WHERE application_id IN (SELECT id FROM applications WHERE candidate_id = ${candidateId})`);
+  await purgeCandidateInterviewChildren(tx, candidateId);
 
   // External-source mirrors carry the profile and contact data in raw_data.
   await tx.execute(

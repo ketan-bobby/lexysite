@@ -13,4 +13,8 @@ export interface OfferDeliveryReconciliation {
   checkedBy: string;
   reason: string;
   evidenceReference?: string;
+  deliveryAttemptId?: string;
+  offerId?: string;
+  version?: number;
+  receiptIds?: string[];
 }

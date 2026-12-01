@@ -12,6 +12,7 @@ import { NATIVE_SOURCING_ADAPTERS } from "./sourcing-providers";
 import type { NativeDiscoveryResult } from "./sourcing-live-adapters";
 import { NativeEnrichRequest, NativePdlRequest } from "./sourcing-native-provider-ports";
 import { NativeSerpRequest } from "./sourcing-live-adapters";
+import { vendorUsageScope } from "./vendor-usage";
 
 const CLAIM = "sourcing.internal_request_claimed";
 const OUTCOME = "sourcing.internal_request_outcome";
@@ -69,6 +70,7 @@ export async function dispatchInternalNativeSourcing(
   testInvoke?: (request: CostRequest, signal: AbortSignal) => Promise<NativeDiscoveryResult>,
 ) {
   if (testInvoke && process.env.NODE_ENV !== "test") fail("Test transport is unavailable.");
+  input = structuredClone(input);
   if (input.provider !== "serp" && input.provider !== "pdl" && input.provider !== "enrichlayer")
     fail("Provider has no native port.");
   const provider = input.provider as "serp" | "pdl" | "enrichlayer";
@@ -174,19 +176,36 @@ export async function dispatchInternalNativeSourcing(
       note: JSON.stringify({ id: claim.id, status, costStatus: "unknown" }),
     });
   };
+  let onAbort: (() => void) | undefined;
   try {
     if (controller.signal.aborted) fail("Execution was stopped before transport.");
-    const pending = testInvoke
-      ? testInvoke(input, controller.signal)
-      : adapter.invoke(input, controller.signal);
+    // Bind at the common effect boundary, not just the run orchestrator.
+    // Replays return above; late transport observations retain this claim even
+    // after the lease expires or this dispatch reports an uncertain outcome.
+    const pending = vendorUsageScope.run(
+      {
+        tenantId: scope.tenantId,
+        area: `workflow:sourcing-reservation-${claim.reservationId}:${provider === "enrichlayer" ? "enrichment" : "discovery"}`,
+        nativeSourcingClaim: Object.freeze({
+          id: claim.id,
+          reservationId: claim.reservationId,
+          operationKey: claim.operationKey,
+          requestHash: claim.requestHash,
+          provider: claim.provider,
+        }),
+      },
+      () =>
+        testInvoke
+          ? testInvoke(input, controller.signal)
+          : adapter.invoke(input, controller.signal),
+    );
     const discovery = await Promise.race([
       pending,
       new Promise<never>((_, reject) => {
-        controller.signal.addEventListener(
-          "abort",
-          () => reject(new WorkflowConflict("Provider outcome uncertain; no automatic retry.")),
-          { once: true },
-        );
+        onAbort = () =>
+          reject(new WorkflowConflict("Provider outcome uncertain; no automatic retry."));
+        if (controller.signal.aborted) onAbort();
+        else controller.signal.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
     await outcome("succeeded");
@@ -200,6 +219,7 @@ export async function dispatchInternalNativeSourcing(
     await outcome("uncertain");
     throw error;
   } finally {
+    if (onAbort) controller.signal.removeEventListener("abort", onAbort);
     clearTimeout(timer);
     stop.removeEventListener("abort", abort);
   }

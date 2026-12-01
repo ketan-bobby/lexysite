@@ -9,13 +9,18 @@ import {
   recruitingJourneysTable as journeys,
 } from "@workspace/db";
 import type { OfferInboxEntry, OfferInboxItem } from "@workspace/api-zod";
-import { GetEmployerOfferInboxQueryParams } from "@workspace/api-zod";
+import {
+  GetEmployerOfferInboxQueryParams,
+  GetEmployerOfferInboxResponse,
+  GetEmployerOfferInboxItemResponse,
+} from "@workspace/api-zod";
 import { validate } from "../middlewares/validate";
 import { getAuthUserId } from "../lib/auth-token";
 import { WorkflowConflict, readBrief, approvedJob } from "../lib/recruiting-workflows";
 import { offerAuthority, readOfferRouting } from "../lib/offer-routing";
 import { readControlledOffer } from "../lib/controlled-offers";
 import { offerView } from "../lib/controlled-offer-view";
+import { readRuntimeObservations, projectRuntimeEvidence } from "../lib/workflow-runtime-evidence";
 import {
   resolveWorkflowJobAccess,
   eligibleCandidates,
@@ -23,6 +28,10 @@ import {
 } from "./recruiting-workflows";
 
 const router = Router();
+router.use("/offer-inbox", (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 const staff = ["tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"];
 type User = typeof usersTable.$inferSelect;
 type Row = typeof workflows.$inferSelect;
@@ -120,6 +129,14 @@ async function entry(row: Row, ctx: Context): Promise<OfferInboxEntry | null> {
     );
   for (const s of row.steps) {
     if (s.status !== "completed") warnings.push(`${s.label}: ${s.status}.`);
+    if (
+      ["screening", "ai_interview", "human_interview", "evaluation_review"].includes(s.key) &&
+      s.status === "completed" &&
+      !s.evidence?.startsWith("Reviewed saved source ")
+    )
+      warnings.push(
+        `${s.label}: manual completion without a saved-source review binding; not a verified assessment.`,
+      );
     // Retain actual evidence notes in detail; do not invent clearance from a green step.
   }
   const offer = step.controlledOffer ? offerView(step.controlledOffer) : null;
@@ -206,7 +223,9 @@ router.get(
             !parsed.id ||
             parsed.id.length > 300 ||
             typeof parsed.updatedAt !== "string" ||
-            !Number.isFinite(Date.parse(parsed.updatedAt))
+            !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,6}Z$/.test(parsed.updatedAt) ||
+            !Number.isFinite(Date.parse(parsed.updatedAt)) ||
+            new Date(parsed.updatedAt).toISOString().slice(0, 19) !== parsed.updatedAt.slice(0, 19)
           )
             throw new Error("cursor");
           cursor = parsed;
@@ -215,7 +234,11 @@ router.get(
         }
       }
       const rows = await dbAdmin
-        .select({ row: workflows })
+        .select({
+          row: workflows,
+          // Preserve PostgreSQL microseconds; Date round-trips skip tied rows.
+          cursorTime: sql<string>`to_char(${workflows.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        })
         .from(workflows)
         .innerJoin(
           jobsTable,
@@ -227,9 +250,9 @@ router.get(
             assigned(user),
             cursor
               ? or(
-                  lt(workflows.updatedAt, new Date(cursor.updatedAt)),
+                  sql`${workflows.updatedAt} < ${cursor.updatedAt}::timestamptz`,
                   and(
-                    eq(workflows.updatedAt, new Date(cursor.updatedAt)),
+                    sql`${workflows.updatedAt} = ${cursor.updatedAt}::timestamptz`,
                     lt(workflows.id, cursor.id),
                   ),
                 )
@@ -255,16 +278,18 @@ router.get(
         const item = await entry(row, ctx);
         if (item) items.push(item);
       }
-      const last = rows.slice(0, limit).at(-1)?.row;
-      res.json({
-        items,
-        nextCursor:
-          rows.length > limit && last
-            ? Buffer.from(
-                JSON.stringify({ updatedAt: last.updatedAt.toISOString(), id: last.id }),
-              ).toString("base64url")
-            : null,
-      });
+      const last = rows.slice(0, limit).at(-1);
+      res.json(
+        GetEmployerOfferInboxResponse.parse({
+          items,
+          nextCursor:
+            rows.length > limit && last
+              ? Buffer.from(
+                  JSON.stringify({ updatedAt: last.cursorTime, id: last.row.id }),
+                ).toString("base64url")
+              : null,
+        }),
+      );
     } catch (error) {
       fail(res, error);
     }
@@ -292,6 +317,20 @@ router.get("/offer-inbox/:workflowId", async (req, res) => {
     const ctx = await context(user, found.row.jobId);
     const item = await entry(found.row, ctx);
     if (!item) throw new WorkflowConflict("Not found", 404);
+    const candidate = ctx.candidates.find((c) => c.id === found.row.candidateId)!;
+    const observations = await readRuntimeObservations(
+      dbAdmin,
+      found.row.jobId,
+      found.row.tenantId,
+      [candidate],
+    );
+    for (const source of projectRuntimeEvidence(found.row, observations, null)) {
+      if (
+        ["screening", "verification", "evaluation_review"].includes(source.stepKey) &&
+        source.attentionRequired
+      )
+        item.warnings.push(source.summary);
+    }
     const visible = (handle: Parameters<typeof candidateAllowed>[0], id: string) =>
       candidateAllowed(handle, ctx.gate, id);
     const routing = await readOfferRouting(ctx.gate.scope, found.row.id, visible);
@@ -308,13 +347,16 @@ router.get("/offer-inbox/:workflowId", async (req, res) => {
         : null;
     if (offer && !offer.canEdit && !offer.canApprove && !offer.canSend)
       throw new WorkflowConflict("Not found", 404);
-    if (offer && offer.workflowRevision !== routing.workflowRevision)
+    if (
+      item.workflowRevision !== routing.workflowRevision ||
+      (offer && offer.workflowRevision !== routing.workflowRevision)
+    )
       throw new WorkflowConflict(
         "Offer changed while loading. Refresh to review its current version.",
         409,
       );
     const result: OfferInboxItem = { entry: item, routing, offer };
-    res.json(result);
+    res.json(GetEmployerOfferInboxItemResponse.parse(result));
   } catch (error) {
     fail(res, error);
   }

@@ -41,6 +41,41 @@ const inv = (f) => f.invite.state;
 
 export const googleInviteScenarios = [
   {
+    name: "Invite: reload recovers withheld historical Meet status without enabling resend",
+    options: opts,
+    async run(f) {
+      inv(f).current = {
+        ...f.invite.base(),
+        status: "needs_review",
+        reason: "unknown",
+        acceptedAt: "2035-10-01T09:00:00.000Z",
+        approvalToken: null,
+        reviewExpiresAt: null,
+        conferenceStatus: "ready",
+        meetUrl: null,
+      };
+      await f.page.reload();
+      await f.page.waitForFunction(() => typeof window.mountFixture === "function");
+      await f.page.evaluate((s) => {
+        window.fixture = window.mountFixture(document.getElementById("root"), s);
+      }, schedule);
+      await openDialog(f);
+      await review(f);
+      assert.match(await text(f), /could not confirm the state/);
+      assert.equal(await exists(f, T.error), false);
+      assert.equal(await exists(f, T.approve), false);
+      assert.equal(await f.page.$eval(T.send, (n) => n.disabled), true);
+      assert.equal(await exists(f, `${T.body} a[href^="http"]`), false);
+      assert.equal(inv(f).posts.length, 0);
+      // A contradictory response must never publish a stale link.
+      inv(f).current.meetUrl = MEET;
+      await review(f);
+      assert.equal(await exists(f, T.error), true);
+      assert.equal(await exists(f, `${T.body} a[href^="http"]`), false);
+      assert.equal(inv(f).posts.length, 0);
+    },
+  },
+  {
     name: "Invite: no read on mount or open; Review is GET-only and shows exact details, gated send",
     options: opts,
     async run(f) {

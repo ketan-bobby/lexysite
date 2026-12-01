@@ -160,6 +160,9 @@ function fixture() {
     active: (v: boolean) => {
       active = v;
     },
+    advance: (ms: number) => {
+      instant.setTime(instant.getTime() + ms);
+    },
     allowed: (v: boolean) => {
       allowed = v;
     },
@@ -320,6 +323,54 @@ test("disconnect during refresh or free/busy discards the late result", async ()
     await assert.rejects(f.svc().availability(actor, f.input(revision)));
     assert.equal(f.getRow().refreshTokenEnc, null);
   }
+});
+test("status revalidates staff before and after reading private account details", async () => {
+  const f = fixture();
+  await f.connect();
+  f.active(false);
+  await assert.rejects(f.svc().status(actor));
+  f.active(true);
+  const originalGet = f.store.get;
+  f.store.get = async (a) => {
+    const row = await originalGet(a);
+    f.active(false);
+    return row;
+  };
+  await assert.rejects(f.svc().status(actor));
+});
+test("working hours withdrawn during a provider read cannot produce free availability", async () => {
+  const f = fixture(),
+    revision = await f.connect();
+  f.onBusy(async () => f.allowed(false));
+  assert.equal(
+    (await f.svc().availability(actor, f.input(revision))).status,
+    "outside_working_hours",
+  );
+});
+test("late provider reads and intervals which have started cannot publish availability", async () => {
+  for (const elapsed of [30_001, 60_000]) {
+    const f = fixture(),
+      revision = await f.connect();
+    const input = {
+      ...f.input(revision),
+      startAt: new Date(f.instant.getTime() + 45_000).toISOString(),
+    };
+    f.onBusy(async () => f.advance(elapsed));
+    await assert.rejects(f.svc().availability(actor, input), {
+      code: "google_availability_expired",
+    });
+  }
+});
+test("local self-service disconnect works without Google configuration and preserves working hours", async () => {
+  const f = fixture(),
+    revision = await f.connect();
+  f.allowed(false);
+  const status = await f.svc(null).disconnect(actor, revision);
+  assert.equal(status.canCheckAvailability, false);
+  assert.equal(f.getRow().refreshTokenEnc, null);
+  assert.equal(await f.store.allows(actor, 0, 1), false);
+  assert.equal(f.calls.refresh, 0);
+  assert.equal(f.calls.busy, 0);
 });
 test("revoked Google grant clears local credentials, while transient failure stays unknown", async () => {
   for (const code of ["google_reconnect_required", "google_calendar_unavailable"]) {

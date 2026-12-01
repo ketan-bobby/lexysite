@@ -81,6 +81,10 @@ test("Graph pagination can only target the same /me Graph resource", () => {
   }
   assert.equal(safeGraphPath("/me/events"), "https://graph.microsoft.com/v1.0/me/events");
   assert.equal(safeGraphPath("/me?$select=id"), "https://graph.microsoft.com/v1.0/me?$select=id");
+  assert.equal(
+    safeGraphPath("/me?$select=id,mail,userPrincipalName"),
+    "https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName",
+  );
 });
 test("availability consumes every page, including a conflict on the second page", async () => {
   let calls = 0;

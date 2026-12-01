@@ -35,3 +35,13 @@ test("footer can wrap without losing the stage action on narrow cards", () => {
     /className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border\/40"/,
   );
 });
+
+test("ATS-owned cards suppress native progression, rejection and restore controls", () => {
+  assert.match(source, /const externalStageAuthority = row\.stageAuthority === "external"/);
+  assert.match(source, /disabled=\{externalStageAuthority\}/);
+  assert.match(source, /!externalStageAuthority && !isTerminal/);
+  assert.match(source, /!externalStageAuthority && row\.stage === "offer_extended"/);
+  const footer = source.slice(source.indexOf("Single primary stage action"));
+  assert.ok(footer.indexOf("if (externalStageAuthority)") < footer.indexOf("const s = row.stage"));
+  assert.match(footer, /ATS controls stage/);
+});

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   getGetCandidateAtsImportsQueryKey,
+  getGetCandidateAtsImportHistoryQueryKey,
   getGetCandidateAtsRefreshScheduleQueryKey,
   useControlCandidateAtsRefreshSchedule,
   useGetCandidateAtsRefreshSchedule,
@@ -57,6 +58,7 @@ export function WorkflowAtsRefreshSchedule({
   const lock = useRef(false);
   const inited = useRef(false);
   const reviewedRevision = useRef<number | null>(null);
+  const savedChecks = useRef<string | null>(null);
   const [ids, setIds] = useState<Set<string>>(new Set());
   const [interval, setIntervalMin] = useState<number>(1440);
   const [ack, setAck] = useState(false);
@@ -76,6 +78,24 @@ export function WorkflowAtsRefreshSchedule({
   const state: AtsScheduleState | undefined = q.isError ? undefined : q.data;
   const schedule = state?.schedule ?? null;
 
+  useEffect(() => {
+    if (!state) {
+      // A failed authorization/read must not leave a stale success notice.
+      setMsg(null);
+      return;
+    }
+    const checks = JSON.stringify(state.runs.map((run) => [run.id, run.status, run.items]));
+    if (savedChecks.current !== null && savedChecks.current !== checks) {
+      qc.invalidateQueries({ queryKey: getGetCandidateAtsImportsQueryKey(jobId, workflowId) });
+      for (const record of records) {
+        qc.invalidateQueries({
+          queryKey: getGetCandidateAtsImportHistoryQueryKey(jobId, workflowId, record.id),
+        });
+      }
+    }
+    savedChecks.current = checks;
+  }, [state, qc, jobId, workflowId, records]);
+
   const loadFrom = (s: AtsScheduleState | undefined) => {
     setIds(new Set(s?.schedule?.recordIds ?? []));
     setIntervalMin(s?.schedule?.intervalMinutes ?? 1440);
@@ -89,6 +109,7 @@ export function WorkflowAtsRefreshSchedule({
     } else if (state && reviewedRevision.current !== (state.schedule?.revision ?? 0)) {
       reviewedRevision.current = state.schedule?.revision ?? 0;
       setAck(false);
+      setMsg(null);
       setConflict(true);
     }
   }, [state]);
@@ -153,8 +174,16 @@ export function WorkflowAtsRefreshSchedule({
     });
 
   const busy = m.isPending;
+  const unlistedSelection = [...ids].some((id) => !records.some((record) => record.id === id));
   const canEnable =
-    !!state && ids.size >= 1 && ids.size <= 10 && ack && !busy && !conflict && !recordsUnavailable;
+    !!state &&
+    ids.size >= 1 &&
+    ids.size <= 10 &&
+    ack &&
+    !busy &&
+    !conflict &&
+    !recordsUnavailable &&
+    !unlistedSelection;
 
   return (
     <div
@@ -234,6 +263,22 @@ export function WorkflowAtsRefreshSchedule({
             {!recordsUnavailable && records.length === 0 && (
               <p className="text-muted-foreground">Import records first to schedule checks.</p>
             )}
+            {unlistedSelection && !recordsUnavailable && (
+              <p role="alert">
+                Some saved selections are no longer listed. Clear the selection and review the
+                records below before reapproving.
+              </p>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setIds(new Set());
+                setAck(false);
+              }}
+            >
+              Clear selection
+            </Button>
             <ul className="space-y-0.5">
               {records.map((r) => (
                 <li key={r.id}>

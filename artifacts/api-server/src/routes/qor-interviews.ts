@@ -2,6 +2,8 @@ import { Router, type Request, type Response } from "express";
 import { z } from "zod/v4";
 import {
   GetQorInterviewRequestResponse,
+  GetQorOperationResponse,
+  ListQorOperationsResponse,
   SubmitQorInterviewRequestBody,
   SubmitQorInterviewRequestHeader,
   SubmitQorInterviewRequestResponse,
@@ -12,6 +14,9 @@ import { checkInterviewCreationAllowed, recordCreditEvent } from "../lib/plan-en
 import { interviewRoomUrl } from "../lib/interview-link-url";
 import { logger } from "../lib/logger";
 import { QorError, missingQorRequest, qorConflict } from "../lib/qor-interview-policy";
+import { listQorOperations, qorOperationSetup } from "../lib/qor-operations";
+import { qorInvitationDispatcher } from "../lib/qor-invitation-dispatch";
+import { qorDraftCreationAllowed } from "../lib/qor-draft-setup";
 import {
   prepareQorInterview,
   qorBoundContext,
@@ -38,6 +43,7 @@ const binding = z.strictObject({ jobId: id, candidateId: id, planId: id });
 const actions = z.discriminatedUnion("action", [
   binding.extend({ action: z.literal("prepare"), reviewHash: hash, confirm: confirmed }),
   z.strictObject({ action: z.literal("release_invitation"), reviewHash: hash, confirm: confirmed }),
+  z.strictObject({ action: z.literal("send_invitation"), reviewHash: hash, confirm: confirmed }),
   z.strictObject({
     action: z.literal("record_invitation_sent"),
     reviewHash: hash,
@@ -92,6 +98,8 @@ export function createQorInterviewRouter({
       metadata: { source: "qor-preparation" },
     }),
   roomUrl = interviewRoomUrl,
+  checkDraftAllowed = qorDraftCreationAllowed,
+  dispatchInvitation = qorInvitationDispatcher(undefined, undefined, roomUrl),
 } = {}) {
   const router = Router();
   router.post(
@@ -145,7 +153,13 @@ export function createQorInterviewRouter({
           )
         )
           throw invalid();
-        return submitQorRequest(tx, tenantId, input, key.data["Idempotency-Key"]);
+        return submitQorRequest(
+          tx,
+          tenantId,
+          input,
+          key.data["Idempotency-Key"],
+          checkDraftAllowed,
+        );
       });
       res
         .location(`/api${path}/${result.requestId}`)
@@ -165,6 +179,20 @@ export function createQorInterviewRouter({
     }),
   );
 
+  router.get(
+    "/partner-review/v1/interview-requests",
+    resolveUser,
+    endpoint(async (req, res) => {
+      const query = z.strictObject({ after: z.uuid().optional() }).safeParse(req.query);
+      if (!query.success) throw invalid();
+      const result = await dbAdmin.transaction(async (tx) => {
+        const tenantId = await qorReviewer(tx, req.resolvedUser!.id);
+        return listQorOperations(tx, tenantId, query.data.after);
+      });
+      res.json(ListQorOperationsResponse.parse(result));
+    }),
+  );
+
   // Staff review lives outside the machine credential namespace. It is never
   // callable with a partner key, and does not expose an automated mail sender.
   router.get(
@@ -181,6 +209,7 @@ export function createQorInterviewRouter({
         const invitation = bound ? await qorInvitationReview(tx, bound) : null;
         const report = bound && (await qorReportReview(tx, bound));
         return {
+          setup: await qorOperationSetup(tx, row),
           request: {
             id: row.id,
             externalApplicationId: row.externalApplicationId,
@@ -208,7 +237,7 @@ export function createQorInterviewRouter({
           reportReview: { expectedVersion: (bound?.row ?? row).reportVersion, ...report },
         };
       });
-      res.json(result);
+      res.json(GetQorOperationResponse.parse(result));
     }),
   );
   router.post(
@@ -218,6 +247,16 @@ export function createQorInterviewRouter({
       const parsed = actions.safeParse(req.body);
       if (!parsed.success) throw invalid();
       const input = parsed.data;
+      if (input.action === "send_invitation") {
+        res.json(
+          await dispatchInvitation(
+            req.resolvedUser!.id,
+            requestId(req.params.requestId),
+            input.reviewHash,
+          ),
+        );
+        return;
+      }
       const result = await dbAdmin.transaction(async (tx) => {
         const userId = req.resolvedUser!.id;
         const tenantId = await qorReviewer(tx, userId);

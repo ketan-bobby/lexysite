@@ -1,4 +1,8 @@
 import { Router } from "express";
+import {
+  ApplyGoogleInvitationOperationResponse,
+  GetGoogleInvitationOperationResponse,
+} from "@workspace/api-zod";
 import { getAuthUserId } from "../lib/auth-token";
 import { calendarStaff } from "../lib/calendar-staff";
 import { googleStaffConfig } from "../lib/google-staff-config";
@@ -22,7 +26,11 @@ export function googleInvitationOperationsRouter(
       res.setHeader("Cache-Control", "no-store");
       try {
         const caller = await deps.caller(getAuthUserId(req));
-        res.json(await deps.service().review(caller, String(req.params.scheduleId)));
+        res.json(
+          GetGoogleInvitationOperationResponse.parse(
+            await deps.service().review(caller, String(req.params.scheduleId)),
+          ),
+        );
       } catch (error) {
         inviteError(error, res, next);
       }
@@ -34,7 +42,11 @@ export function googleInvitationOperationsRouter(
       res.setHeader("Cache-Control", "no-store");
       try {
         const caller = await deps.caller(getAuthUserId(req));
-        res.json(await deps.service().apply(caller, String(req.params.scheduleId), req.body));
+        res.json(
+          ApplyGoogleInvitationOperationResponse.parse(
+            await deps.service().apply(caller, String(req.params.scheduleId), req.body),
+          ),
+        );
       } catch (error) {
         inviteError(error, res, next);
       }

@@ -96,6 +96,8 @@ function harness(overrides = {}, wins = true) {
     scheduleBinding,
     isJobApproved: () => true,
     logger: { info() {} },
+    calendarStaff: async () => ({ id: "fixture-staff" }),
+    withCalendarSyncLock: async (_userId: string, work: () => Promise<unknown>) => work(),
     visibleSchedule: async () => ({ schedule, job: { title: "Fixture role", status: "active" } }),
     outlookCalendarRequest: async () => {
       factories++;

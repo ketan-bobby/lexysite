@@ -11,11 +11,23 @@ import { scopedRow, offerAuthority } from "./offer-routing";
 import { authorizedAtsPreview } from "./ats-verification";
 import { lock } from "./ats-imports";
 import { externalStageOwner, lockAtsStageOwner } from "./ats-stage-owner";
+import { readAtsStageObservation } from "./ats-stage-observation";
 
 type Handle = Parameters<typeof authorizedAtsPreview>[0];
 type Visible = Parameters<typeof authorizedAtsPreview>[3];
 
 export async function readAtsStageOwnership(
+  scope: WorkflowScope,
+  workflowId: string,
+  visible: Visible,
+): Promise<AtsStageOwnershipState> {
+  return dbAdmin.transaction(async (tx) => {
+    await lock(tx, scope, workflowId);
+    return stageOwnershipView(tx, scope, workflowId, visible);
+  });
+}
+
+async function stageOwnershipView(
   h: Handle,
   scope: WorkflowScope,
   workflowId: string,
@@ -35,7 +47,7 @@ export async function readAtsStageOwnership(
       actor.tenantId === scope.tenantId,
   };
   const own = row.steps.find((s) => s.key === "hiring_decision")?.atsStageOwnership;
-  const active = await externalStageOwner(h, row.candidateId, scope.jobId);
+  const active = await externalStageOwner(h, row.candidateId, scope.jobId, scope.tenantId);
   const declared = active?.steps.find((s) => s.key === "hiring_decision")?.atsStageOwnership;
   const [binding] = await h
     .select({ revision: bindings.revision })
@@ -64,6 +76,7 @@ export async function readAtsStageOwnership(
     canRelease: Boolean(
       authority.canConfigure && scope.canEdit !== false && active?.id === workflowId,
     ),
+    stageObservation: await readAtsStageObservation(h, scope, workflowId, visible),
   };
 }
 
@@ -104,7 +117,7 @@ export async function controlAtsStageOwnership(
       const old = step.atsStageOwnership;
       if ((old?.revision ?? 0) !== input.expectedOwnershipRevision)
         throw new WorkflowConflict("Stage ownership changed. Reload and review.");
-      const active = await externalStageOwner(tx, row.candidateId, scope.jobId);
+      const active = await externalStageOwner(tx, row.candidateId, scope.jobId, scope.tenantId);
       let mapping = old?.mapping;
       let bindingRevision = old?.bindingRevision;
       if (input.action === "claim") {
@@ -148,5 +161,5 @@ export async function controlAtsStageOwnership(
     },
     (tx) => lockAtsStageOwner(tx, initial.candidateId, scope.jobId),
   );
-  return readAtsStageOwnership(dbAdmin, scope, workflowId, visible);
+  return readAtsStageOwnership(scope, workflowId, visible);
 }

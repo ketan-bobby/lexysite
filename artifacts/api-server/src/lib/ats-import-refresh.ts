@@ -94,6 +94,24 @@ export async function refreshAtsImport(
   };
   const allocation = await authorize();
   const initial = await record(dbAdmin, scope, allocation, recordId);
+  const recordIdentity = (row: typeof imports.$inferSelect) =>
+    fingerprint({
+      accountRef: row.accountRef,
+      externalJobId: row.externalJobId,
+      externalApplicationId: row.externalApplicationId,
+      baseline: row.snapshot,
+    });
+  const initialIdentity = recordIdentity(initial);
+  if (
+    initial.snapshot.job.id !== initial.externalJobId ||
+    initial.snapshot.application.id !== initial.externalApplicationId ||
+    [
+      initial.externalJobId,
+      initial.externalApplicationId,
+      initial.snapshot.application.candidateId,
+    ].some((id) => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))
+  )
+    throw new WorkflowConflict("Imported identity is invalid. Review its mapping.");
   const identity = atsPreviewIdentity(
     scope,
     workflowId,
@@ -124,6 +142,8 @@ export async function refreshAtsImport(
     const current = await authorize();
     if (atsPreviewIdentity(scope, workflowId, input.expectedWorkflowRevision, current) !== identity)
       throw new WorkflowConflict("ATS authority changed. No refresh was saved.");
+    if (recordIdentity(await record(dbAdmin, scope, current, recordId)) !== initialIdentity)
+      throw new WorkflowConflict("Imported identity changed. No refresh was saved.");
     try {
       const available = await boundedAtsRead(gateway.connections());
       if (!available.some((c) => c.id === allocation.binding.connectionId))
@@ -171,7 +191,6 @@ export async function refreshAtsImport(
     );
   }
   await check();
-  const checkedAt = new Date();
   return dbAdmin.transaction(async (tx) => {
     await lock(tx, scope, workflowId);
     await guard?.(tx);
@@ -182,9 +201,30 @@ export async function refreshAtsImport(
     )
       throw new WorkflowConflict("ATS authority changed. No refresh was saved.");
     const current = await record(tx, scope, currentAllocation, recordId);
+    if (recordIdentity(current) !== initialIdentity)
+      throw new WorkflowConflict("Imported identity changed. No refresh was saved.");
     if (await replay(tx)) return history(tx, current);
     if (current.refreshRevision !== input.expectedRecordRevision)
       throw new WorkflowConflict("Another refresh completed first. Reload the metadata.");
+    // Check after acquiring the checkpoint lock, not before a potentially long
+    // lock wait. Confidentiality and connector authority must still be current.
+    try {
+      job = previewJob(await read(`/v3/jobs?ids=${initial.externalJobId}`), initial.externalJobId);
+    } catch (error) {
+      if (error instanceof WorkflowConflict) throw error;
+      throw new WorkflowConflict("The mapped Greenhouse job is no longer available.", 503);
+    }
+    await check();
+    await guard?.(tx);
+    const finalAllocation = await authorizedAtsPreview(tx, scope, workflowId, visible, input);
+    if (
+      atsPreviewIdentity(scope, workflowId, input.expectedWorkflowRevision, finalAllocation) !==
+      identity
+    )
+      throw new WorkflowConflict("ATS authority changed. No refresh was saved.");
+    if (recordIdentity(await record(tx, scope, finalAllocation, recordId)) !== initialIdentity)
+      throw new WorkflowConflict("Imported identity changed. No refresh was saved.");
+    const checkedAt = new Date();
     const revision = current.refreshRevision + 1;
     const availability = application ? "available" : "unavailable";
     await tx.insert(observations).values({

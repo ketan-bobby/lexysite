@@ -19,7 +19,6 @@ import {
 } from "./sourcing-internal-dispatch";
 import { snapshotWorkerPlan } from "./sourcing-worker-plan";
 import { runLeasedSourcingWork } from "./sourcing-worker";
-import { vendorUsageScope } from "./vendor-usage";
 
 import {
   NATIVE_DISCOVERY_ACTION as ACTION,
@@ -49,13 +48,21 @@ export function nativeSourcingReadiness(
         ? "Disabled by configuration"
         : !port.isConfigured()
           ? "Provider credentials are not configured"
-          : "Available",
+          : id === "pdl"
+            ? "Discovery: searches People Data Labs for public profile references."
+            : id === "serp"
+              ? "Discovery: searches Google through SerpAPI for LinkedIn profile references."
+              : "Enrichment: adds public work details to saved discovery references; does not discover new people.",
     };
   });
   const blockers: string[] = [];
   if (!limits?.allowExternal)
     blockers.push("External discovery must be included in the approved search scope.");
   if (internalMobility) blockers.push("Internal Mobility never uses external discovery.");
+  if (selected.includes("github"))
+    blockers.push(
+      "GitHub has no native request port. Use assisted sourcing for GitHub, or remove it and approve the revised native scope. No selected provider will be silently omitted.",
+    );
   if (!providers.some((p) => p.selected && p.available && p.kind === "discovery"))
     blockers.push("Select a configured native discovery provider: PDL or SerpAPI.");
   return {
@@ -219,13 +226,7 @@ export async function startNativeSourcing(
           return;
         }
         try {
-          const operation = await vendorUsageScope.run(
-            {
-              tenantId: scope.tenantId,
-              area: `workflow:sourcing-reservation-${reservationId}:${provider === "enrichlayer" ? "enrichment" : "discovery"}`,
-            },
-            () => dispatchInternalNativeSourcing(scope, lease, request, signal),
-          );
+          const operation = await dispatchInternalNativeSourcing(scope, lease, request, signal);
           if (!operation.discovery) return;
           await save(provider, operation.id, operation.discovery.profiles);
           if (provider !== "enrichlayer")

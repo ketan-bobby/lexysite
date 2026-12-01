@@ -41,6 +41,7 @@ import {
   computeConfidence,
   computeRecommendationBand,
   mergeEvaluation,
+  evaluationClaimReview,
   verificationStateFor,
   RECOMMENDATION_BANDS,
   RECOMMENDATION_BAND_LABEL,
@@ -69,6 +70,7 @@ const STAFF_ROLES = [
 /* Every evaluation route is staff-only. Candidates carry a tenantId, so the
    tenant scope helpers are NOT a staff gate — this allowlist is. */
 router.use((req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
   const user = req.resolvedUser!;
   if (!STAFF_ROLES.includes(user.role)) {
     res.status(403).json({ error: "Forbidden" });
@@ -187,7 +189,10 @@ function untrustedEvaluationContent(): EvaluationContent {
 /* Serialise a row into the API shape: the row + the MERGED client-facing content.
    Verification is overlaid LIVE from the candidate row — the snapshot stamped at
    generation time goes stale the moment verification (re-)runs or completes. */
-async function serialize(row: typeof candidateEvaluationsTable.$inferSelect) {
+async function serialize(
+  row: typeof candidateEvaluationsTable.$inferSelect,
+  scope: Parameters<typeof gatherEvaluationInputs>[2],
+) {
   const trusted = hasTrustedEvaluationProvenance(row.aiContent, row.jobId, row.candidateId);
   const merged = mergeEvaluation(
     trusted ? (row.aiContent as EvaluationContent) : untrustedEvaluationContent(),
@@ -203,6 +208,25 @@ async function serialize(row: typeof candidateEvaluationsTable.$inferSelect) {
     row.competencyKeys ?? [],
   );
   const edits = readEvaluationReviewEdits(row.aiContent, row.humanEdits, row);
+  // The exact source session must still be in the caller's tenant/job/candidate
+  // scope. Never substitute a newer interview, baseline or private practice.
+  const sourceId = trusted
+    ? ((row.aiContent as EvaluationContent).evidenceBasis.provenance?.interviewSessionId ?? null)
+    : null;
+  const inputs = sourceId
+    ? await gatherEvaluationInputs(row.jobId, row.candidateId, scope, sourceId)
+    : null;
+  const source = inputs?.interview;
+  merged.claimEvidenceReview = evaluationClaimReview(
+    merged,
+    source?.session.answers,
+    source?.session.id ?? null,
+  );
+  baseline.claimEvidenceReview = evaluationClaimReview(
+    baseline,
+    source?.session.answers,
+    source?.session.id ?? null,
+  );
   try {
     const [c] = await db
       .select({
@@ -289,7 +313,7 @@ router.get("/:jobId/:candidateId", async (req, res) => {
       res.status(404).json({ error: "Not found" });
       return;
     }
-    res.json({ evaluation: await serialize(row) });
+    res.json({ evaluation: await serialize(row, await getDataScopeTenantIds(req.resolvedUser!)) });
   } catch (err: any) {
     logger.error({ err }, "Failed to fetch evaluation");
     res.status(500).json({ error: "Failed to fetch evaluation" });
@@ -375,7 +399,7 @@ router.post("/generate", validate({ body: GenerateBody }), async (req, res) => {
         })
         .returning();
     }
-    res.json({ evaluation: await serialize(row!) });
+    res.json({ evaluation: await serialize(row!, scope) });
   } catch (err: any) {
     logger.error({ err }, "Failed to generate evaluation");
     res.status(500).json({ error: "Failed to generate evaluation" });
@@ -455,7 +479,9 @@ router.patch("/:id", validate({ body: PatchBody }), async (req, res) => {
       });
       return;
     }
-    res.json({ evaluation: await serialize(updated) });
+    res.json({
+      evaluation: await serialize(updated, await getDataScopeTenantIds(req.resolvedUser!)),
+    });
   } catch (err: any) {
     logger.error({ err }, "Failed to update evaluation");
     res.status(500).json({ error: "Failed to update evaluation" });
@@ -502,7 +528,9 @@ router.post("/:id/approve", validate({ body: ApprovalBody }), async (req, res) =
         .json({ error: "Already approved or report changed. Reload before approving." });
       return;
     }
-    res.json({ evaluation: await serialize(updated) });
+    res.json({
+      evaluation: await serialize(updated, await getDataScopeTenantIds(req.resolvedUser!)),
+    });
   } catch (err: any) {
     logger.error({ err }, "Failed to approve evaluation");
     res.status(500).json({ error: "Failed to approve evaluation" });
@@ -524,7 +552,9 @@ router.post("/:id/reopen", async (req, res) => {
       })
       .where(eq(candidateEvaluationsTable.id, row.id))
       .returning();
-    res.json({ evaluation: await serialize(updated!) });
+    res.json({
+      evaluation: await serialize(updated!, await getDataScopeTenantIds(req.resolvedUser!)),
+    });
   } catch (err: any) {
     logger.error({ err }, "Failed to reopen evaluation");
     res.status(500).json({ error: "Failed to reopen evaluation" });
@@ -572,7 +602,7 @@ router.post("/:id/regenerate", validate({ body: RegenerateBody }), async (req, r
       })
       .where(eq(candidateEvaluationsTable.id, row.id))
       .returning();
-    res.json({ evaluation: await serialize(updated!) });
+    res.json({ evaluation: await serialize(updated!, scope) });
   } catch (err: any) {
     logger.error({ err }, "Failed to regenerate evaluation");
     res.status(500).json({ error: "Failed to regenerate evaluation" });

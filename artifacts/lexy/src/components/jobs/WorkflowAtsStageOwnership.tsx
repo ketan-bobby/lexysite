@@ -9,6 +9,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 import { errText } from "./workflow-shared";
+import { WorkflowAtsObservation } from "./WorkflowAtsObservation";
+import { useAuth } from "@/lib/auth-context";
+import { atsReviewScope, authorizedStageData, authorityVersion } from "./workflow-ats-view";
 
 const statusOf = (e: unknown): number | null =>
   typeof e === "object" && e !== null && "status" in e
@@ -22,10 +25,33 @@ export function WorkflowAtsStageOwnership({
   jobId: string;
   workflowId: string;
 }) {
+  const { user } = useAuth();
+  const scope = atsReviewScope(user, jobId, workflowId);
+  if (!user) return null;
+  return <StageOwnershipPanel key={scope} jobId={jobId} workflowId={workflowId} scope={scope} />;
+}
+
+function StageOwnershipPanel({
+  jobId,
+  workflowId,
+  scope,
+}: {
+  jobId: string;
+  workflowId: string;
+  scope: string;
+}) {
   const qc = useQueryClient();
-  const key = getGetCandidateAtsStageOwnershipQueryKey(jobId, workflowId);
+  const key = [...getGetCandidateAtsStageOwnershipQueryKey(jobId, workflowId), scope];
   const q = useGetCandidateAtsStageOwnership(jobId, workflowId, {
-    query: { queryKey: key, retry: false, staleTime: 0, gcTime: 0, refetchInterval: 15000 },
+    query: {
+      queryKey: key,
+      retry: false,
+      staleTime: 0,
+      gcTime: 0,
+      refetchInterval: 15000,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: "always",
+    },
   });
   const m = useControlCandidateAtsStageOwnership({ mutation: { retry: false, gcTime: 0 } });
   const resetRef = useRef(m.reset);
@@ -47,18 +73,23 @@ export function WorkflowAtsStageOwnership({
     };
   }, []);
 
-  const s = q.isError ? undefined : q.data;
+  // A failed background read must hide retained private cache immediately,
+  // including the retry interval before React Query sets isError.
+  const readFailed = q.isError || q.failureReason !== null;
+  const s = authorizedStageData(q.data, q.isFetchedAfterMount, readFailed);
   useEffect(() => {
-    if (q.isError) {
+    if (readFailed) {
       setAck(false);
       setMsg(null);
       setError(null);
       if (seen.current !== null) setStale(true);
     }
-  }, [q.isError]);
-  const version = s
-    ? `${s.ownershipRevision}|${s.workflowRevision}|${s.bindingRevision ?? ""}|${s.status}|${s.ownerWorkflowId ?? ""}`
-    : null;
+  }, [readFailed]);
+  const version = s ? authorityVersion(s) : null;
+  const currentVersion = useRef(version);
+  const generation = useRef(0);
+  if (currentVersion.current !== version) generation.current += 1;
+  currentVersion.current = version;
   useEffect(() => {
     if (version === null) return;
     if (seen.current !== null && seen.current !== version) {
@@ -78,6 +109,8 @@ export function WorkflowAtsStageOwnership({
   const send = (action: "claim" | "release") => {
     if (lock.current || !s || !reasonOk || !ack || stale) return;
     lock.current = true;
+    const startedVersion = version;
+    const startedGeneration = generation.current;
     setError(null);
     setMsg(null);
     m.mutate(
@@ -96,8 +129,19 @@ export function WorkflowAtsStageOwnership({
       },
       {
         onSuccess: (res) => {
+          qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
           lock.current = false;
           if (!mounted.current) return;
+          if (
+            currentVersion.current !== startedVersion ||
+            generation.current !== startedGeneration
+          ) {
+            setAck(false);
+            setMsg(null);
+            setStale(true);
+            qc.invalidateQueries({ queryKey: key });
+            return;
+          }
           const latest = qc.getQueryData<typeof res>(key);
           const superseded =
             latest &&
@@ -117,8 +161,9 @@ export function WorkflowAtsStageOwnership({
             qc.invalidateQueries({ queryKey: key });
             return;
           }
-          seen.current = `${res.ownershipRevision}|${res.workflowRevision}|${res.bindingRevision ?? ""}|${res.status}|${res.ownerWorkflowId ?? ""}`;
-          qc.setQueryData(key, res);
+          seen.current = authorityVersion(res);
+          // Never repopulate private stage values from a delayed mutation response.
+          // A fresh authorized GET must confirm the state before its notice appears.
           qc.invalidateQueries({ queryKey: key });
           qc.invalidateQueries({ queryKey: getGetJobWorkflowStateQueryKey(jobId) });
           setReason("");
@@ -131,8 +176,13 @@ export function WorkflowAtsStageOwnership({
           );
         },
         onError: (e) => {
+          qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
           lock.current = false;
           if (!mounted.current) return;
+          if (generation.current !== startedGeneration) {
+            qc.invalidateQueries({ queryKey: key });
+            return;
+          }
           qc.invalidateQueries({ queryKey: key });
           qc.invalidateQueries({ queryKey: getGetJobWorkflowStateQueryKey(jobId) });
           setAck(false);
@@ -159,11 +209,11 @@ export function WorkflowAtsStageOwnership({
           Loading stage authority
         </p>
       )}
-      {q.isError && (
+      {readFailed && (
         <div role="alert" className="text-destructive">
           {[403, 404].includes(statusOf(q.error) ?? 0)
-            ? "Stage authority is unavailable for this workflow."
-            : "Could not load stage authority."}{" "}
+            ? "Stage authority and ATS stage are unavailable for this workflow. Saved values are hidden."
+            : "Stage read failed. Saved authority and stage values are hidden; no current stage is verified."}{" "}
           <Button size="sm" variant="outline" onClick={() => q.refetch()}>
             Retry
           </Button>
@@ -171,6 +221,7 @@ export function WorkflowAtsStageOwnership({
       )}
       {s && (
         <>
+          {s.stageObservation && <WorkflowAtsObservation value={s.stageObservation} />}
           <p data-testid={`ats-ownership-status-${workflowId}`}>
             {external
               ? sameOwner
@@ -228,7 +279,7 @@ export function WorkflowAtsStageOwnership({
                 <span>
                   {s.canClaim
                     ? "I understand staff will no longer be able to change hiring stages in Lexy for this job while the ATS is authoritative. No stage outcome, import, message or offer is performed."
-                    : "I understand releasing writes nothing to the ATS and does not replay anything. The current stage stays unchanged, and later Lexy moves resume only with human confirmation."}
+                    : "I understand releasing writes nothing to the ATS and does not replay anything. The current stage stays unchanged. Future Lexy moves resume under the existing permissions and automation rules; offers still require employer-human authority."}
                 </span>
               </label>
               <div className="flex flex-wrap gap-2">
@@ -273,7 +324,7 @@ export function WorkflowAtsStageOwnership({
           Update failed. {error}
         </p>
       )}
-      {s && msg && <p role="status">{msg}</p>}
+      {s && msg && seen.current === version && <p role="status">{msg}</p>}
     </div>
   );
 }

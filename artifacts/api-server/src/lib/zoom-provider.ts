@@ -147,9 +147,12 @@ export function zoomProvider(config: ZoomAppConfig, request: typeof fetch = fetc
   const details = (raw: unknown): ZoomMeetingReceipt => {
     try {
       const parsed = meeting.parse(raw);
+      const joinUrl = zoomJoinUrl(parsed.join_url);
+      if (new URL(joinUrl).pathname !== `/j/${parsed.id}`)
+        throw new Error("Meeting and participant link differ");
       return {
         meetingId: String(parsed.id),
-        joinUrl: zoomJoinUrl(parsed.join_url),
+        joinUrl,
       };
     } catch {
       throw zoomProviderError("zoom_receipt_invalid");

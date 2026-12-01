@@ -17,6 +17,7 @@ export function WorkflowAtsProfileImport({
   bindingRevision,
   workflowRevision,
   importRevision,
+  disabled = false,
 }: {
   jobId: string;
   workflowId: string;
@@ -24,6 +25,7 @@ export function WorkflowAtsProfileImport({
   bindingRevision: number;
   workflowRevision: number;
   importRevision: number;
+  disabled?: boolean;
 }) {
   const qc = useQueryClient();
   const key = getGetCandidateAtsProfileQueryKey(jobId, workflowId, recordId);
@@ -86,7 +88,7 @@ export function WorkflowAtsProfileImport({
     [],
   );
 
-  const state = q.isError ? undefined : q.data;
+  const state = q.isError || q.failureReason || disabled ? undefined : q.data;
   const stale =
     !!state &&
     (state.bindingRevision !== bindingRevision ||
@@ -94,20 +96,43 @@ export function WorkflowAtsProfileImport({
       state.importRevision !== importRevision);
 
   useEffect(() => {
-    if (q.isError || stale || state?.canImport === false) {
+    if (q.isError || q.failureReason || disabled || stale || state?.canImport === false) {
       epoch.current++;
       submitting.current = false;
       clearFlow();
       setAuthority(false);
       setMsg(null);
     }
-  }, [q.isError, stale, state?.canImport]);
+  }, [q.isError, q.failureReason, disabled, stale, state?.canImport]);
+
+  useEffect(() => {
+    if (!preview) return;
+    const remaining = new Date(preview.expiresAt).getTime() - Date.now();
+    const expire = () => {
+      epoch.current++;
+      submitting.current = false;
+      clearFlow();
+      setAuthority(false);
+      setError("Profile preview expired. Read and review it again before importing.");
+    };
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      expire();
+      return;
+    }
+    const timer = setTimeout(expire, remaining);
+    return () => clearTimeout(timer);
+  }, [preview]);
 
   const refetchState = () => qc.invalidateQueries({ queryKey: key });
 
   const send = (action: "preview" | "import") => {
-    if (!state || stale || submitting.current) return;
+    if (!state || !state.canImport || disabled || stale || submitting.current) return;
     if (action === "import" && !preview) return;
+    if (action === "import" && preview && new Date(preview.expiresAt).getTime() <= Date.now()) {
+      clearFlow();
+      setError("Profile preview expired. Read and review it again before importing.");
+      return;
+    }
     submitting.current = true;
     const id = ++epoch.current;
     const sentPreview = preview;
@@ -208,6 +233,8 @@ export function WorkflowAtsProfileImport({
     !!email &&
     reviewed &&
     !busy &&
+    !!state?.canImport &&
+    !disabled &&
     !stale &&
     (matches.length === 0 || (!!linkId && linkOk)) &&
     !submitting.current;
@@ -225,7 +252,8 @@ export function WorkflowAtsProfileImport({
           Loading profile status
         </p>
       )}
-      {q.isError && (
+      {disabled && <p role="status">Profile intake paused while this record is being updated.</p>}
+      {(q.isError || !!q.failureReason) && (
         <div role="alert" className="text-destructive">
           Could not load profile status. Controls are hidden until it loads and is reviewed again.{" "}
           <Button size="sm" variant="outline" onClick={() => q.refetch()}>
@@ -245,7 +273,17 @@ export function WorkflowAtsProfileImport({
         <p data-testid={`ats-profile-linked-${recordId}`} className="[overflow-wrap:anywhere]">
           Linked to local candidate {state.candidateId}
           {state.importedAt ? ` · ${new Date(state.importedAt).toLocaleString()}` : ""}. Native
-          profile was not overwritten.
+          profile intake did not enroll this candidate in a native hiring stage.
+          {state.receipt && (
+            <>
+              {" "}
+              Receipt {state.receipt.id} · Saved fields:{" "}
+              {state.receipt.fields.length
+                ? state.receipt.fields.join(", ")
+                : "none (linked existing profile without overwriting it)"}
+              .
+            </>
+          )}
         </p>
       )}
       {state && !stale && !state.candidateId && !state.canImport && (
@@ -290,6 +328,10 @@ export function WorkflowAtsProfileImport({
       )}
       {state && !stale && !state.candidateId && preview && (
         <div className="space-y-1" data-testid={`ats-profile-review-${recordId}`}>
+          <p className="text-muted-foreground">
+            Review expires {new Date(preview.expiresAt).toLocaleString()}. Import applies only to
+            this selected ATS candidate, not other applicants.
+          </p>
           <ul className="[overflow-wrap:anywhere]">
             <li>
               Name: {preview.firstName} {preview.lastName}

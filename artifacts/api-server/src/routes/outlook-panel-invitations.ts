@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { assertNoZoomMeeting } from "../lib/calendar-zoom-exclusion";
 import { createHash, randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod/v4";
@@ -39,6 +40,8 @@ import {
   requireAttemptStorage,
 } from "./outlook-candidate-invitations";
 import { SendOutlookPanelInvitationBody } from "@workspace/api-zod";
+import { sameInvitationPanel } from "../lib/outlook-invitation-update";
+import { assertPanelCandidateConsent } from "../lib/outlook-panel-candidate-consent";
 
 const router = Router();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -81,7 +84,7 @@ async function mailbox(userId: string) {
   if (!identity?.id || !z.email().safeParse(email).success) throw conflict();
   return { graph, email, mailboxHash: mailboxHash(identity.id) };
 }
-async function snapshot(
+export async function panelInvitationSnapshot(
   tx: PanelTx,
   caller: PanelCaller,
   row: PanelSchedule,
@@ -103,6 +106,7 @@ async function snapshot(
   if (!parsed.success) throw unavailable();
   const selected = parsed.data;
   if (!selected.length) return null;
+  await assertPanelCandidateConsent(tx, row);
   if (
     new Set(selected.map((p) => p.userId)).size !== selected.length ||
     (row.schedule.interviewerId && !selected.some((p) => p.userId === row.schedule.interviewerId))
@@ -174,6 +178,7 @@ async function snapshot(
     recipients.map((p) => p.name),
   ]);
   return {
+    organizerId: caller.id,
     organizer,
     recipients,
     evidence: { ...evidence, approvalToken },
@@ -181,6 +186,7 @@ async function snapshot(
     panelEmails: recipients.filter((p) => p.userId !== caller.id).map((p) => p.email),
   };
 }
+const snapshot = panelInvitationSnapshot;
 function same(row: PanelSchedule, attempt: Attempt, token: string, caller: PanelCaller) {
   return (
     attempt.scheduleVersion === scheduleVersion(row.schedule) &&
@@ -196,11 +202,22 @@ function view(
   details: Awaited<ReturnType<typeof snapshot>>,
   attempt?: Attempt,
 ) {
+  const latest = attempt?.changes.at(-1);
   const matches =
     details &&
     attempt &&
-    attempt.panelSnapshot?.approvalToken === details.approvalToken &&
-    attempt.scheduleVersion === scheduleVersion(row.schedule);
+    attempt.panelSnapshot &&
+    attempt.scheduleId === row.schedule.id &&
+    attempt.applicationId === row.application.id &&
+    attempt.candidateId === row.candidate.id &&
+    attempt.recipientHash === invitationRecipientHash(row.candidate.email) &&
+    attempt.organizerId === details.organizerId &&
+    (latest?.acceptedAt
+      ? latest.version === scheduleVersion(row.schedule) &&
+        sameInvitationPanel(attempt.panelSnapshot, details.evidence)
+      : !latest &&
+        attempt.panelSnapshot.approvalToken === details.approvalToken &&
+        attempt.scheduleVersion === scheduleVersion(row.schedule));
   return {
     scheduleId: row.schedule.id,
     version: scheduleVersion(row.schedule),
@@ -321,6 +338,7 @@ router.post("/outlook-calendar/schedules/:scheduleId/panel-invitation", async (r
           "panel_existing_event",
           "An Outlook event already exists for this interview. Review it in Outlook; no new invitation was sent.",
         );
+      await assertNoZoomMeeting(tx, current.schedule.id);
       const [saved] = await tx
         .insert(attempts)
         .values({

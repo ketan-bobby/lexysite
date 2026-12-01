@@ -12,7 +12,9 @@ not enable financial writes. BUILD-02 remains **Blocked**, not Passed.
 
 Before activation, integration engineering must supply authoritative server-side
 custody, employer-review and workflow-evidence loaders and explicitly install the
-configured workspace in the API bootstrap. Those account/deployment-specific
+configured router in the API bootstrap. A tested server-only composition entry
+point now builds the workspace and router; it does not supply the account-specific
+readers. Those account/deployment-specific
 bindings are not supplied by the default application. They require verified
 employer configuration and authorization, followed by sandbox acceptance.
 
@@ -73,30 +75,36 @@ Relevant files:
 - `artifacts/api-server/src/routes/greenhouse-offer-workspace.ts`
 - `artifacts/api-server/src/routes/controlled-offers.ts`
 
-Composition outline — `trusted` below denotes deployment-specific services,
-**not implemented bindings or a client-supplied proof object**:
+Use the explicit startup factory — `trusted` below denotes deployment-specific
+services, **not implemented readers or a client-supplied proof object**:
 
 ```ts
-const controlled = greenhouseControlledOfferAssembly({
+import { createGreenhouseControlledOffersRouter } from "./controlled-offers";
+
+const controlledOffersRouter = await createGreenhouseControlledOffersRouter({
   readCustody: trusted.readCurrentGreenhouseCustody,
   readEmployerReview: trusted.readIndependentEmployerOfferReview,
-  fetcher: trusted.singleAttemptFetch,
-});
-const workspace = greenhouseOfferWorkspace({
-  database,
   evidence: trusted.greenhouseWorkflowEvidence,
-  controlled,
+  fetcher: trusted.singleAttemptFetch,
+  database,
 });
-const offersRouter = createControlledOffersRouter(
-  deliver,
-  atsGateway,
-  workspace,
-);
 ```
 
 The configured router must replace the default mounted instance, not be appended
 after it. The default financial workspace has no credentials or network access.
 Do not configure simulation and controlled execution together.
+
+The startup factory rejects missing readers/transport before returning a router.
+Construction performs no reads, provider calls or sends. It captures the supplied
+reader methods so replacing a binding-container method later does not silently
+replace an authority source. Each operation still uses the canonical live
+authority checks; this is not a cached approval or credential snapshot.
+
+Composition tests use two synthetic service containers and no employer data.
+The actual mounted financial GET/POST handlers reject anonymous requests before
+calling any authority reader, for both configured instances and the unchanged
+default instance. These tests verify wiring and denial, not connected employer
+permissions, tenant isolation under authenticated access, or remote acceptance.
 
 Required trusted inputs:
 
@@ -127,6 +135,27 @@ They need a real authoritative record source and deployment wiring before any
 claim of live readiness. The generic ATS gateway's financial-write ban is intact.
 Changing simulation/controlled mode changes the source revision, so an earlier
 approval cannot silently authorize a different execution mode.
+
+### Native authority before evidence loading
+
+The real native workspace now rejects a mismatched tenant, job or workflow
+before reading financial history. It resolves external evidence only after the
+native context has a current Hire decision, no workflow blockers, the exact
+approved/exported handoff packet, a proposal tied to that context, and available
+owner/reviewer/submitter designations. Losing those approvals between reads
+prevents the next evidence read; a previously successful read is not authority.
+
+The service also rejects explicitly read-only callers for every mutation,
+including save replays and recovery journaling, independently of the HTTP gate.
+Authorized humans can still inspect their local proposal and correct stale
+terms; these checks do not erase history or automatically resubmit anything.
+
+The authority regression uses the real workspace with synthetic native-context
+and journal readers. It does not exercise database authorization, authenticated
+HTTP tenant isolation, custody discovery or a live employer's Greenhouse
+permissions. Those are separate from the pure assembly and startup tests.
+Employer-specific authoritative custody/review loaders are still required;
+these checks deliberately do not manufacture verification from a saved token.
 
 ## Uncertainty and recovery
 
@@ -230,3 +259,43 @@ For future conflicts, identify the listener's owner and preserve active work
 before cleanup. Do not remove billing safeguards, change production settings or
 start a duplicate replacement service to hide the conflict. Use the existing
 managed API workflow and verify one fresh listener.
+
+### Managed lifecycle recheck — 2026-11-28 UTC
+
+This later check ran in the isolated development workspace with the user's
+approval to start, stop and restart the existing managed workflow, leaving
+normal background schedulers unchanged. It does not replace the historical
+email disclosure above.
+
+- Initial inspection found the managed API not started and no API Node process;
+  there was no stale listener to terminate in this workspace.
+- The first managed startup failed before listening because ignored shared
+  TypeScript declarations were stale (84 errors). Rebuilding those declarations
+  with `pnpm exec tsc -b lib/db lib/api-zod lib/api-client-react` resolved this
+  without source-contract changes, database migrations or weakened checks.
+- The existing `artifacts/api-server: API Server` workflow then completed its
+  full build, including type and security-boundary checks. Development-proxy
+  requests to `/api/healthz/live` and `/api/healthz` both returned HTTP 200;
+  readiness reported a successful database check.
+- Process inspection traced the listener through `pnpm run start`, the dev
+  script shell and the exact managed `pnpm --filter @workspace/api-server run dev`
+  command. Nested shells are present, but were not assumed to be orphans.
+- Stopping that workflow left **zero listening sockets on its assigned port**
+  and **zero remaining API build/start/server children**. No manual kill or
+  force kill was needed.
+- Restarting the same workflow rebuilt the bundle and left exactly **one
+  listening socket owned by one API Node process**, again with the managed
+  command in its ancestry. Bundle modification time and process start time
+  matched this startup (allowing for the whole-second Linux boot timestamp).
+  Both health endpoints again returned HTTP 200, with database readiness true.
+- Both successful startups logged `emailAttempts: 0` for the Stripe sentinel:
+  the existing development email restriction remained intact, as did the
+  billing error and internal notifications. This is evidence about sentinel
+  email, not a global claim that enabled background jobs can never contact
+  providers.
+
+The assigned port and listener were discovered from current workflow status and
+`/proc`, not copied into configuration. No replacement workflow, production
+change, billing-policy change, manual provider request or application lifecycle
+code change was needed. This demonstrates managed stop/restart cleanup in this
+workspace; it does not prove cleanup after every possible supervisor crash.

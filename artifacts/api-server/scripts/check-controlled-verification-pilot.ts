@@ -1,6 +1,7 @@
 /**
  * One live native identity-advice call, using only the isolated Stage-2 fixture.
- * Screening prerequisite is explicitly synthetic setup, not another paid screen.
+ * Requires an already source-backed, human-reviewed screening prerequisite.
+ * Historical fixtures with manual/synthetic prerequisite notes must not run.
  * No identity clearance, outreach or invitation is authorized by this runner.
  */
 import assert from "node:assert/strict";
@@ -60,7 +61,7 @@ async function main() {
   }
   let wf = await workflow();
   assert.equal(wf.steps[0].status, "completed");
-  assert.match(wf.steps[0].evidence, /SYNTHETIC FIXTURE SETUP ONLY/);
+  assert.match(wf.steps[0].evidence, /^Reviewed saved source (resume_screen|agent_screen):/);
   assert.equal(wf.steps[1].key, "verification");
   assert.equal(wf.steps[1].status, "pending");
   const existing = await dbAdmin
@@ -73,7 +74,9 @@ async function main() {
       ),
     );
   assert.equal(existing.length, 0, "Existing identity activity must be reviewed, never re-run.");
-  console.log("Isolated Stage-2 fixture ready; predecessor clearance is synthetic setup only.");
+  console.log(
+    "Isolated Stage-2 fixture has a reviewed saved screening source; authority is rechecked before claim.",
+  );
   if (!process.argv.includes("--execute")) return;
   await request(`${endpoint}/live-pilot`, {
     idempotencyKey: randomUUID(),
@@ -216,7 +219,7 @@ async function main() {
     identityVerified: record.identityVerified,
     displayedOverallScore: (candidate.verificationResult as any).overallScore,
     modelAdviceVerdict: (candidate.verificationResult as any).advisory?.verdict,
-    screeningPrerequisite: "synthetic setup only; no screening provider call",
+    screeningPrerequisite: "previously reviewed saved screening source; no repeat screening call",
     runtimeEvidence: evidence,
     negativeChecks: checks,
     steps: final.steps,

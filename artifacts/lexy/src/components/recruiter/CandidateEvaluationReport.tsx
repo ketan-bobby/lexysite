@@ -56,6 +56,7 @@ import type {
   RecommendationBand,
 } from "@/lib/evaluation-types";
 import { recommendationWorkflowLabel } from "@/lib/evaluation-types";
+import { ClaimEvidenceReview } from "./ClaimEvidenceReview";
 
 interface Props {
   jobId: string;
@@ -633,6 +634,7 @@ export function CandidateEvaluationReport({
       </Card>
 
       {/* Summary */}
+      <ClaimEvidenceReview review={evaluation.content.claimEvidenceReview} unsaved={dirty} />
       <Section title="Summary">
         <Field
           label="Headline"

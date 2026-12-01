@@ -38,8 +38,9 @@ Simulated boundaries:
   synthetic. The independent provider-effect row represents a committed external
   side effect, not a Zoho transaction or a real remote stage change.
 - Source tables have the minimal shape needed by the actual SQL stage barrier.
-  This does not validate the production migration set, request-role RLS or
-  production load capacity.
+  This does not validate the complete production migration/trigger set, complete
+  request-role policy catalogue or production load capacity. The specific
+  restricted-role controls below are exercised separately.
 
 ## New scenarios
 
@@ -65,6 +66,70 @@ HTTP listener. Only committed database state survives:
 9. Changing the persisted source revision blocks execution by a fresh worker.
 
 The existing seven ledger/source-race scenarios remain in the same suite.
+
+## Revocation and waiting-writer proof
+
+The authority scenario now runs independent PostgreSQL sessions through the
+**real combined note-source and stage fence**, not just callback-order mocks.
+It uses `pg_blocking_pids` to prove the expected lock dependency rather than
+assuming a delay means a statement is blocked.
+
+The matrix covers:
+
+- Candidate DNC and pool changes, canonical erasure, canonical tombstones
+  without candidate tuple changes, and ATS-alias tombstones. Tombstone writers
+  acquire the candidate lock, matching the erasure protocol.
+- Suspension, demotion and account erasure of both the acting administrator and
+  connection owner; missing owner; revoked employer approval; changed connection
+  revision/configuration; and replaced refresh-grant custody at an unchanged
+  revision.
+- Campaign/mapping changes, recipient application/candidate/job rebinding, job
+  tenant and plan-job changes, interview answers, assessment content, plan
+  questions, job context, and a new recipient-serialized human review.
+
+Results and assertions:
+
+| Layer | Cases | Ordering checks |
+| --- | ---: | ---: |
+| SQL stage barrier | 23 | 46 |
+| Combined canonical source + stage fence | 28 | 84 |
+| Committed ledger + uncertain provider + actual request-service recovery | 23 | 23 scenarios |
+
+For each combined-fence mutation, a change already committed before acquisition
+rejects without invoking the protected provider callback. A revoker holding the
+lock first makes the fence wait, then its commit rejects the stale operation.
+Conversely, a paused provider callback holding the fence blocks the writer until
+the operation completes; the next operation rejects the committed revocation.
+Unchanged positive controls ensure denial is not merely a broken fixture.
+
+The uncertainty scenarios commit a synthetic provider effect on an independent
+connection, pause the provider, and observe a waiting revocation writer. They
+rotate among a lost acknowledgement, an uncertain response, and accepted work
+with an unreadable final observation. The real ledger retains an unresolved
+attempt; neither exact replay nor a new execution command resends. Recovery
+through `zohoStageRequests.act` cannot read upstream after revocation. After
+restoring authority **without deleting receipts**, recovery may save only
+`observed_target`, never `verified` or `not_sent`; the effect count remains one.
+
+The request-role probe creates `lexy_app` with `NOSUPERUSER NOBYPASSRLS` only in
+the disposable cluster. It applies the checked-in migrations' relevant private
+Zoho RLS/ACL restrictions, checks SELECT and UPDATE denial on five private tables,
+and exercises the SQL and combined fences under that actual role. It also applies
+the checked-in candidate tenant-isolation policy with visible-own-tenant and
+hidden-foreign-tenant controls. A missing grant must raise `42501`, not masquerade
+as an empty RLS result.
+
+The expected architecture is **denial** of direct request-role Zoho access:
+Zoho services use a privileged database handle behind explicit authority checks.
+A positive service-fence control passes under that privileged handle, and
+candidate erasure still blocks it. No private grants are added to make a restricted
+fence pass, and no shared roles or privileges are changed.
+
+Each session has statement/lock deadlines; lock-dependency polling has a
+four-second deadline, and the authority worker has a ninety-second outer
+deadline. Test sessions are destroyed on release and the parent stops/removes
+its own cluster. No application runtime behavior, AI settings or live execution
+switches are changed.
 
 ## Running the suite
 

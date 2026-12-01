@@ -28,6 +28,7 @@
 import { authHeaders } from "@/lib/api";
 import { useState, useEffect, useRef } from "react";
 import { useRoute, useSearch } from "wouter";
+import { jobDetailTab } from "@/components/jobs/WorkflowNavigation";
 import { AppLayout } from "@/components/layout/AppLayout";
 import {
   useGetJob,
@@ -777,7 +778,7 @@ export default function JobDetail() {
   const jobId = params?.id || "";
   const { trigger: triggerSourcing, isPending: sourcingPending } = useSourcingTrigger();
   const search = useSearch();
-  const urlTab = new URLSearchParams(search).get("tab") || "intelligence";
+  const urlTab = jobDetailTab(search);
   const [activeTab, setActiveTab] = useState(urlTab);
   const { user } = useAuth() as any;
   const { data: job, isLoading: jobLoading } = useGetJob(jobId);
@@ -1048,8 +1049,8 @@ export default function JobDetail() {
   const jobApproved = !!job && !["draft", "pending_approval", "rejected"].includes(job.status);
   /* Can this user action the approval? Pure logic lives in
      @/lib/work-order-approval (unit-tested); mirrors the backend approve route:
-     recruiter_admin may approve WOs in their data scope (self-approval is
-     still blocked server-side). */
+     tenant_admin may self-approve within tenant scope; other roles still
+     require a different reviewer. */
   const canApprove = canApproveWorkOrder(job, user);
 
   const handleSubmitForApproval = async () => {
@@ -1069,7 +1070,9 @@ export default function JobDetail() {
       const msg =
         user?.role === "hiring_manager"
           ? "Your work order has been sent to the Tenant Admin for review."
-          : "Your work order is now pending approval. An authorized reviewer must approve it before recruiting can begin.";
+          : user?.role === "tenant_admin"
+            ? "Your work order is now pending approval. You can approve it yourself or have another authorized reviewer approve it."
+            : "Your work order is now pending approval. An authorized reviewer must approve it before recruiting can begin.";
       toast({ title: "Submitted for approval", description: msg });
     } catch (e: any) {
       toast({ title: "Could not submit", description: e.message, variant: "destructive" });
@@ -2088,7 +2091,12 @@ export default function JobDetail() {
                   variant="outline"
                   className="hover-elevate gap-2 border-rose-500/40 text-rose-400 hover:bg-rose-500/10"
                   onClick={() => setRejectOpen(true)}
-                  disabled={approvalLoading}
+                  disabled={approvalLoading || job.createdById === user?.id}
+                  title={
+                    job.createdById === user?.id
+                      ? "Returning your own work order is not supported."
+                      : undefined
+                  }
                 >
                   <X className="w-4 h-4" /> Return for Revision
                 </Button>
@@ -2172,7 +2180,9 @@ export default function JobDetail() {
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-5 py-4 text-sm text-amber-400">
           This work order is a draft and is not in the Approval list yet.
           {canSubmitWorkOrder(job, user)
-            ? ' Use "Submit for Approval" above to request review. A different authorized reviewer must approve it.'
+            ? user?.role === "tenant_admin"
+              ? ' Use "Submit for Approval" above, then approve it yourself or have another authorized reviewer approve it.'
+              : ' Use "Submit for Approval" above to request review. A different authorized reviewer must approve it.'
             : " An authorized staff member must submit it for review before it can be approved."}
         </div>
       )}

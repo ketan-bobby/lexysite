@@ -112,6 +112,7 @@ export function OutlookInvitationChange({ schedule }: { schedule: InvitationSche
         result.version !== snapshot.version ||
         result.recipientEmail !== snapshot.recipientEmail ||
         result.organizerEmail !== snapshot.organizerEmail ||
+        JSON.stringify(result.panelRecipients) !== JSON.stringify(snapshot.panelRecipients) ||
         result.scheduledAt !== snapshot.scheduledAt ||
         result.durationMinutes !== snapshot.durationMinutes
       )
@@ -134,7 +135,7 @@ export function OutlookInvitationChange({ schedule }: { schedule: InvitationSche
       }
     }
   }
-  if (schedule.status !== "confirmed") return null;
+  if (!["confirmed", "rescheduled"].includes(schedule.status)) return null;
   return (
     <>
       <Button
@@ -159,8 +160,8 @@ export function OutlookInvitationChange({ schedule }: { schedule: InvitationSche
             <DialogTitle>Review Outlook time update</DialogTitle>
             <DialogDescription>
               Saving a time in Lexy does not update Outlook. This action updates the same existing
-              candidate meeting. Outlook may email the attendee; it does not create another
-              invitation.
+              candidate or panel meeting. Outlook may email the attendees about the change; Lexy
+              sends no separate invitation.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-sm">
@@ -176,6 +177,18 @@ export function OutlookInvitationChange({ schedule }: { schedule: InvitationSche
                   Candidate: <strong>{status.recipientEmail}</strong>
                 </p>
                 {status.organizerEmail && <p>Organizer: {status.organizerEmail}</p>}
+                {status.panelRecipients.length > 0 && (
+                  <div>
+                    <p>Unchanged panel recipients:</p>
+                    <ul className="list-disc pl-5">
+                      {status.panelRecipients.map((p) => (
+                        <li key={p.userId}>
+                          {p.name} · {p.email}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {status.previousScheduledAt && (
                   <p>
                     Current Outlook time: {formatInterviewInstant(status.previousScheduledAt)}
@@ -192,9 +205,10 @@ export function OutlookInvitationChange({ schedule }: { schedule: InvitationSche
             )}
             {status?.status === "unavailable" && (
               <p>
-                This requires a confirmed upcoming interview and a previously accepted Lexy
-                invitation from your connected Outlook account. Changed recipients or organizers
-                require human review.
+                This requires a confirmed or natively rescheduled upcoming interview and a
+                previously accepted Lexy invitation from your connected Outlook account. Changed
+                recipients or organizers require human review. Panel updates also require candidate
+                agreement to the exact replacement proposal.
               </p>
             )}
             {status?.status === "needs_review" && (
@@ -211,8 +225,9 @@ export function OutlookInvitationChange({ schedule }: { schedule: InvitationSche
             )}
             {reviewed && (
               <p role="alert" className="rounded-lg border p-3">
-                You are approving the candidate, organizer and time shown above. This does not
-                change other panel calendars. Confirm only after reviewing these details.
+                You are approving the exact candidate, organizer, unchanged panel and time shown
+                above. This updates one organizer-owned meeting, not guaranteed reservations on
+                every guest calendar. Confirm only after reviewing these details.
               </p>
             )}
           </div>

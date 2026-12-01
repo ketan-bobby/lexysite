@@ -64,9 +64,9 @@ function GoogleCalendarPilotInner() {
       <CardContent className="space-y-4">
         <Badge variant="secondary">Admin-only · read-only</Badge>
         <p className="text-sm text-muted-foreground">
-          Check the project-connected Google account before implementing staff calendar access. This
-          reads primary-calendar metadata and verifies a 15-minute availability query. No account
-          identifiers, event details or busy periods are displayed.
+          Check the project-connected Google account as a separate diagnostic, not staff calendar
+          authorization. This reads primary-calendar metadata and verifies a 15-minute availability
+          query. No account identifiers, event details or busy periods are displayed.
         </p>
         <Button onClick={() => void check()} disabled={pending} data-testid="google-pilot-check">
           {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -103,9 +103,10 @@ function GoogleCalendarPilotInner() {
           </div>
         )}
         <p className="text-sm text-muted-foreground">
-          Staff/employer account binding is not configured. This check does not authorize recruiting
-          access, publish candidate slots, create meeting links or send invitations. Candidate and
-          panel calendars remain unchanged.
+          This diagnostic does not establish staff/employer account binding. Connect your own
+          calendar separately. This check does not authorize recruiting access, publish candidate
+          slots, create meeting links or send invitations. Candidate and panel calendars remain
+          unchanged.
         </p>
       </CardContent>
     </Card>

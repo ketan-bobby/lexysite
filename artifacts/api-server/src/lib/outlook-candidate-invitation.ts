@@ -3,7 +3,6 @@ import {
   CALENDAR_BINDING,
   CalendarError,
   assertCalendarAvailable,
-  assertPersonalHold,
   scheduleBinding,
   utcInstant,
   type CalendarRequest,
@@ -68,21 +67,13 @@ export async function sendCandidateCalendarInvitation(
   current: GraphEvent | null,
 ): Promise<GraphEvent> {
   if (current) {
-    assertPersonalHold(current);
-    if (
-      current.isCancelled ||
-      utcInstant(current.start) !== input.start ||
-      utcInstant(current.end) !== input.end ||
-      !current["@odata.etag"]
-    ) {
-      throw new CalendarError(
-        409,
-        "calendar_hold_changed",
-        "The personal hold does not match the confirmed Lexy time. Review it in Outlook first.",
-      );
-    }
+    throw new CalendarError(
+      409,
+      "calendar_event_exists",
+      "An Outlook event already exists. Review it in Outlook first; private holds are never converted into invitations.",
+    );
   }
-  await assertCalendarAvailable(request, input.start, input.end, current?.id);
+  await assertCalendarAvailable(request, input.start, input.end);
   const body = {
     subject: `Lexy interview — ${input.jobTitle}`.slice(0, 255),
     body: {
@@ -102,27 +93,16 @@ export async function sendCandidateCalendarInvitation(
       type: "required",
     })),
   };
-  const event = await request<GraphEvent>(
-    current ? `/me/events/${encodeURIComponent(current.id)}` : "/me/events",
-    {
-      method: current ? "PATCH" : "POST",
-      headers: current ? { "If-Match": current["@odata.etag"]! } : {},
-      body: JSON.stringify(
-        current
-          ? body
-          : {
-              ...body,
-              transactionId: input.transactionId,
-              singleValueExtendedProperties: [
-                {
-                  id: CALENDAR_BINDING,
-                  value: scheduleBinding(input.tenantId, input.scheduleId),
-                },
-              ],
-            },
-      ),
-    },
-  );
+  const event = await request<GraphEvent>("/me/events", {
+    method: "POST",
+    body: JSON.stringify({
+      ...body,
+      transactionId: input.transactionId,
+      singleValueExtendedProperties: [
+        { id: CALENDAR_BINDING, value: scheduleBinding(input.tenantId, input.scheduleId) },
+      ],
+    }),
+  });
   // Graph accepting a request is not proof of delivery. An ambiguous provider
   // response remains a durable review case, never a reason to send again.
   if (

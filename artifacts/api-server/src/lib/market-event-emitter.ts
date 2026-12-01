@@ -20,7 +20,7 @@
  */
 
 import { and, desc, eq, gte, sql } from "drizzle-orm";
-import { db } from "@workspace/db";
+import { db, dbAdmin } from "@workspace/db";
 import {
   candidatesTable,
   tenantsTable,
@@ -44,7 +44,6 @@ const COOLDOWN = {
   TARGET_COMPANY_VIEW: 24 * 60 * 60 * 1000, // per (candidate, viewerTenant) pair
   VIEW_BURST:          24 * 60 * 60 * 1000, // per candidate
   PEER_BAND_PROMOTION: 7  * 24 * 60 * 60 * 1000, // per band (suppress flapping)
-  ROLE_OPEN_AT_TARGET: 6  * 60 * 60 * 1000, // per (candidate, jobId) pair
 } as const;
 
 /* ── Throttle helper ─────────────────────────────────────────────────────── */
@@ -53,14 +52,19 @@ const COOLDOWN = {
    constraint, so exactly one concurrent caller gets a RETURNING row — others
    see an empty result and back off. This closes the SELECT-then-UPSERT race
    the previous version had. */
-async function shouldSend(candidateId: string, eventKey: string, cooldownMs: number): Promise<boolean> {
-  const cutoff = new Date(Date.now() - cooldownMs);
-  const result = await db.execute(sql`
+async function shouldSend(
+  candidateId: string,
+  eventKey: string,
+  cooldownMs: number | null,
+  writer: Pick<typeof db, "execute"> = db,
+): Promise<boolean> {
+  const cutoff = new Date(Date.now() - (cooldownMs ?? 0));
+  const result = await writer.execute(sql`
     INSERT INTO candidate_market_events_sent (candidate_id, event_key, sent_at)
     VALUES (${candidateId}, ${eventKey}, NOW())
     ON CONFLICT (candidate_id, event_key) DO UPDATE
       SET sent_at = NOW()
-      WHERE candidate_market_events_sent.sent_at <= ${cutoff}
+      WHERE ${cooldownMs !== null} AND candidate_market_events_sent.sent_at <= ${cutoff}
     RETURNING candidate_id
   `);
   const rows = (result as any).rows ?? result;
@@ -277,8 +281,9 @@ export async function recordRecruiterView(opts: {
  * publication (jobs.ts), not internal creation or approval.
  *
  * Records a `role_open_at_target` action event (surfaced in the dashboard
- * recent-signals feed) once per candidate/job. Email retains its existing
- * six-hour claim/cooldown; quiet settings do not consume a new claim.
+ * recent-signals feed) once per candidate/job. Email also claims once per
+ * candidate/job: publication flapping is not a new opening. Quiet settings
+ * do not consume a new claim.
  */
 export async function recordRoleOpenAtTarget(opts: {
   candidateId: string;
@@ -287,12 +292,16 @@ export async function recordRoleOpenAtTarget(opts: {
   roleTitle:   string;
 }): Promise<void> {
   const { candidateId, jobId } = opts;
+  const eventKey = `role_open_at_target:${jobId}`;
   // The optional caller snapshot is not authorization or current job content.
   // Serialize retries so a published role creates one private feed entry.
-  const context = await db.transaction(async (tx) => {
+  // Publication is employer-authorized, but subscriptions can belong to any
+  // candidate tenant. Do not inherit the publisher's RLS connection (which is
+  // also released as soon as the HTTP response finishes).
+  const claimed = await dbAdmin.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`role-open:${candidateId}:${jobId}`}, 0))`);
     const current = await loadRoleAlertContext(candidateId, jobId, tx);
-    if (!current) return null;
+    if (!current) return false;
     const [existing] = await tx.select({ id: candidateActionEventsTable.id })
       .from(candidateActionEventsTable).where(and(
         eq(candidateActionEventsTable.candidateId, candidateId),
@@ -305,14 +314,13 @@ export async function recordRoleOpenAtTarget(opts: {
         payload: { jobId, companyName: current.companyName, roleTitle: current.roleTitle },
       });
     }
-    return current;
+    // Keep the contact/subscription/job share locks through the claim, not
+    // just the feed insert. A committed opt-out must not lose to a stale read.
+    // Quiet candidates still receive eligible private activity, without a claim.
+    if (!current.emailAllowed) return false;
+    return shouldSend(candidateId, eventKey, null, tx);
   });
-  // Quiet settings suppress email, not the candidate's own eligible activity.
-  // Do not consume a send claim for an opted-out or missing destination.
-  if (!context?.emailAllowed) return;
-
-  const eventKey = `role_open_at_target:${jobId}`;
-  if (!(await shouldSend(candidateId, eventKey, COOLDOWN.ROLE_OPEN_AT_TARGET))) return;
+  if (!claimed) return;
 
   // Recheck immediately before transport: cancellation, confidentiality,
   // subscription withdrawal or a newly committed quiet setting must win.

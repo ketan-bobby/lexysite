@@ -27,6 +27,7 @@ import {
   chooseOfferedTime,
   handleError,
 } from "./interview-offered-times";
+import { reviewBookingCalendar } from "../lib/interview-booking-availability";
 
 const router = Router();
 const revision = z.string().regex(/^v1_[a-f0-9]{64}$/);
@@ -68,14 +69,18 @@ async function requireLinkGuards(tx: Tx) {
       ('interview_booking_links','lexy_erasure_write_barrier',23),
       ('interview_schedules','lexy_booking_schedule_invalidation',17),
       ('applications','lexy_booking_application_invalidation',17),
-      ('interview_offered_times','lexy_booking_offer_invalidation',29)
+      ('interview_offered_times','lexy_booking_offer_invalidation',29),
+      ('interview_schedules','lexy_booking_calendar_authority',17)
     ) expected(table_name,trigger_name,kind)
     JOIN pg_trigger t ON t.tgrelid=to_regclass(expected.table_name)
       AND t.tgname=expected.trigger_name AND t.tgtype=expected.kind
       AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
     JOIN pg_proc p ON p.oid=t.tgfoid
     WHERE p.proname=CASE WHEN expected.table_name='interview_booking_links'
-      THEN 'lexy_erasure_write_barrier' ELSE 'lexy_invalidate_interview_booking_link' END
+      THEN 'lexy_erasure_write_barrier'
+      WHEN expected.trigger_name='lexy_booking_calendar_authority'
+      THEN 'lexy_invalidate_booking_calendar_authority'
+      ELSE 'lexy_invalidate_interview_booking_link' END
       AND p.prosecdef
       AND p.pronamespace=(SELECT relnamespace FROM pg_class
         WHERE oid=to_regclass('interview_booking_links'))
@@ -85,8 +90,14 @@ async function requireLinkGuards(tx: Tx) {
           AND NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid=c.oid)
           AND NOT has_table_privilege('lexy_app',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
           AND NOT has_any_column_privilege('lexy_app',c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+      AND EXISTS (SELECT 1 FROM pg_class c
+        WHERE c.oid=to_regclass('interview_booking_claims')
+          AND c.relrowsecurity AND c.relforcerowsecurity
+          AND NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid=c.oid)
+          AND NOT has_table_privilege('lexy_app',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          AND NOT has_any_column_privilege('lexy_app',c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
   `);
-  if (Number(result.rows[0]?.guards) !== 4)
+  if (Number(result.rows[0]?.guards) !== 5)
     throw new CandidateConfirmationError(
       503,
       "Interview booking links are temporarily unavailable. Contact your recruiter.",
@@ -109,7 +120,7 @@ router.get(staffPath, async (req, res, next) => {
     await getDataScopeTenantIds(caller);
     res.json(
       await dbAdmin.transaction(async (tx) => {
-        const row = await ownedSchedule(tx, String(req.params.scheduleId), caller, false);
+        const row = await ownedSchedule(tx, String(req.params.scheduleId), caller, false, false);
         await requireLinkGuards(tx);
         return status(await readLink(tx, row.schedule.id), row.now);
       }),
@@ -127,7 +138,13 @@ for (const method of ["post", "delete"] as const) {
       await getDataScopeTenantIds(caller);
       const input = staffInput.parse(req.body);
       const result = await dbAdmin.transaction(async (tx) => {
-        const row = await ownedSchedule(tx, String(req.params.scheduleId), caller, true);
+        const row = await ownedSchedule(
+          tx,
+          String(req.params.scheduleId),
+          caller,
+          true,
+          method === "post",
+        );
         await requireLinkGuards(tx);
         const proposal = offeredTimesView(
           row.schedule,
@@ -150,6 +167,14 @@ for (const method of ["post", "delete"] as const) {
           await tx.delete(links).where(eq(links.scheduleId, row.schedule.id));
           return status(undefined, row.now);
         }
+        // Staff explicitly authorize their own delegated calendar, not another
+        // interviewer's mailbox. No provider writes occur while publishing.
+        const calendarMailboxHash = await reviewBookingCalendar(
+          tx,
+          caller.id,
+          row,
+          proposal.startsAt,
+        );
         const token = newBookingToken();
         const expiresAt = bookingLinkExpiry(row.now, proposal);
         const grant = {
@@ -164,6 +189,8 @@ for (const method of ["post", "delete"] as const) {
           usedAt: null,
           selectedAt: null,
           confirmedVersion: null,
+          calendarOwnerId: caller.id,
+          calendarMailboxHash,
         };
         await tx.insert(links).values(grant).onConflictDoUpdate({
           target: links.scheduleId,
@@ -198,7 +225,9 @@ export async function resolveLink(tx: Tx, token: string, lock: boolean) {
     grant.applicationId !== row.schedule.applicationId ||
     grant.candidateId !== row.candidateId ||
     grant.expiresAt.getTime() <= row.now ||
-    !isJobApprovedForInterview(row.jobStatus)
+    !isJobApprovedForInterview(row.jobStatus) ||
+    row.candidateDoNotContact === true ||
+    !grant.calendarOwnerId
   )
     throw unavailable();
   if (grant.usedAt) {
@@ -317,6 +346,7 @@ router.post("/public/interview-booking/choose", publicLimit, async (req, res, ne
               .returning();
             if (!claimed) throw unavailable();
           },
+          found.grant.expiresAt,
         );
       }),
     );

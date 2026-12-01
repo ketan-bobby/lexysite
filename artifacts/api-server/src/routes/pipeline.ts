@@ -49,6 +49,7 @@ import { getAllowedTenantIds, getDataScopeTenantIds } from "../lib/tenantUtils";
 import { computeCandidateMerge } from "../lib/candidate-merge";
 import { deriveSourcedStage } from "../lib/sourced-stage.js";
 import { changeCandidateStage } from "../lib/change-candidate-stage.js";
+import { atsOwnedCandidateIds } from "../lib/ats-stage-owner.js";
 import { validate } from "../middlewares/validate";
 import { logCandidateEvent, actorTypeFromRole } from "../lib/candidate-event-logger.js";
 import { DEFAULT_PIPELINE_AGENTS } from "../lib/pipeline-defaults.js";
@@ -507,12 +508,21 @@ router.get("/jobs/:jobId/pipeline-stages", async (req, res) => {
   // normalized candidate, no email) keep a unique key and are never merged.
   const mergedRows = [...filteredApps, ...filteredSourced];
   const seenIdentities = new Set<string>();
-  const allRows = mergedRows.filter((row) => {
+  const scopedRows = mergedRows.filter((row) => {
     const key = pipelineIdentityKey(row);
     if (seenIdentities.has(key)) return false;
     seenIdentities.add(key);
     return true;
   });
+  // Declaration only: do not include external identities, provider snapshots or
+  // metadata-only applicants in the native board or its counts.
+  const externallyOwned = await atsOwnedCandidateIds(
+    db, scopedRows.map(row => row.candidate?.id).filter((id): id is string => Boolean(id)), jobId,
+  );
+  const allRows = scopedRows.map(row => ({
+    ...row,
+    stageAuthority: externallyOwned.has(row.candidate?.id ?? "") ? "external" : "native",
+  }));
 
   /* Score resolver — the accrued candidate_job_intelligence record is the
    * source of truth whenever one exists. Point-in-time scores (application

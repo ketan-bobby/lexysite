@@ -137,7 +137,14 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
       column.required,
       column.default_sql,
     ]);
-  const packedContract = { ...contract, columns: packedColumns };
+  const packedContract = {
+    ...contract,
+    columns: packedColumns,
+    indexes: contract.indexes.map((index) => ({
+      ...index,
+      definition: index.definition.replace(namespace, "__ATS__"),
+    })),
+  };
   ddl.push(`CREATE FUNCTION ${q("fixture_contract")}() RETURNS jsonb LANGUAGE sql IMMUTABLE
     AS $contract$
       SELECT payload || jsonb_build_object('columns',(
@@ -146,7 +153,8 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
           'required',c.value->2,'default_sql',c.value->3))
         FROM jsonb_each(payload->'columns') g
         CROSS JOIN LATERAL jsonb_array_elements(g.value) c
-      )) FROM (SELECT ${literal(JSON.stringify(packedContract))}::jsonb AS payload) s
+      )) FROM (SELECT replace(${literal(JSON.stringify(packedContract))},
+        '__ATS__',${literal(namespace)})::jsonb AS payload) s
     $contract$;`);
   const inspect = `${q("inspect_fixture")}(${q("fixture_contract")}(),${literal(namespace)})`;
   const names = requiredSchemaCheckNames(contract).sort();
@@ -220,6 +228,19 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
     ["table:ats_refresh_schedules"],
   );
   for (const table of contract.tables.filter((t) => t.name.startsWith("zoho_"))) {
+    const column = {
+      zoho_recruit_accounts: "fingerprint",
+      zoho_imported_jobs: "imported_by",
+      zoho_interview_campaigns: "brief_hash",
+      zoho_campaign_recipients: "message_id",
+      zoho_campaign_reviews: "evidence_hash",
+    }[table.name];
+    assert.ok(column, `Missing column counterexample for ${table.name}`);
+    add(
+      `${table.name}: missing required column`,
+      `ALTER TABLE ${q(table.name)} RENAME COLUMN ${column} TO missing_fixture_column;`,
+      [`column:${table.name}.${column}`],
+    );
     for (const [label, mutation] of [
       ["public grant", `GRANT SELECT ON ${q(table.name)} TO PUBLIC;`],
       ["request grant", `GRANT INSERT ON ${q(table.name)} TO lexy_app;`],
@@ -327,38 +348,40 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
       expected,
     );
   }
-  const applicationGuard = contract.ats_triggers.find(
-    (trigger) => trigger.table_name === "applications",
-  );
-  const applicationCheck = [`trigger:${applicationGuard.table_name}.${applicationGuard.name}`];
-  add(
-    "missing insert guard",
-    triggerSql(applicationGuard, { events: "UPDATE OF candidate_id,job_id" }),
-    applicationCheck,
-  );
-  add(
-    "wrong update columns",
-    triggerSql(applicationGuard, { events: "INSERT OR UPDATE OF candidate_id,id" }),
-    applicationCheck,
-  );
-  add(
-    "guard from wrong schema",
-    [
-      `CREATE SCHEMA ${identifier(shadow)};`,
-      functionSql(
-        contract.ats_functions.find((fn) => fn.name === applicationGuard.function_name),
-        shadow,
-      ),
-      triggerSql(applicationGuard, { schema: shadow }),
-    ].join("\n"),
-    applicationCheck,
-  );
-  add(
-    "guard from wrong function",
-    `CREATE FUNCTION ${q("wrong_guard")}() RETURNS trigger LANGUAGE plpgsql AS $stub$BEGIN RETURN NEW; END;$stub$;
-    ${triggerSql(applicationGuard, { fn: "wrong_guard" })}`,
-    applicationCheck,
-  );
+  for (const guard of contract.ats_triggers.filter(
+    (trigger) => trigger.function_name === "guard_ats_owned_initial_stage",
+  )) {
+    const expected = [`trigger:${guard.table_name}.${guard.name}`];
+    const addGuard = (label, mutation) => add(`${guard.table_name}: ${label}`, mutation, expected);
+    addGuard(
+      "missing stage guard",
+      `DROP TRIGGER ${identifier(guard.name)} ON ${q(guard.table_name)};`,
+    );
+    addGuard(
+      "missing insert guard",
+      triggerSql(guard, { events: `UPDATE OF ${guard.columns.map(identifier).join(",")}` }),
+    );
+    addGuard(
+      "wrong update columns",
+      triggerSql(guard, { events: `INSERT OR UPDATE OF ${identifier(guard.columns[0])},id` }),
+    );
+    addGuard(
+      "guard from wrong schema",
+      [
+        `CREATE SCHEMA ${identifier(shadow)};`,
+        functionSql(
+          contract.ats_functions.find((fn) => fn.name === guard.function_name),
+          shadow,
+        ),
+        triggerSql(guard, { schema: shadow }),
+      ].join("\n"),
+    );
+    addGuard(
+      "guard from wrong function",
+      `CREATE FUNCTION ${q("wrong_guard")}() RETURNS trigger LANGUAGE plpgsql AS $stub$BEGIN RETURN NEW; END;$stub$;
+      ${triggerSql(guard, { fn: "wrong_guard" })}`,
+    );
+  }
   add(
     "missing profile erasure barrier",
     `DROP TRIGGER lexy_erasure_write_barrier ON ${q("ats_candidate_profiles")};`,
@@ -389,6 +412,17 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
       ${q("lexy_erasure_write_barrier")}('session_id');`,
       [`trigger:${table}`],
     );
+    for (const [label, events] of [
+      ["column-limited erasure barrier", "INSERT OR UPDATE OF candidate_id"],
+      ["missing insert erasure barrier", "UPDATE"],
+    ])
+      add(
+        `${table}: ${label}`,
+        `CREATE OR REPLACE TRIGGER lexy_erasure_write_barrier
+        BEFORE ${events} ON ${q(table)} FOR EACH ROW EXECUTE FUNCTION
+        ${q("lexy_erasure_write_barrier")}('candidate_id');`,
+        [`trigger:${table}`],
+      );
   }
   const frozen = contract.ats_triggers.find((t) => t.name === "zoho_campaign_frozen_plan_barrier");
   add("frozen plan delete protection removed", triggerSql(frozen, { events: "UPDATE" }), [
@@ -435,19 +469,23 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
     ${running.definition.replace("'running'", "'completed'")};`,
     [`index:${running.name}`],
   );
-  const unique = contract.indexes[0];
-  add(
-    "uniqueness removed",
-    `DROP INDEX ${q(unique.name)};
-    ${unique.definition.replace("CREATE UNIQUE INDEX", "CREATE INDEX")};`,
-    [`index:${unique.name}`],
-  );
+  for (const unique of contract.indexes.filter((index) =>
+    /^(ats_|employer_ats_|zoho_)/.test(index.name),
+  )) {
+    if (!unique.definition.startsWith("CREATE UNIQUE INDEX")) continue;
+    add(
+      `${unique.name}: uniqueness removed`,
+      `DROP INDEX ${q(unique.name)};
+      ${unique.definition.replace("CREATE UNIQUE INDEX", "CREATE INDEX").replace(" NULLS NOT DISTINCT", "")};`,
+      [`index:${unique.name}`],
+    );
+  }
   // Serialize mutations once, with one namespace token. Each PL/pgSQL exception
   // block is a subtransaction: the sentinel rolls back only that negative case.
   // Assertion/SQL errors have other SQLSTATEs and must escape, never become passes.
   const compactCases = cases.map(({ mutation, expected }, index) => [
     index + 1,
-    mutation.replaceAll(namespace, "__ATS_FIXTURE__"),
+    mutation.replaceAll(namespace, "__ATS__").replace(/\n\s*/g, " "),
     [...expected].sort(),
   ]);
   ddl.push(`DO $negative$
@@ -455,10 +493,11 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
     BEGIN
       FOR item IN SELECT value FROM jsonb_array_elements(${literal(JSON.stringify(compactCases))}::jsonb)
       LOOP
+        PERFORM ${q("assert_intact")}();
         SELECT array_agg(value ORDER BY value) INTO expected
           FROM jsonb_array_elements_text(item->2);
         BEGIN
-          EXECUTE replace(item->>1,'__ATS_FIXTURE__',${literal(namespace)});
+          EXECUTE replace(item->>1,'__ATS__',${literal(namespace)});
           PERFORM ${q("assert_failure")}(item->>0,expected);
           RAISE EXCEPTION USING ERRCODE='ZT001', MESSAGE='rollback verified negative case';
         EXCEPTION WHEN SQLSTATE 'ZT001' THEN NULL;
@@ -467,7 +506,7 @@ export function buildAtsSchemaAuditFixture(developmentFingerprint) {
       END LOOP;
     END $negative$;`);
   ddl.push(
-    `SELECT ${cases.length} AS negative_cases_passed, ${cases.length + 2} AS intact_fixture_checks_passed;`,
+    `SELECT ${cases.length} AS negative_cases_passed, ${cases.length * 2 + 2} AS intact_fixture_checks_passed;`,
     "ROLLBACK;",
     `SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
       WHERE nspname IN (${literal(namespace)},${literal(shadow)})) AS fixture_cleanup_passed;`,

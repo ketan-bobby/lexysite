@@ -28,6 +28,14 @@ export interface ControlledOfferInput {
    */
   deliveryAttemptId?: string;
   /**
+   * @minLength 1
+   * @maxLength 128
+   */
+  offerId?: string;
+  /** @minimum 1 */
+  expectedVersion?: number;
+  acknowledgeReconciliation?: boolean;
+  /**
    * @minLength 10
    * @maxLength 1000
    */

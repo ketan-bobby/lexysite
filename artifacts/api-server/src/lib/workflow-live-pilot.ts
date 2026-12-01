@@ -18,6 +18,7 @@ import { getDataScopeTenantIds, getAllowedTenantIds } from "./tenantUtils";
 import type { WorkflowLivePilotInput, WorkflowLivePilotStatus } from "@workspace/api-zod";
 import { assertWorkflowContactPrerequisites } from "./workflow-contact-gates";
 import { workflowActionKey } from "./workflow-action-recovery";
+import { assertReviewedScreeningForIdentity } from "./workflow-verification-pilot";
 import { isIsolatedPilotJob, WORKFLOW_PILOT_APPROVERS as APPROVERS } from "./workflow-pilot-policy";
 import {
   controlWorkflowTestRecipient,
@@ -41,6 +42,7 @@ type Grant = {
   journeyId: string;
   journeyVersion: number;
   candidateId: string;
+  candidateOwnerTenantId?: string;
   email: string;
   expiresAt: string;
 };
@@ -89,6 +91,7 @@ async function controlledRecipient(
   scope: WorkflowScope,
   wf: Workflow,
   email: string,
+  staffOnly = false,
 ) {
   const [candidate] = await handle
     .select()
@@ -96,7 +99,7 @@ async function controlledRecipient(
     .where(eq(candidatesTable.id, wf.candidateId));
   if (!email || normalize(candidate?.email) !== email)
     fail("Use this candidate's current controlled inbox.");
-  if (await isApprovedWorkflowTestRecipient(handle, wf, email)) return;
+  if (!staffOnly && (await isApprovedWorkflowTestRecipient(handle, wf, email))) return candidate;
   const owners = await handle
     .select()
     .from(usersTable)
@@ -114,7 +117,7 @@ async function controlledRecipient(
     )
       continue;
     const allowed = await getAllowedTenantIds(owner);
-    if (allowed === null || allowed.includes(scope.tenantId)) return;
+    if (allowed === null || allowed.includes(scope.tenantId)) return candidate;
   }
   fail(
     "Use an active staff inbox with tenant access, or separately approve this candidate-login test recipient.",
@@ -241,6 +244,7 @@ export async function controlWorkflowPilot(
       fail("Workflow changed. Refresh before controlling the pilot.");
     const email = normalize(input.controlledEmail);
     const stepKey = input.stepKey ?? "screening";
+    let candidateOwnerTenantId: string | undefined;
     if (input.action === "activate") {
       if (!isIsolatedPilotJob(job.title))
         fail("Use a separate work order named [AUTONOMY PILOT] followed by its role.");
@@ -279,7 +283,14 @@ export async function controlWorkflowPilot(
         fail(
           "Approve only the next supported step after reviewing its prerequisites; claimed effects cannot retry.",
         );
-      await controlledRecipient(tx, scope, wf, email);
+      const candidate = await controlledRecipient(tx, scope, wf, email, stepKey === "verification");
+      if (stepKey === "verification") {
+        const owners = await getAllowedTenantIds(actor);
+        if (!candidate?.tenantId || (owners !== null && !owners.includes(candidate.tenantId)))
+          fail("Not found", 404);
+        candidateOwnerTenantId = candidate.tenantId;
+        await assertReviewedScreeningForIdentity(tx, wf);
+      }
       await assertWorkflowContactPrerequisites(tx, wf, stepKey);
     }
     const revision = wf.revision + 1;
@@ -290,6 +301,7 @@ export async function controlWorkflowPilot(
       journeyId: wf.journeyId,
       journeyVersion: wf.journeyVersion,
       candidateId: wf.candidateId,
+      ...(candidateOwnerTenantId ? { candidateOwnerTenantId } : {}),
       email,
       expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
     };
@@ -346,6 +358,22 @@ export async function assertWorkflowPilotAllowed(
   const allowed = await getDataScopeTenantIds(approver);
   if (allowed !== null && !allowed.includes(scope.tenantId))
     fail("Pilot approver no longer has tenant authority.");
-  await controlledRecipient(tx, scope, wf, value.email);
+  const candidate = await controlledRecipient(
+    tx,
+    scope,
+    wf,
+    value.email,
+    input.stepKey === "verification",
+  );
+  if (input.stepKey === "verification") {
+    const owners = await getAllowedTenantIds(approver);
+    if (
+      !candidate?.tenantId ||
+      value.candidateOwnerTenantId !== candidate.tenantId ||
+      (owners !== null && !owners.includes(candidate.tenantId))
+    )
+      fail("Identity pilot authority no longer matches the canonical candidate owner.");
+    await assertReviewedScreeningForIdentity(tx, wf);
+  }
   await assertWorkflowContactPrerequisites(tx, wf, input.stepKey);
 }

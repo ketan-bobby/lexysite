@@ -59,7 +59,7 @@ import {
   parseOfferProviderEvent,
   recordOfferProviderEvent,
 } from "../lib/offer-provider-events";
-import { syncOfferNotifications } from "../lib/offer-notifications";
+import { syncOfferNotifications, currentNotificationPredicate } from "../lib/offer-notifications";
 import { issueToken } from "../lib/auth-token";
 import { orchestrator } from "../lib/agents/orchestrator";
 import type { WorkflowShadowView } from "@workspace/api-zod";
@@ -100,6 +100,8 @@ let atsReadMode:
 const atsConnectionId = `ats-fixture-${prefix}`;
 let atsReadHook: (() => Promise<void>) | undefined;
 let atsProfileIdentity = 202;
+let atsProfilePatch: Record<string, unknown> = {};
+let atsConnectionAvailable = true;
 const atsGateway = {
   canPublishNotes: () => greenhouseNotesEnabled,
   canReadNotes: () => greenhouseNotesEnabled,
@@ -115,7 +117,7 @@ const atsGateway = {
     return String(9000 + greenhouseNotes.length);
   },
   async connections() {
-    return [{ id: atsConnectionId }];
+    return atsConnectionAvailable ? [{ id: atsConnectionId }] : [];
   },
   async read(_connectionId: string, path: string): Promise<unknown> {
     atsReadPaths.push(path);
@@ -153,6 +155,7 @@ const atsGateway = {
           title: "ATS title",
           company: "ATS company",
           custom_fields: { sensitive: "PRIVATE" },
+          ...atsProfilePatch,
         },
       ];
     if (atsReadMode === "missing") return [];
@@ -209,7 +212,8 @@ const atsGateway = {
     };
   },
 };
-let offerDeliveryMode: "success" | "simulated" | "uncertain" = "success";
+let offerDeliveryMode: "success" | "simulated" | "suppressed" | "uncertain" = "success";
+let duringOfferDelivery: ((text: string) => Promise<void>) | undefined;
 const agency = `${prefix}_agency`,
   tenant = `${prefix}_client`,
   foreign = `${prefix}_foreign`;
@@ -376,12 +380,34 @@ test("controlled offers bind approval to version, send once and record recipient
           action,
           expectedRevision: state.body.workflowRevision,
           idempotencyKey: randomUUID(),
+          ...(action === "reconcile_delivery"
+            ? {
+                offerId: state.body.offer?.id,
+                expectedVersion: state.body.offer?.version,
+                acknowledgeReconciliation: true,
+                reason: "Review the original synthetic attempt using server evidence only.",
+              }
+            : {}),
           ...extra,
         },
         actor,
       );
     }
     return { jobId, workflowId, path, read, act };
+  }
+  async function employerRecruiter(jobId: string) {
+    const id = `${prefix}_employer_recruiter_${randomUUID()}`;
+    await dbAdmin.insert(usersTable).values({
+      id,
+      tenantId: tenant,
+      name: "Fictional employer recruiter",
+      email: `${id}@example.invalid`,
+      role: "recruiter",
+      status: "active",
+      passwordHash: "unused-fixture-password",
+    });
+    await dbAdmin.update(jobsTable).set({ assignedRecruiterId: id }).where(eq(jobsTable.id, jobId));
+    return id;
   }
   await t.test("Greenhouse local HR workspace preserves human and version authority", async () => {
     await checkGreenhouseOfferWorkspace({
@@ -409,6 +435,448 @@ test("controlled offers bind approval to version, send once and record recipient
     expiresAt: new Date(Date.now() + 86400000).toISOString(),
     letter: "Approved fixture terms only. This is not a real employment offer.",
   };
+  await t.test(
+    "employer recovery waits for corroboration; reconciliation races preserve the original claim and accepted response",
+    async () => {
+      const f = await fixture();
+      const routingPath = f.path.replace(/\/offer$/, "/offer-routing");
+      const configuration = {
+        mode: "native",
+        ownerUserId: actorId("employerApprover"),
+        approverUserId: actorId("employerApprover"),
+        senderUserId: actorId("employerApprover"),
+      };
+      assert.equal(
+        (
+          await request("POST", routingPath, {
+            ...configuration,
+            expectedRevision: (await f.read()).body.workflowRevision,
+            idempotencyKey: randomUUID(),
+            reason: "Designate synthetic employer staff for recovery evidence.",
+          })
+        ).status,
+        200,
+      );
+      await f.act("save_draft", { terms }, "employerApprover");
+      await f.act("submit_review", {}, "employerApprover");
+      await f.act("approve", {}, "employerApprover");
+      const emails = offerEmails.length;
+      let originalClaim: string | undefined;
+      let acceptedOffer: ControlledOfferState["offer"];
+      duringOfferDelivery = async (text) => {
+        const initial = (await f.read()).body;
+        const offer = initial.offer!;
+        assert.equal(offer.status, "sending");
+        const [stored] = await dbAdmin
+          .select()
+          .from(workflows)
+          .where(eq(workflows.id, f.workflowId));
+        originalClaim = stored.steps.at(-1)!.controlledOffer!.tokenHash;
+        await dbAdmin
+          .update(usersTable)
+          .set({ status: "suspended" })
+          .where(eq(usersTable.id, actorId("employerApprover")));
+        const recovery = async () =>
+          (await request("GET", routingPath)).body as unknown as OfferRoutingState;
+        const reconcile = {
+          action: "reconcile_delivery",
+          deliveryResolution: "check_provider",
+          offerId: offer.id,
+          expectedVersion: offer.version,
+          deliveryAttemptId: offer.deliveryAttemptId,
+          acknowledgeReconciliation: true,
+          reason: "Review original attempt using independent provider records.",
+        };
+        assert.equal(
+          (await f.act("reconcile_delivery", reconcile, "employerApprover")).status,
+          401,
+        );
+        assert.equal((await f.act("reconcile_delivery", reconcile)).status, 200);
+        assert.equal((await f.read()).body.offer?.deliveryReconciliation?.outcome, "uncertain");
+        const unknown = await recovery();
+        assert.equal(unknown.recovery?.canRecover, false);
+        assert.equal(
+          (
+            await request("POST", routingPath, {
+              ...configuration,
+              ownerUserId: actorId("admin"),
+              approverUserId: actorId("admin"),
+              senderUserId: actorId("admin"),
+              acknowledgeOwnershipRecovery: true,
+              expectedRevision: unknown.workflowRevision,
+              idempotencyKey: randomUUID(),
+              reason: "Unavailable staff must not allow unknown delivery to be retried.",
+            })
+          ).status,
+          409,
+        );
+        const tags = offerEmailTags("offer.delivery", {
+          workflowId: f.workflowId,
+          offerId: offer.id,
+          version: offer.version,
+          deliveryAttemptId: offer.deliveryAttemptId,
+        })!;
+        const event = parseOfferProviderEvent({
+          eventType: "Delivery",
+          mail: {
+            messageId: "isolated-fake-transport",
+            timestamp: new Date().toISOString(),
+            destination: [offer.recipientEmail],
+            tags: Object.fromEntries(tags.map((tag) => [tag.Name, [tag.Value]])),
+          },
+          delivery: { timestamp: new Date().toISOString(), recipients: [offer.recipientEmail] },
+        })!;
+        assert.equal((await recordOfferProviderEvent(event)).updated, true);
+        const review = {
+          ...reconcile,
+          expectedRevision: (await f.read()).body.workflowRevision,
+          idempotencyKey: randomUUID(),
+        };
+        const results = await Promise.all([
+          request("POST", f.path, review),
+          request("POST", f.path, { ...review, idempotencyKey: randomUUID() }),
+        ]);
+        assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+        assert.equal(
+          (await request("POST", f.path, review)).status,
+          results[0].status === 200 ? 200 : 409,
+        );
+        const token = text.match(/\/offer\/([a-f0-9]{64})/)![1];
+        assert.equal(
+          (
+            await request(
+              "POST",
+              `/controlled-offers/public/${token}`,
+              { decision: "accept", reason: "Synthetic acceptance only." },
+              null,
+            )
+          ).status,
+          200,
+        );
+        acceptedOffer = (await f.read()).body.offer!;
+        assert.equal(acceptedOffer.status, "accepted");
+        const resolved = await recovery();
+        assert.equal(resolved.recovery?.canRecover, true);
+        assert.equal(
+          (
+            await request("POST", routingPath, {
+              ...configuration,
+              ownerUserId: actorId("admin"),
+              approverUserId: actorId("admin"),
+              senderUserId: actorId("admin"),
+              acknowledgeOwnershipRecovery: true,
+              expectedRevision: resolved.workflowRevision,
+              idempotencyKey: randomUUID(),
+              reason: "Recover unavailable staff after corroborated original delivery.",
+            })
+          ).status,
+          200,
+        );
+        assert.deepEqual((await f.read()).body.offer, acceptedOffer);
+        assert.equal((await f.act("reconcile_delivery", reconcile)).status, 409);
+      };
+      try {
+        assert.equal((await f.act("send", {}, "employerApprover")).status, 200);
+        assert.deepEqual((await f.read()).body.offer, acceptedOffer!);
+        const [stored] = await dbAdmin
+          .select()
+          .from(workflows)
+          .where(eq(workflows.id, f.workflowId));
+        assert.equal(stored.steps.at(-1)!.controlledOffer!.tokenHash, originalClaim);
+        assert.equal(
+          stored.steps.at(-1)!.controlledOfferHistory?.at(-1)?.deliveryReconciliation?.outcome,
+          "uncertain",
+        );
+        assert.equal(
+          offerEmails.length,
+          emails + 1,
+          "Only the explicitly requested synthetic send was attempted",
+        );
+      } finally {
+        duringOfferDelivery = undefined;
+        await dbAdmin
+          .update(usersTable)
+          .set({ status: "active" })
+          .where(eq(usersTable.id, actorId("employerApprover")));
+      }
+    },
+  );
+  await t.test(
+    "callback contradictions before transport completion never activate an uncertain letter or erase responses",
+    async () => {
+      for (const decision of [undefined, "accept", "decline"] as const) {
+        const f = await fixture();
+        await f.act("save_draft", { terms });
+        await f.act("submit_review");
+        await f.act("approve");
+        const emails = offerEmails.length;
+        let callbackError: unknown;
+        let beforeConflict: ControlledOfferState["offer"];
+        let token: string;
+        duringOfferDelivery = async (text) => {
+          try {
+            token = text.match(/\/offer\/([a-f0-9]{64})/)![1];
+            const offer = (await f.read()).body.offer!;
+            const tags = offerEmailTags("offer.delivery", {
+              workflowId: f.workflowId,
+              offerId: offer.id,
+              version: offer.version,
+              deliveryAttemptId: offer.deliveryAttemptId,
+            })!;
+            const event = (messageId: string) =>
+              parseOfferProviderEvent({
+                eventType: "Delivery",
+                mail: {
+                  messageId,
+                  timestamp: new Date().toISOString(),
+                  destination: [offer.recipientEmail],
+                  tags: Object.fromEntries(tags.map((tag) => [tag.Name, [tag.Value]])),
+                },
+                delivery: {
+                  timestamp: new Date().toISOString(),
+                  recipients: [offer.recipientEmail],
+                },
+              })!;
+            assert.equal(
+              (await recordOfferProviderEvent(event("isolated-fake-transport"))).updated,
+              true,
+            );
+            if (decision) {
+              assert.equal(
+                (
+                  await f.act("reconcile_delivery", {
+                    deliveryResolution: "check_provider",
+                    deliveryAttemptId: offer.deliveryAttemptId,
+                  })
+                ).status,
+                200,
+              );
+              assert.equal(
+                (
+                  await request(
+                    "POST",
+                    `/controlled-offers/public/${token}`,
+                    {
+                      decision,
+                      reason: "Synthetic response before contradictory callback.",
+                    },
+                    null,
+                  )
+                ).status,
+                200,
+              );
+            }
+            beforeConflict = (await f.read()).body.offer!;
+            assert.equal(
+              (await recordOfferProviderEvent(event("contradictory-provider-message"))).updated,
+              true,
+            );
+          } catch (error) {
+            callbackError = error;
+          }
+        };
+        try {
+          const result = await f.act("send");
+          if (callbackError) throw callbackError;
+          assert.equal(result.status, decision ? 200 : 503);
+          const stored = (await f.read()).body.offer!;
+          assert.deepEqual(stored.conflictingDeliveryReceiptIds, [
+            "contradictory-provider-message",
+          ]);
+          assert.deepEqual(stored.terms, beforeConflict!.terms);
+          assert.equal(stored.deliveryAttemptId, beforeConflict!.deliveryAttemptId);
+          assert.equal(stored.providerDelivery?.messageId, "isolated-fake-transport");
+          if (decision) {
+            assert.equal(stored.status, decision === "accept" ? "accepted" : "declined");
+            assert.equal(stored.respondedAt, beforeConflict!.respondedAt);
+            assert.equal(stored.responseReason, beforeConflict!.responseReason);
+            assert.equal(stored.deliveryReceiptId, beforeConflict!.deliveryReceiptId);
+          } else {
+            assert.equal(stored.status, "send_uncertain");
+            assert.equal(
+              (await request("GET", `/controlled-offers/public/${token!}`, undefined, null)).status,
+              404,
+            );
+            assert.equal(
+              (
+                await request(
+                  "POST",
+                  `/controlled-offers/public/${token!}`,
+                  { decision: "accept" },
+                  null,
+                )
+              ).status,
+              404,
+            );
+          }
+          assert.equal((await f.act("send")).status, 409);
+          assert.equal(offerEmails.length, emails + 1);
+        } finally {
+          duringOfferDelivery = undefined;
+        }
+      }
+    },
+  );
+  await t.test(
+    "signed acceptance cannot be discarded by simulated or suppressed transport completion",
+    async () => {
+      for (const mode of ["simulated", "suppressed"] as const) {
+        const f = await fixture();
+        await f.act("save_draft", { terms });
+        await f.act("submit_review");
+        await f.act("approve");
+        let originalTokenHash: string | undefined;
+        let callbackError: unknown;
+        duringOfferDelivery = async () => {
+          try {
+            const offer = (await f.read()).body.offer!;
+            const [row] = await dbAdmin
+              .select()
+              .from(workflows)
+              .where(eq(workflows.id, f.workflowId));
+            originalTokenHash = row.steps.at(-1)!.controlledOffer!.tokenHash;
+            const tags = offerEmailTags("offer.delivery", {
+              workflowId: f.workflowId,
+              offerId: offer.id,
+              version: offer.version,
+              deliveryAttemptId: offer.deliveryAttemptId,
+            })!;
+            const event = parseOfferProviderEvent({
+              eventType: "Delivery",
+              mail: {
+                messageId: "signed-acceptance-before-no-effect",
+                timestamp: new Date().toISOString(),
+                destination: [offer.recipientEmail],
+                tags: Object.fromEntries(tags.map((tag) => [tag.Name, [tag.Value]])),
+              },
+              delivery: { timestamp: new Date().toISOString(), recipients: [offer.recipientEmail] },
+            })!;
+            assert.equal((await recordOfferProviderEvent(event)).updated, true);
+          } catch (error) {
+            callbackError = error;
+          }
+        };
+        offerDeliveryMode = mode;
+        try {
+          assert.equal((await f.act("send")).status, 503);
+          if (callbackError) throw callbackError;
+          const saved = (await f.read()).body.offer!;
+          assert.equal(saved.status, "send_uncertain");
+          assert.equal(saved.providerDelivery?.messageId, "signed-acceptance-before-no-effect");
+          assert.ok(saved.approvedAt);
+          const [row] = await dbAdmin
+            .select()
+            .from(workflows)
+            .where(eq(workflows.id, f.workflowId));
+          assert.equal(row.steps.at(-1)!.controlledOffer!.tokenHash, originalTokenHash);
+          assert.equal((await f.act("send")).status, 409);
+          assert.equal(
+            (await f.act("withdraw", { reason: "No effect must not release signed evidence." }))
+              .status,
+            409,
+          );
+        } finally {
+          duringOfferDelivery = undefined;
+          offerDeliveryMode = "success";
+        }
+      }
+    },
+  );
+  await t.test(
+    "late closed-offer conflicts block replacement and reconfiguration, including historical conflicts",
+    async () => {
+      for (const status of ["withdrawn", "expired"] as const) {
+        const f = await fixture();
+        await f.act("save_draft", { terms });
+        await f.act("submit_review");
+        await f.act("approve");
+        assert.equal((await f.act("send")).status, 200);
+        const original = (await f.read()).body.offer!;
+        const [before] = await dbAdmin
+          .select()
+          .from(workflows)
+          .where(eq(workflows.id, f.workflowId));
+        await dbAdmin
+          .update(workflows)
+          .set({
+            steps: before.steps.map((s) =>
+              s.controlledOffer ? { ...s, controlledOffer: { ...s.controlledOffer, status } } : s,
+            ),
+          })
+          .where(eq(workflows.id, f.workflowId));
+        const tags = offerEmailTags("offer.delivery", {
+          workflowId: f.workflowId,
+          offerId: original.id,
+          version: original.version,
+          deliveryAttemptId: original.deliveryAttemptId,
+        })!;
+        const event = parseOfferProviderEvent({
+          eventType: "Delivery",
+          mail: {
+            messageId: "late-contradictory-closed-receipt",
+            timestamp: new Date().toISOString(),
+            destination: [original.recipientEmail],
+            tags: Object.fromEntries(tags.map((tag) => [tag.Name, [tag.Value]])),
+          },
+          delivery: { timestamp: new Date().toISOString(), recipients: [original.recipientEmail] },
+        })!;
+        assert.equal((await recordOfferProviderEvent(event)).updated, true);
+        for (const historical of [false, true]) {
+          if (historical) {
+            const [row] = await dbAdmin
+              .select()
+              .from(workflows)
+              .where(eq(workflows.id, f.workflowId));
+            await dbAdmin
+              .update(workflows)
+              .set({
+                steps: row.steps.map((s) =>
+                  s.controlledOffer
+                    ? {
+                        ...s,
+                        controlledOfferHistory: [
+                          ...(s.controlledOfferHistory ?? []),
+                          s.controlledOffer,
+                        ],
+                        controlledOffer: {
+                          ...s.controlledOffer,
+                          id: randomUUID(),
+                          version: original.version + 1,
+                          status: "draft" as const,
+                          conflictingDeliveryReceiptIds: undefined,
+                        },
+                      }
+                    : s,
+                ),
+              })
+              .where(eq(workflows.id, f.workflowId));
+          }
+          const state = (await f.read()).body;
+          assert.equal(state.canEdit, false);
+          assert.equal(state.canSend, false);
+          const emails = offerEmails.length;
+          assert.equal((await f.act("save_draft", { terms })).status, 409);
+          assert.equal((await f.act("submit_review")).status, 409);
+          assert.equal((await f.act("send")).status, 409);
+          assert.equal(
+            (
+              await request("POST", f.path.replace(/\/offer$/, "/offer-routing"), {
+                mode: "native",
+                ownerUserId: actorId("admin"),
+                approverUserId: actorId("admin"),
+                senderUserId: actorId("admin"),
+                expectedRevision: state.workflowRevision,
+                idempotencyKey: randomUUID(),
+                reason: "Closed or historical conflicts must not release the original claim.",
+              })
+            ).status,
+            409,
+          );
+          assert.equal(offerEmails.length, emails);
+        }
+      }
+    },
+  );
   await t.test(
     "verified provider evidence requires human reconciliation and prevents no-effect retry",
     async () => {
@@ -502,6 +970,20 @@ test("controlled offers bind approval to version, send once and record recipient
             f.workflowId,
           ),
         );
+      const visible = async (actor: Actor) => {
+        const [user] = await dbAdmin
+          .select()
+          .from(usersTable)
+          .where(eq(usersTable.id, actorId(actor)));
+        return dbAdmin
+          .select({ id: userNotificationsTable.id })
+          .from(userNotificationsTable)
+          .where(
+            sql`${userNotificationsTable.userId} = ${user.id}
+            AND ${userNotificationsTable.actionUrl} = ${`/offer-inbox?workflow=${encodeURIComponent(f.workflowId)}`}
+            AND ${await currentNotificationPredicate(user)}`,
+          );
+      };
       await sync();
       assert.equal((await alerts()).length, 0, "untouched historical fixture is not enrolled");
       const [row] = await dbAdmin.select().from(workflows).where(eq(workflows.id, f.workflowId));
@@ -529,6 +1011,9 @@ test("controlled offers bind approval to version, send once and record recipient
       assert.equal(pending.length, 1);
       assert.equal(pending[0].userId, actorId("employerApprover"));
       assert.match(pending[0].title, /review required/);
+      assert.deepEqual(await visible("employerApprover"), [{ id: pending[0].id }]);
+      assert.deepEqual(await visible("agencyAdmin"), []);
+      assert.deepEqual(await visible("foreign"), []);
       await dbAdmin
         .update(userNotificationsTable)
         .set({ isRead: true })
@@ -539,6 +1024,49 @@ test("controlled offers bind approval to version, send once and record recipient
         true,
         "polling does not re-alert a read pending task",
       );
+      const previousId = pending[0].id;
+      await dbAdmin
+        .update(workflows)
+        .set({ revision: sql`${workflows.revision} + 1` })
+        .where(eq(workflows.id, f.workflowId));
+      assert.deepEqual(
+        await visible("employerApprover"),
+        [],
+        "stale revision is hidden immediately, before the background sweep",
+      );
+      await sync();
+      pending = await alerts();
+      assert.equal(pending.length, 1);
+      assert.notEqual(pending[0].id, previousId, "new revision has a new action binding");
+      assert.equal(pending[0].isRead, false);
+      assert.deepEqual(await visible("employerApprover"), [{ id: pending[0].id }]);
+      const [changed] = await dbAdmin
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, f.workflowId));
+      changed.steps.find((s) => s.key === "hiring_decision")!.offerRouting!.approverUserId =
+        actorId("admin");
+      await dbAdmin
+        .update(workflows)
+        .set({ steps: changed.steps })
+        .where(eq(workflows.id, f.workflowId));
+      assert.deepEqual(
+        await visible("employerApprover"),
+        [],
+        "reassignment revokes the old alert without waiting for a sweep",
+      );
+      assert.equal(
+        (await request("GET", `/offer-inbox/${f.workflowId}`, undefined, "employerApprover"))
+          .status,
+        404,
+        "old pointer cannot reveal financial terms",
+      );
+      changed.steps.find((s) => s.key === "hiring_decision")!.offerRouting!.approverUserId =
+        actorId("employerApprover");
+      await dbAdmin
+        .update(workflows)
+        .set({ steps: changed.steps })
+        .where(eq(workflows.id, f.workflowId));
       const restoreRouting = async () => {
         const [saved] = await dbAdmin
           .select()
@@ -565,6 +1093,11 @@ test("controlled offers bind approval to version, send once and record recipient
         .set({ doNotContact: true })
         .where(eq(candidatesTable.id, offerCandidate));
       try {
+        assert.deepEqual(
+          await visible("admin"),
+          [],
+          "DNC hides the alert at read time before cleanup",
+        );
         await sync();
         assert.equal((await alerts()).length, 0);
       } finally {
@@ -574,6 +1107,87 @@ test("controlled offers bind approval to version, send once and record recipient
           .where(eq(candidatesTable.id, offerCandidate));
         await restoreRouting();
       }
+    },
+  );
+  await t.test(
+    "offer review expiry and unavailable initial designations do not leave actionable alerts",
+    async () => {
+      const f = await fixture();
+      const [row] = await dbAdmin.select().from(workflows).where(eq(workflows.id, f.workflowId));
+      const step = row.steps.find((s) => s.key === "hiring_decision")!;
+      step.offerRouting!.approverUserId = actorId("employerApprover");
+      await dbAdmin
+        .update(workflows)
+        .set({ steps: row.steps })
+        .where(eq(workflows.id, f.workflowId));
+      assert.equal((await f.act("save_draft", { terms })).status, 200);
+      assert.equal((await f.act("submit_review")).status, 200);
+      const [user] = await dbAdmin
+        .select()
+        .from(usersTable)
+        .where(eq(usersTable.id, actorId("employerApprover")));
+      const [saved] = await dbAdmin.select().from(workflows).where(eq(workflows.id, f.workflowId));
+      saved.steps.find((s) => s.key === "hiring_decision")!.controlledOffer!.terms.expiresAt =
+        new Date(Date.now() - 1000).toISOString();
+      await dbAdmin
+        .update(workflows)
+        .set({ steps: saved.steps })
+        .where(eq(workflows.id, f.workflowId));
+      const visible = await dbAdmin
+        .select()
+        .from(userNotificationsTable)
+        .where(
+          sql`${userNotificationsTable.userId} = ${user.id}
+      AND ${userNotificationsTable.actionUrl} = ${`/offer-inbox?workflow=${f.workflowId}`}
+      AND ${await currentNotificationPredicate(user)}`,
+        );
+      assert.deepEqual(visible, [], "expired review cannot remain an actionable alert");
+
+      const initial = await fixture();
+      const [initialRow] = await dbAdmin
+        .select()
+        .from(workflows)
+        .where(eq(workflows.id, initial.workflowId));
+      initialRow.steps.find((s) => s.key === "hiring_decision")!.offerRouting!.approverUserId =
+        actorId("candidate");
+      await dbAdmin
+        .update(workflows)
+        .set({ steps: initialRow.steps })
+        .where(eq(workflows.id, initial.workflowId));
+      await dbAdmin.transaction((tx) =>
+        syncOfferNotifications(
+          tx,
+          {
+            jobId: initial.jobId,
+            tenantId: tenant,
+            actorId: actorId("admin"),
+            canApprove: true,
+          },
+          initial.workflowId,
+          true,
+        ),
+      );
+      const recovery = await dbAdmin
+        .select()
+        .from(userNotificationsTable)
+        .where(eq(userNotificationsTable.actionUrl, `/jobs/${initial.jobId}?tab=overview`));
+      assert.ok(
+        recovery.length > 0,
+        "unavailable initial designation needs recovery even before terms exist",
+      );
+      assert.ok(
+        recovery.every((notice) =>
+          [actorId("admin"), actorId("employerApprover")].includes(notice.userId),
+        ),
+      );
+      assert.ok(recovery.every((notice) => !JSON.stringify(notice).includes(terms.letter)));
+      // Other inbox cases deliberately begin with no assignments to this approver.
+      saved.steps.find((s) => s.key === "hiring_decision")!.offerRouting!.approverUserId =
+        actorId("admin");
+      await dbAdmin
+        .update(workflows)
+        .set({ steps: saved.steps })
+        .where(eq(workflows.id, f.workflowId));
     },
   );
   await t.test(
@@ -725,9 +1339,13 @@ test("controlled offers bind approval to version, send once and record recipient
           assert.equal((await check(f, {}, "recruiter")).status, 403);
           assert.equal(
             (await check(f, {}, "employerApprover")).status,
-            403,
-            "An employer role without owner/sender designation is not reconciliation authority",
+            200,
+            "An active employer administrator can reconcile evidence, but cannot send without designation",
           );
+          assert.equal((await check(f, { expectedVersion: f.offer.version + 1 })).status, 409);
+          assert.equal((await check(f, { offerId: randomUUID() })).status, 409);
+          assert.equal((await check(f, { acknowledgeReconciliation: false })).status, 400);
+          assert.equal((await check(f, { reason: "          " })).status, 400);
           assert.equal((await check(f, { deliveryAttemptId: randomUUID() })).status, 409);
           assert.equal((await check(f)).status, 200);
           assert.equal((await f.read()).body.offer?.status, "send_uncertain");
@@ -757,6 +1375,10 @@ test("controlled offers bind approval to version, send once and record recipient
             deliveryAttemptId: f.offer.deliveryAttemptId,
             idempotencyKey: randomUUID(),
             expectedRevision: before.workflowRevision,
+            offerId: f.offer.id,
+            expectedVersion: f.offer.version,
+            acknowledgeReconciliation: true,
+            reason: "Review independently recorded original-attempt acceptance.",
           };
           const both = await Promise.all([
             request("POST", f.path, input),
@@ -801,33 +1423,27 @@ test("controlled offers bind approval to version, send once and record recipient
           };
           assert.equal(
             (await check(noEffect, { ...clear, acknowledgeNoDelivery: false })).status,
-            400,
+            409,
           );
-          assert.equal((await check(noEffect, { ...clear, reason: "          " })).status, 400);
+          assert.equal((await check(noEffect, { ...clear, reason: "          " })).status, 409);
           assert.equal(
             (await check(noEffect, { ...clear, evidenceReference: "          " })).status,
-            400,
+            409,
           );
-          assert.equal((await check(noEffect, clear)).status, 200);
+          assert.equal((await check(noEffect, clear)).status, 409);
           const reset = (await noEffect.read()).body;
-          assert.equal(reset.offer?.status, "draft");
-          assert.equal(reset.offer?.approvedAt, undefined);
-          assert.equal(reset.history.at(-1)?.status, "send_uncertain");
-          assert.equal(reset.offer?.deliveryReconciliation?.outcome, "confirmed_not_sent");
+          assert.equal(reset.offer?.status, "send_uncertain");
+          assert.equal(reset.offer?.approvedAt, noEffect.offer.approvedAt);
+          assert.equal(reset.offer?.deliveryAttemptId, noEffect.offer.deliveryAttemptId);
           assert.equal((await noEffect.act("send")).status, 409);
           const oldToken = offerEmails.at(-1)!.match(/\/offer\/([a-f0-9]{64})/)![1];
           assert.equal(
             (await request("GET", `/controlled-offers/public/${oldToken}`, undefined, null)).status,
             404,
           );
-          await noEffect.act("submit_review");
-          await noEffect.act("approve");
-          offerDeliveryMode = "success";
-          assert.equal((await noEffect.act("send")).status, 200);
-          assert.notEqual(
-            (await noEffect.read()).body.offer?.deliveryAttemptId,
-            noEffect.offer.deliveryAttemptId,
-          );
+          assert.equal((await noEffect.act("submit_review")).status, 409);
+          assert.equal((await noEffect.act("approve")).status, 409);
+          assert.equal((await noEffect.act("send")).status, 409);
 
           const live = await prepare();
           await dbAdmin
@@ -1204,9 +1820,86 @@ test("controlled offers bind approval to version, send once and record recipient
               currentTitle: string | null;
               matches: { candidateId: string }[];
             };
-            state: { candidateId: string; importedAt: string };
+            state: {
+              candidateId: string;
+              importedAt: string;
+              receipt: { id: string; fields: string[]; importedBy: string } | null;
+            };
             outcome: string;
           };
+          for (const patch of [
+            { private: true },
+            { can_email: false },
+            { email_addresses: [] },
+            { first_name: null },
+          ]) {
+            atsProfilePatch = patch;
+            const denied = await request("POST", profilePath, input);
+            assert.equal(denied.status, 503);
+            assert.equal(JSON.stringify(denied.body).includes("PRIVATE"), false);
+          }
+          atsProfilePatch = {};
+          const beforeMissing = atsReadPaths.length;
+          atsReadMode = "missing";
+          assert.equal((await request("POST", profilePath, input)).status, 503);
+          atsReadMode = "success";
+          assert.deepEqual(
+            atsReadPaths.slice(beforeMissing),
+            ["/v3/jobs?ids=101", "/v3/applications?ids=303"],
+            "a partial application response cannot cause a candidate profile read",
+          );
+          const [savedBinding] = await dbAdmin
+            .select()
+            .from(atsBindings)
+            .where(eq(atsBindings.tenantId, tenant));
+          const beforeRevoked = atsReadPaths.length;
+          atsReadHook = async () => {
+            await dbAdmin
+              .update(atsBindings)
+              .set({ status: "disconnected", revision: savedBinding.revision + 1 })
+              .where(eq(atsBindings.tenantId, tenant));
+          };
+          assert.equal((await request("POST", profilePath, input)).status, 409);
+          assert.equal(atsReadPaths.length, beforeRevoked + 1, "revocation stops subsequent reads");
+          await dbAdmin
+            .update(atsBindings)
+            .set(savedBinding)
+            .where(eq(atsBindings.tenantId, tenant));
+          const beforeConnectionLoss = atsReadPaths.length;
+          atsReadHook = async () => {
+            atsConnectionAvailable = false;
+          };
+          assert.equal((await request("POST", profilePath, input)).status, 503);
+          assert.equal(atsReadPaths.length, beforeConnectionLoss + 1);
+          atsConnectionAvailable = true;
+          const beforeFinalConnectionLoss = atsReadPaths.length;
+          atsReadHook = async () => {
+            atsReadHook = async () => {
+              atsReadHook = async () => {
+                atsConnectionAvailable = false;
+              };
+            };
+          };
+          assert.equal((await request("POST", profilePath, input)).status, 503);
+          assert.equal(atsReadPaths.length, beforeFinalConnectionLoss + 3);
+          atsConnectionAvailable = true;
+          const beforeSuspended = atsReadPaths.length;
+          atsReadHook = async () => {
+            await dbAdmin
+              .update(usersTable)
+              .set({ status: "suspended" })
+              .where(eq(usersTable.id, actorId("employerApprover")));
+          };
+          assert.equal((await request("POST", profilePath, input)).status, 401);
+          assert.equal(
+            atsReadPaths.length,
+            beforeSuspended + 1,
+            "current actor authority is rechecked",
+          );
+          await dbAdmin
+            .update(usersTable)
+            .set({ status: "active" })
+            .where(eq(usersTable.id, actorId("employerApprover")));
           const shown = await request("POST", profilePath, input);
           assert.equal(shown.status, 200, JSON.stringify(shown.body));
           const data = shown.body as unknown as PreviewResult;
@@ -1241,6 +1934,10 @@ test("controlled offers bind approval to version, send once and record recipient
           });
           assert.equal(linked.status, 200, JSON.stringify(linked.body));
           assert.equal((linked.body as unknown as PreviewResult).outcome, "linked");
+          const linkReceipt = (linked.body as unknown as PreviewResult).state.receipt;
+          assert.ok(linkReceipt?.id);
+          assert.deepEqual(linkReceipt.fields, []);
+          assert.equal(linkReceipt.importedBy, actorId("employerApprover"));
           const [afterPerson] = await dbAdmin
             .select()
             .from(candidatesTable)
@@ -1276,6 +1973,58 @@ test("controlled offers bind approval to version, send once and record recipient
             .where(eq(applicationsTable.jobId, source.jobId));
           try {
             atsProfileIdentity = 505;
+            const matchIds = [randomUUID(), randomUUID(), randomUUID()];
+            const aliasA = `${matchIds[0]}@example.invalid`;
+            const aliasB = `${matchIds[1]}@example.invalid`;
+            await dbAdmin.insert(candidatesTable).values([
+              {
+                id: matchIds[0],
+                tenantId: tenant,
+                firstName: "Alias",
+                lastName: "One",
+                email: aliasA,
+                pool: "tenant",
+              },
+              {
+                id: matchIds[1],
+                tenantId: tenant,
+                firstName: "Alias",
+                lastName: "Two",
+                email: aliasB,
+                pool: "tenant",
+              },
+              {
+                id: matchIds[2],
+                tenantId: foreign,
+                firstName: "Foreign",
+                lastName: "Private",
+                email: `ats-profile-${prefix}@example.invalid`,
+                pool: "tenant",
+              },
+            ]);
+            try {
+              atsProfilePatch = { email_addresses: [{ value: aliasA }, { value: aliasB }] };
+              const ambiguous = await request("POST", nextPath, input);
+              assert.equal(
+                ambiguous.status,
+                409,
+                "two same-tenant alias matches require human review",
+              );
+              assert.equal(JSON.stringify(ambiguous.body).includes(matchIds[0]), false);
+              assert.equal(JSON.stringify(ambiguous.body).includes(matchIds[1]), false);
+              atsProfilePatch = {};
+              const isolated = await request("POST", nextPath, input);
+              assert.equal(isolated.status, 200, JSON.stringify(isolated.body));
+              assert.deepEqual(
+                (isolated.body as unknown as PreviewResult).preview.matches,
+                [],
+                "a same-email foreign employer profile is never disclosed or linked",
+              );
+              assert.equal(JSON.stringify(isolated.body).includes(matchIds[2]), false);
+            } finally {
+              atsProfilePatch = {};
+              await dbAdmin.delete(candidatesTable).where(inArray(candidatesTable.id, matchIds));
+            }
             const next = await request("POST", nextPath, { ...input, includeProfessional: true });
             assert.equal(next.status, 200, JSON.stringify(next.body));
             const previewed = next.body as unknown as PreviewResult;
@@ -1310,6 +2059,17 @@ test("controlled offers bind approval to version, send once and record recipient
             );
             createdId = (saves[0].body as unknown as PreviewResult).state.candidateId;
             assert.ok(createdId);
+            assert.deepEqual((saves[0].body as unknown as PreviewResult).state.receipt?.fields, [
+              "name",
+              "email",
+              "currentTitle",
+              "currentCompany",
+            ]);
+            assert.equal(
+              (saves[0].body as unknown as PreviewResult).state.receipt?.id,
+              (saves[1].body as unknown as PreviewResult).state.receipt?.id,
+              "concurrent retries return the same durable receipt",
+            );
             const [person] = await dbAdmin
               .select()
               .from(candidatesTable)
@@ -1991,6 +2751,8 @@ test("controlled offers bind approval to version, send once and record recipient
             );
             assert.equal(atsReadPaths.length, callsAfterErasure);
           } finally {
+            atsProfilePatch = {};
+            atsConnectionAvailable = true;
             greenhouseDeliveryMode = "success";
             greenhouseNotesEnabled = true;
             greenhouseNoteFailure = false;
@@ -2736,6 +3498,67 @@ test("controlled offers bind approval to version, send once and record recipient
         assert.deepEqual(item.entry.roles, ["owner", "approver", "sender"]);
         assert.ok(item.entry.warnings.some((s) => /identity/i.test(s)));
         assert.ok(
+          item.entry.warnings.some((s) => /manual completion without a saved-source/.test(s)),
+        );
+        const [reviewWf] = await dbAdmin
+          .select()
+          .from(workflows)
+          .where(eq(workflows.id, c.workflowId));
+        const evidencePlan = `${prefix}_offer_evidence_plan`;
+        const evidenceSession = `${prefix}_offer_evidence_session`;
+        const evidenceSummary = `${prefix}_offer_evidence_summary`;
+        await dbAdmin
+          .update(workflows)
+          .set({
+            steps: reviewWf.steps.map((s) =>
+              s.key === "human_interview" ? { ...s, key: "ai_interview" } : s,
+            ),
+          })
+          .where(eq(workflows.id, c.workflowId));
+        await dbAdmin.insert(interviewPlansTable).values({
+          id: evidencePlan,
+          tenantId: tenant,
+          jobId: c.jobId,
+          title: "Job assessment for offer review",
+        });
+        await dbAdmin.insert(interviewSessionsTable).values({
+          id: evidenceSession,
+          tenantId: tenant,
+          planId: evidencePlan,
+          applicationId: `${prefix}_offer_evidence_app`,
+          candidateId: reviewWf.candidateId,
+          status: "completed",
+          createdAt: reviewWf.createdAt,
+          completedAt: reviewWf.updatedAt,
+          totalQuestions: 1,
+          answers: [{ answer: "Private captured fixture answer.", score: 46 }],
+        });
+        await dbAdmin.insert(interviewSummariesTable).values({
+          id: evidenceSummary,
+          interviewSessionId: evidenceSession,
+          overallScore: 46,
+          recommendation: "yes",
+          recruiterSummary: "Private fixture narrative.",
+        });
+        try {
+          const evidenceItem = (await detail()).body;
+          assert.ok(evidenceItem.entry.warnings.some((s) => /recommends advancing/.test(s)));
+          assert.ok(!JSON.stringify(evidenceItem).includes("Private captured fixture answer."));
+          assert.ok(!JSON.stringify(evidenceItem).includes("Private fixture narrative."));
+        } finally {
+          await dbAdmin
+            .update(workflows)
+            .set({ steps: reviewWf.steps })
+            .where(eq(workflows.id, c.workflowId));
+          await dbAdmin
+            .delete(interviewSummariesTable)
+            .where(eq(interviewSummariesTable.id, evidenceSummary));
+          await dbAdmin
+            .delete(interviewSessionsTable)
+            .where(eq(interviewSessionsTable.id, evidenceSession));
+          await dbAdmin.delete(interviewPlansTable).where(eq(interviewPlansTable.id, evidencePlan));
+        }
+        assert.ok(
           item.routing.packet?.evidence.every((s) => s.evidence === "Isolated fixture only."),
         );
         assert.ok((await page()).body.items.some((e) => e.workflowId === c.workflowId));
@@ -2817,6 +3640,12 @@ test("controlled offers bind approval to version, send once and record recipient
         // Two eligible rows in the same tenant demonstrate stable pagination, without global counts.
         const second = await fixture();
         const third = await fixture();
+        // PostgreSQL timestamps retain microseconds that JavaScript Date loses.
+        // A cursor must include every row tied at this exact saved timestamp.
+        await dbAdmin
+          .update(workflows)
+          .set({ updatedAt: sql`'2098-01-01T00:00:00.123456Z'::timestamptz` })
+          .where(inArray(workflows.id, [second.workflowId, third.workflowId]));
         const firstPage = await page("admin", "?limit=1");
         assert.equal(firstPage.body.items.length, 1);
         assert.ok(firstPage.body.nextCursor);
@@ -3249,6 +4078,119 @@ test("controlled offers bind approval to version, send once and record recipient
       },
     );
     await t.test(
+      "missing or access-revoked staff require explicit recovery and competing admins cannot overwrite it",
+      async () => {
+        for (const missing of [true, false]) {
+          const c = await fixture();
+          await c.act("save_draft", { terms });
+          const [before] = await dbAdmin
+            .select()
+            .from(workflows)
+            .where(eq(workflows.id, c.workflowId));
+          const unavailableId = missing
+            ? `departed-${randomUUID()}`
+            : await employerRecruiter(c.jobId);
+          const prior = {
+            ...before.steps.at(-1)!.offerRouting!,
+            ownerUserId: unavailableId,
+            approverUserId: unavailableId,
+            senderUserId: unavailableId,
+          };
+          // A missing directory entry and an active recruiter who lost this requisition
+          // are both unavailable; neither grants the employer admin routine authority.
+          await dbAdmin
+            .update(workflows)
+            .set({
+              steps: before.steps.map((s) =>
+                s.key === "hiring_decision" ? { ...s, offerRouting: prior } : s,
+              ),
+            })
+            .where(eq(workflows.id, c.workflowId));
+          const path = c.path.replace(/\/offer$/, "/offer-routing");
+          if (!missing) {
+            const active = (await request("GET", path)).body as unknown as OfferRoutingState;
+            assert.equal(
+              active.recovery,
+              null,
+              "Employer recruiter is eligible before access is removed.",
+            );
+          }
+          await dbAdmin
+            .update(jobsTable)
+            .set({ assignedRecruiterId: null })
+            .where(eq(jobsTable.id, c.jobId));
+          const st = (await request("GET", path)).body as unknown as OfferRoutingState;
+          assert.deepEqual(st.recovery?.unavailableRoles, ["owner", "approver", "sender"]);
+          assert.equal(st.recovery?.canRecover, true);
+          assert.equal(st.canManageTerms, false);
+          assert.equal(st.canApprove, false);
+          assert.equal(st.canSend, false);
+          assert.equal((await c.act("submit_review")).status, 403);
+          const input = {
+            mode: "native",
+            ownerUserId: actorId("admin"),
+            approverUserId: actorId("admin"),
+            senderUserId: actorId("admin"),
+            expectedRevision: st.workflowRevision,
+            idempotencyKey: randomUUID(),
+            acknowledgeOwnershipRecovery: true,
+            reason:
+              "Explicit employer recovery of unavailable staff, with no delivery or hiring effects.",
+          };
+          const competing = {
+            ...input,
+            idempotencyKey: randomUUID(),
+            reason:
+              "A competing administrator recovery must not replace the first committed recovery.",
+          };
+          const results = await Promise.all([
+            request("POST", path, input),
+            request("POST", path, competing, "employerApprover"),
+          ]);
+          assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+          const winner = results[0].status === 200 ? input : competing;
+          const winnerActor = results[0].status === 200 ? "admin" : "employerApprover";
+          const replays = await Promise.all([
+            request("POST", path, winner, winnerActor),
+            request("POST", path, winner, winnerActor),
+          ]);
+          assert.ok(replays.every((r) => r.status === 200));
+          assert.equal(
+            (
+              await request(
+                "POST",
+                path,
+                { ...winner, reason: `${winner.reason} Changed.` },
+                winnerActor,
+              )
+            ).status,
+            409,
+          );
+          const [after] = await dbAdmin
+            .select()
+            .from(workflows)
+            .where(eq(workflows.id, c.workflowId));
+          assert.equal(after.revision, st.workflowRevision + 1);
+          assert.deepEqual(
+            after.steps.at(-1)!.controlledOffer,
+            before.steps.at(-1)!.controlledOffer,
+          );
+          assert.deepEqual(after.steps.at(-1)!.offerRoutingHistory?.at(-1), prior);
+          assert.deepEqual(after.steps.at(-1)!.humanDecision, before.steps.at(-1)!.humanDecision);
+          assert.deepEqual(after.steps.slice(0, -1), before.steps.slice(0, -1));
+          assert.equal(after.status, before.status);
+          const audit = await dbAdmin
+            .select()
+            .from(events)
+            .where(eq(events.workflowId, c.workflowId));
+          const recoveries = audit.filter((e) => e.action === "offer.routing_recovered");
+          assert.equal(recoveries.length, 1);
+          assert.equal(recoveries[0].actorId, actorId(winnerActor));
+          assert.ok(recoveries[0].note?.includes(winner.reason));
+        }
+      },
+    );
+    await t.test(
       "ownership recovery replaces only unavailable employer staff and resets unsent approval once",
       async () => {
         const c = await fixture();
@@ -3373,6 +4315,122 @@ test("controlled offers bind approval to version, send once and record recipient
             "Fresh human review and approval remain mandatory.",
           );
           assert.equal(offerEmails.length, mailCount);
+        } finally {
+          await dbAdmin
+            .update(usersTable)
+            .set({ status: "active" })
+            .where(eq(usersTable.id, actorId("employerApprover")));
+        }
+      },
+    );
+    await t.test(
+      "recovery keeps the original private link usable and retains acceptance without employment or fees",
+      async () => {
+        const c = await fixture();
+        const replacement = await employerRecruiter(c.jobId);
+        const path = c.path.replace(/\/offer$/, "/offer-routing");
+        const routing = async () =>
+          (await request("GET", path)).body as unknown as OfferRoutingState;
+        assert.equal(
+          (
+            await request("POST", path, {
+              mode: "native",
+              ownerUserId: actorId("admin"),
+              approverUserId: actorId("employerApprover"),
+              senderUserId: actorId("admin"),
+              expectedRevision: (await routing()).workflowRevision,
+              idempotencyKey: randomUUID(),
+              reason: "Assign the original financial approver before this fictional offer.",
+            })
+          ).status,
+          200,
+        );
+        await c.act("save_draft", { terms });
+        await c.act("submit_review");
+        assert.equal((await c.act("approve", {}, "employerApprover")).status, 200);
+        assert.equal((await c.act("send")).status, 200);
+        const token = offerEmails.at(-1)!.match(/\/offer\/([a-f0-9]{64})/)![1];
+        const publicPath = `/controlled-offers/public/${token}`;
+        const emailsBefore = offerEmails.length;
+        await dbAdmin
+          .update(usersTable)
+          .set({ status: "suspended" })
+          .where(eq(usersTable.id, actorId("employerApprover")));
+        try {
+          for (const accepted of [false, true]) {
+            if (accepted) {
+              assert.equal(
+                (await request("POST", publicPath, { decision: "accept" }, null)).status,
+                200,
+              );
+              // A later loss of requisition access must not undo that real recorded response.
+              await dbAdmin
+                .update(jobsTable)
+                .set({ assignedRecruiterId: null })
+                .where(eq(jobsTable.id, c.jobId));
+            }
+            const [before] = await dbAdmin
+              .select()
+              .from(workflows)
+              .where(eq(workflows.id, c.workflowId));
+            const original = before.steps.at(-1)!.controlledOffer!;
+            const publicBefore = await request("GET", publicPath, undefined, null);
+            assert.equal(publicBefore.status, 200);
+            const st = await routing();
+            assert.deepEqual(st.recovery?.unavailableRoles, ["approver"]);
+            assert.equal(
+              (
+                await request("POST", path, {
+                  mode: "native",
+                  ownerUserId: actorId("admin"),
+                  approverUserId: accepted ? actorId("admin") : replacement,
+                  senderUserId: actorId("admin"),
+                  expectedRevision: st.workflowRevision,
+                  idempotencyKey: randomUUID(),
+                  acknowledgeOwnershipRecovery: true,
+                  reason:
+                    "Recover the unavailable approver without changing the delivered letter or response.",
+                })
+              ).status,
+              200,
+            );
+            const [after] = await dbAdmin
+              .select()
+              .from(workflows)
+              .where(eq(workflows.id, c.workflowId));
+            assert.deepEqual(after.steps.at(-1)!.controlledOffer, original);
+            assert.deepEqual(
+              after.steps.at(-1)!.controlledOfferHistory,
+              before.steps.at(-1)!.controlledOfferHistory,
+            );
+            assert.deepEqual(
+              (await request("GET", publicPath, undefined, null)).body,
+              publicBefore.body,
+            );
+            assert.equal((await c.act("send")).status, 409);
+          }
+          assert.equal(
+            (await request("POST", publicPath, { decision: "accept" }, null)).status,
+            200,
+          );
+          assert.equal(
+            (await request("POST", publicPath, { decision: "decline" }, null)).status,
+            409,
+          );
+          assert.equal(offerEmails.length, emailsBefore);
+          const [application] = await dbAdmin
+            .select()
+            .from(applicationsTable)
+            .where(eq(applicationsTable.jobId, c.jobId));
+          assert.equal(application.stage, "applied");
+          const outcomes = await dbAdmin.execute(
+            sql`SELECT count(*) AS count FROM candidate_outcomes WHERE candidate_id=${offerCandidate}`,
+          );
+          const fees = await dbAdmin.execute(
+            sql`SELECT count(*) AS count FROM fee_line_items WHERE candidate_id=${offerCandidate}`,
+          );
+          assert.equal(Number(outcomes.rows[0].count), 0);
+          assert.equal(Number(fees.rows[0].count), 0);
         } finally {
           await dbAdmin
             .update(usersTable)
@@ -3621,7 +4679,18 @@ test("controlled offers bind approval to version, send once and record recipient
         assert.equal((await post(c.jobId, suffix, input)).status, 200);
         assert.equal((await post(c.jobId, suffix, input)).body.replayed, true);
         assert.equal((await post(c.jobId, suffix, { ...input, outcome: "decline" })).status, 409);
-        const after = (await get(c.jobId)).body.workflows[0];
+        const correctedState = (await get(c.jobId)).body;
+        const after = correctedState.workflows[0];
+        const corrections = correctedState.events.filter(
+          (event) =>
+            event.workflowId === c.workflowId && event.action === "workflow.decision_corrected",
+        );
+        assert.equal(corrections.length, 1, "An idempotent retry must not duplicate the audit");
+        assert.equal(corrections[0].actorId, actorId("admin"));
+        assert.ok(corrections[0].createdAt);
+        assert.ok(corrections[0].note?.includes(input.correctionReason));
+        assert.ok(corrections[0].note?.includes(input.decisionReason));
+        assert.ok(corrections[0].note?.includes(previous.humanDecision!.decidedAt));
         const final = after.steps.at(-1)!;
         assert.equal(after.status, "ready");
         assert.equal(after.revision, before.revision + 1);
@@ -3640,6 +4709,24 @@ test("controlled offers bind approval to version, send once and record recipient
         assert.equal(offers.offer?.approvedBy, undefined);
         assert.equal(offers.history.at(-1)?.status, "approved");
         assert.equal((await c.act("send")).status, 409);
+        // Hold leaves the final step open, not permission to replace its evidence
+        // or bypass correction reasons through the initial-decision endpoint.
+        for (const update of [
+          { status: "completed", decision: "hire" },
+          { status: "review_required", decision: "hold" },
+          { status: "failed" },
+        ]) {
+          const bypass = await post(c.jobId, `candidate-workflows/${c.workflowId}/evidence`, {
+            idempotencyKey: randomUUID(),
+            expectedRevision: after.revision,
+            stepKey: "hiring_decision",
+            evidence: "Attempt to overwrite original reviewed evidence.",
+            ...update,
+          });
+          assert.equal(bypass.status, 409);
+          assert.match(JSON.stringify(bypass.body), /correction action/);
+        }
+        assert.deepEqual((await get(c.jobId)).body.workflows[0], after);
         assert.equal((await correct(c, { outcome: "decline" })).status, 200);
         const decided = (await get(c.jobId)).body.workflows[0];
         assert.equal(decided.status, "completed");
@@ -3685,6 +4772,18 @@ test("controlled offers bind approval to version, send once and record recipient
         const current = (await get(c.jobId)).body.workflows[0];
         assert.equal(current.steps.at(-1)?.humanDecision?.offerEffect, "sent_retained");
         assert.equal(current.status, "ready");
+        const accepted = (await c.read()).body.offer;
+        const bypass = await post(c.jobId, `candidate-workflows/${c.workflowId}/evidence`, {
+          idempotencyKey: randomUUID(),
+          expectedRevision: current.revision,
+          stepKey: "hiring_decision",
+          status: "completed",
+          decision: "hire",
+          evidence: "Attempt to bypass acknowledgement of an accepted offer.",
+        });
+        assert.equal(bypass.status, 409);
+        assert.deepEqual((await get(c.jobId)).body.workflows[0], current);
+        assert.deepEqual((await c.read()).body.offer, accepted);
       },
     );
     await t.test(
@@ -4045,8 +5144,10 @@ test("controlled offers bind approval to version, send once and record recipient
     assert.equal(
       (await uncertain.act("withdraw", { reason: "Withdraw the uncertain fixture delivery." }))
         .status,
-      200,
+      409,
     );
+    assert.equal((await uncertain.act("save_draft", { terms })).status, 409);
+    assert.equal((await uncertain.read()).body.offer?.status, "send_uncertain");
     const simulated = await fixture();
     await simulated.act("save_draft", { terms });
     await simulated.act("submit_review");
@@ -4199,8 +5300,10 @@ before(async () => {
         return { ok: true, messageId: "isolated-greenhouse-receipt" };
       }
       offerEmails.push(input.text ?? "");
+      await duringOfferDelivery?.(input.text ?? "");
       if (offerDeliveryMode === "uncertain") throw new Error("Isolated delivery timeout");
       if (offerDeliveryMode === "simulated") return { ok: true, simulated: true };
+      if (offerDeliveryMode === "suppressed") return { ok: true, suppressed: true };
       return { ok: true, messageId: "isolated-fake-transport" };
     }, atsGateway),
   );
@@ -4513,6 +5616,131 @@ test("job interview evidence excludes older attempts and private/unrelated plans
   );
   await dbAdmin.delete(interviewSessionsTable).where(eq(interviewSessionsTable.tenantId, tenant));
   await dbAdmin.delete(interviewPlansTable).where(eq(interviewPlansTable.tenantId, tenant));
+});
+
+test("assessment reliability binds both reviews to captured answers and preserves contradictory evidence", async () => {
+  const job = await newJob("ai");
+  const id = await enroll(job, await plan(job));
+  const [wf] = await dbAdmin.select().from(workflows).where(eq(workflows.id, id));
+  await dbAdmin
+    .update(workflows)
+    .set({
+      steps: wf.steps.map((s, i) => (i < 3 ? { ...s, status: "completed" as const } : s)),
+    })
+    .where(eq(workflows.id, id));
+  const planId = `${prefix}_reliability_plan`;
+  const sessionId = `${prefix}_reliability_session`;
+  const summaryId = `${prefix}_reliability_summary`;
+  // Use dates relative to enrollment, never real providers or candidate contact.
+  const start = wf.createdAt.getTime();
+  await dbAdmin.insert(outreachMessagesTable).values({
+    id: `${prefix}_reliability_reply`,
+    tenantId: tenant,
+    jobId: job,
+    candidateId,
+    subject: "Fixture",
+    body: "No email sent",
+    status: "replied",
+    createdAt: new Date(start),
+    sentAt: new Date(start),
+    repliedAt: new Date(start),
+    replySentiment: "positive",
+  });
+  await dbAdmin.insert(interviewPlansTable).values({
+    id: planId,
+    tenantId: tenant,
+    jobId: job,
+    title: "Reliability fixture",
+  });
+  await dbAdmin.insert(interviewSessionsTable).values({
+    id: sessionId,
+    tenantId: tenant,
+    planId,
+    applicationId: `${prefix}_reliability_app`,
+    candidateId,
+    status: "completed",
+    createdAt: new Date(start),
+    completedAt: new Date(),
+    totalQuestions: 1,
+    answers: [{ answer: "I wrote SQL queries.", score: 46 }],
+  });
+  const state = async () => (await get(job)).body.workflows.find((w) => w.id === id)!;
+  try {
+    const missing = await state();
+    assert.ok(missing.runtimeEvidence.some((e) => /no saved assessment/.test(e.summary)));
+    assert.ok(missing.runtimeEvidence.every((e) => !e.readyForReview));
+    await dbAdmin.insert(interviewSummariesTable).values({
+      id: summaryId,
+      interviewSessionId: sessionId,
+      overallScore: 46,
+      recommendation: "yes",
+      recruiterSummary: "Candidate described SQL queries.",
+    });
+    const first = await state();
+    const ai = first.runtimeEvidence.find((e) => e.stepKey === "ai_interview")!;
+    assert.equal(ai.readyForReview, true);
+    assert.equal(ai.attentionRequired, true);
+    assert.match(ai.summary, /recommends advancing/);
+    const before = await effects();
+    const review = await post(job, `candidate-workflows/${id}/evidence`, {
+      idempotencyKey: randomUUID(),
+      expectedRevision: first.revision,
+      stepKey: "ai_interview",
+      status: "completed",
+      evidence: "Human reviewed score conflict.",
+      runtimeEvidenceId: ai.id,
+    });
+    assert.equal(review.status, 200, JSON.stringify(review.body));
+    const reviewed = await state();
+    assert.match(
+      reviewed.steps.find((s) => s.key === "ai_interview")!.evidence!,
+      /Source limitations at review:.*recommends advancing/,
+    );
+    const oldToken = reviewed.runtimeEvidence.find((e) => e.stepKey === "evaluation_review")!.id;
+    await dbAdmin
+      .update(interviewSessionsTable)
+      .set({
+        answers: [{ answer: "Changed captured answer, same score.", score: 46 }],
+      })
+      .where(eq(interviewSessionsTable.id, sessionId));
+    const changed = await state();
+    const currentToken = changed.runtimeEvidence.find((e) => e.stepKey === "evaluation_review")!.id;
+    assert.notEqual(currentToken, oldToken);
+    const stale = await post(job, `candidate-workflows/${id}/evidence`, {
+      idempotencyKey: randomUUID(),
+      expectedRevision: changed.revision,
+      stepKey: "evaluation_review",
+      status: "completed",
+      evidence: "Review old saved source",
+      runtimeEvidenceId: oldToken,
+    });
+    assert.equal(stale.status, 409);
+    await dbAdmin
+      .update(interviewSummariesTable)
+      .set({
+        recruiterSummary: 'Candidate said "I managed fifty engineers".',
+      })
+      .where(eq(interviewSummariesTable.id, summaryId));
+    const unsupported = await state();
+    assert.ok(unsupported.runtimeEvidence.every((e) => !e.readyForReview));
+    assert.ok(unsupported.runtimeEvidence.some((e) => /supported narrative/.test(e.summary)));
+    const refused = await post(job, `candidate-workflows/${id}/evidence`, {
+      idempotencyKey: randomUUID(),
+      expectedRevision: unsupported.revision,
+      stepKey: "evaluation_review",
+      status: "completed",
+      evidence: "Unsupported source review",
+      runtimeEvidenceId: unsupported.runtimeEvidence.find((e) => e.stepKey === "evaluation_review")!
+        .id,
+    });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await effects(), before);
+  } finally {
+    await dbAdmin.delete(interviewSummariesTable).where(eq(interviewSummariesTable.id, summaryId));
+    await dbAdmin.delete(interviewSessionsTable).where(eq(interviewSessionsTable.id, sessionId));
+    await dbAdmin.delete(interviewPlansTable).where(eq(interviewPlansTable.id, planId));
+    await dbAdmin.delete(outreachMessagesTable).where(eq(outreachMessagesTable.jobId, job));
+  }
 });
 
 test("parallel draft retries produce exactly one version and one event", async () => {
@@ -4851,13 +6079,20 @@ test("final human hiring decision requires an approver and does not write pipeli
     assert.ok(held.steps.at(-1)?.humanDecision?.actorName);
     assert.ok(held.steps.at(-1)?.humanDecision?.decidedAt);
     assert.equal((await post(job, `candidate-workflows/${id}/evidence`, final, "hm")).status, 409);
-    const approved = { ...final, expectedRevision: held.revision };
+    const approved = {
+      idempotencyKey: randomUUID(),
+      expectedRevision: held.revision,
+      outcome: "hire",
+      decisionReason: final.evidence,
+      correctionReason: "Independent review resolved the earlier outstanding question.",
+    };
     assert.equal(
-      (await post(job, `candidate-workflows/${id}/evidence`, approved, "hm")).status,
+      (await post(job, `candidate-workflows/${id}/decision-correction`, approved, "hm")).status,
       200,
     );
     assert.equal(
-      (await post(job, `candidate-workflows/${id}/evidence`, approved, "hm")).body.replayed,
+      (await post(job, `candidate-workflows/${id}/decision-correction`, approved, "hm")).body
+        .replayed,
       true,
     );
     assert.equal((await get(job)).body.workflows[0].status, "completed");
@@ -4865,6 +6100,8 @@ test("final human hiring decision requires an approver and does not write pipeli
     assert.equal(decided.humanDecision?.outcome, "hire");
     assert.equal(decided.humanDecision?.reason, final.evidence);
     assert.equal(decided.humanDecision?.actorId, actorId("hm"));
+    assert.equal(decided.evidence, held.steps.at(-1)?.evidence);
+    assert.equal(decided.humanDecision?.correctionReason, approved.correctionReason);
     assert.deepEqual(decided.humanDecisionHistory, [held.steps.at(-1)?.humanDecision]);
     assert.deepEqual(
       await dbAdmin

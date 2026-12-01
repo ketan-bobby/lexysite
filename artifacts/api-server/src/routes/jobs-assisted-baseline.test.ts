@@ -183,3 +183,57 @@ test("invalid sourcing mode is rejected without a partial write", async () => {
   assert.equal(stored.internalMobility, true);
   assert.equal(stored.department, "Engineering");
 });
+
+async function pendingAdminWorkOrder(creatorId = adminId) {
+  const id = `${prefix}_approval_${randomUUID()}`;
+  await dbAdmin.insert(jobsTable).values({
+    id,
+    tenantId,
+    title: "Synthetic self-approval regression",
+    description: "No model work or candidate contact.",
+    status: "pending_approval",
+    createdById: creatorId,
+  });
+  createdJobIds.push(id);
+  return id;
+}
+
+test("tenant admin can approve their own pending work order and persist their approval", async () => {
+  const id = await pendingAdminWorkOrder();
+  const approved = await request("PATCH", `/jobs/${id}/approve`, {});
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const [stored] = await dbAdmin.select().from(jobsTable).where(eq(jobsTable.id, id));
+  assert.equal(stored.status, "active");
+  assert.equal(stored.approvedById, adminId);
+  assert.equal(stored.createdById, adminId);
+  const reloaded = await request("GET", `/jobs/${id}`);
+  assert.equal(reloaded.status, 200);
+  assert.equal(reloaded.body.status, "active");
+  assert.equal(reloaded.body.approvedById, adminId);
+  const repeated = await request("PATCH", `/jobs/${id}/approve`, {});
+  assert.equal(repeated.status, 400, "Self-approval must not bypass the pending-status gate.");
+});
+
+test("self-approval does not let a tenant admin approve outside their tenant scope", async () => {
+  const id = await pendingAdminWorkOrder(foreignAdminId);
+  const denied = await request("PATCH", `/jobs/${id}/approve`, {}, token(true));
+  assert.equal(denied.status, 404);
+  const anonymous = await request("PATCH", `/jobs/${id}/approve`, {}, "");
+  assert.equal(anonymous.status, 401);
+  const [stored] = await dbAdmin.select().from(jobsTable).where(eq(jobsTable.id, id));
+  assert.equal(stored.status, "pending_approval");
+  assert.equal(stored.approvedById, null);
+});
+
+test("self-approval still validates every assigned recruiter before writing", async () => {
+  const id = await pendingAdminWorkOrder();
+  const denied = await request("PATCH", `/jobs/${id}/approve`, {
+    assignedRecruiterId: foreignAdminId,
+    assignedRecruiterIds: [foreignAdminId],
+  });
+  assert.equal(denied.status, 400);
+  const [stored] = await dbAdmin.select().from(jobsTable).where(eq(jobsTable.id, id));
+  assert.equal(stored.status, "pending_approval");
+  assert.equal(stored.approvedById, null);
+  assert.equal(stored.assignedRecruiterId, null);
+});

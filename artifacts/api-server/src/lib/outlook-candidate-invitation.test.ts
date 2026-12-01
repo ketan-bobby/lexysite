@@ -71,12 +71,13 @@ test("a candidate-only invitation is created explicitly with a stable transactio
   );
 });
 
-test("an existing personal hold is converted only with its exact revision", async () => {
+test("an existing personal hold stays private and is never converted into a guest meeting", async () => {
   const calls: Array<{ path: string; init?: RequestInit }> = [];
-  await sendCandidateCalendarInvitation(stub(calls), input, event());
-  assert.equal(calls[1].init?.method, "PATCH");
-  assert.equal(new Headers(calls[1].init?.headers).get("If-Match"), "etag-1");
-  assert.equal(JSON.parse(String(calls[1].init?.body)).transactionId, undefined);
+  await assert.rejects(
+    sendCandidateCalendarInvitation(stub(calls), input, event()),
+    (error: unknown) => error instanceof CalendarError && error.code === "calendar_event_exists",
+  );
+  assert.equal(calls.length, 0);
 });
 
 test("guest events, changed holds and busy calendars never send", async () => {

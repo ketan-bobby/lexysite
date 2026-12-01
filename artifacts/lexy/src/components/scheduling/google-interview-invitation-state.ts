@@ -46,8 +46,11 @@ export function readGoogleInvitation(value: unknown, schedule: InvitationSchedul
     (v.approvalToken === null || typeof v.approvalToken === "string") &&
     (v.reviewExpiresAt === null || instant(v.reviewExpiresAt)) &&
     (v.meetUrl === null || (typeof v.meetUrl === "string" && MEET_RE.test(v.meetUrl))) &&
-    // A link is only meaningful once Google reports the conference ready.
-    (v.conferenceStatus === "ready" ? v.meetUrl !== null : v.meetUrl === null);
+    // A historical ready conference can have its URL withheld after authority
+    // changes or an uncertain read. Only current acceptance may publish a link.
+    (v.status === "accepted" && v.conferenceStatus === "ready"
+      ? v.meetUrl !== null
+      : v.meetUrl === null);
   if (!ok) throw new Error("bad");
   if (v.status === "ready") {
     if (

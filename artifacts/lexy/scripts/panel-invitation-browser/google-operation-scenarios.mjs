@@ -70,8 +70,9 @@ export const googleOperationScenarios = [
         "Reschedule event",
         "2035-10-31T09:00:00.123Z",
         "2035-11-01T10:00:00.000Z",
-        "may email the candidate and all listed panel recipients",
-        "All current panel calendars and saved working hours are rechecked",
+        "may email the candidate",
+        "This changes the existing event, not its guest list",
+        "Every currently consented panel calendar (including yours) and saved working hours are rechecked",
         "A busy or unverifiable calendar stops the update",
       ])
         assert.ok(t.includes(s), `missing ${s}`);
@@ -104,6 +105,18 @@ export const googleOperationScenarios = [
     },
   },
   {
+    name: "Operation: natively rescheduled interviews can review and approve the new time",
+    options: opts,
+    async run(f) {
+      await setSchedule(f, { status: "rescheduled" });
+      await reviewApprove(f);
+      await sendClick(f);
+      assert.equal(op(f).posts.length, 1);
+      assert.equal(op(f).posts[0].kind, "reschedule");
+      assert.equal(await exists(f, T.accepted), true);
+    },
+  },
+  {
     name: "Operation: double click posts once",
     options: opts,
     async run(f) {
@@ -129,6 +142,8 @@ export const googleOperationScenarios = [
         { sourceEtag: "etag-2" },
         { recipientEmail: "someone.else@example.invalid" },
         { organizerEmail: "other.org@example.invalid" },
+        { connectionRevision: "reconnected-same-account" },
+        { panelRecipientEmails: ["added.panel@example.invalid"] },
       ];
       for (const d of drifts) {
         await reviewApprove(f);
@@ -171,6 +186,58 @@ export const googleOperationScenarios = [
       assert.equal(await exists(f, T.approve), false);
       assert.equal(await exists(f, T.ack), false);
       assert.match(await text(f), /Read-only/);
+      assert.equal(op(f).posts.length, 1);
+    },
+  },
+  {
+    name: "Operation: panel rescheduling lists every recipient before separate approval",
+    options: opts,
+    async run(f) {
+      op(f).current.panelRecipientEmails = [
+        "panel.one@example.invalid",
+        "panel.two@example.invalid",
+      ];
+      await openDialog(f);
+      await review(f);
+      const t = await text(f);
+      assert.match(t, /panel.one@example.invalid/);
+      assert.match(t, /panel.two@example.invalid/);
+      assert.match(t, /Every currently consented panel calendar/);
+      assert.equal(await sendDisabled(f), true);
+      await f.page.locator(T.ack).click();
+      assert.equal(await sendDisabled(f), true);
+      await f.page.locator(T.approve).click();
+      assert.equal(await sendDisabled(f), false);
+      assert.equal(op(f).posts.length, 0);
+      await sendClick(f);
+      assert.equal(op(f).posts.length, 1);
+      assert.equal(op(f).posts[0].kind, "reschedule");
+    },
+  },
+  {
+    name: "Operation: malformed panel recipients never offer an approval or write",
+    options: opts,
+    async run(f) {
+      op(f).current.panelRecipientEmails = ["panel@example.invalid", "PANEL@example.invalid"];
+      await openDialog(f);
+      await review(f);
+      assert.equal(await exists(f, T.details), false);
+      assert.equal(await exists(f, T.approve), false);
+      assert.equal(await exists(f, T.error), true);
+      assert.equal(op(f).posts.length, 0);
+    },
+  },
+  {
+    name: "Operation: conditional rejection stays read-only and cannot be resent",
+    options: opts,
+    async run(f) {
+      await reviewApprove(f);
+      op(f).failPost = 409;
+      await sendClick(f);
+      assert.match(await text(f), /Do not retry/);
+      op(f).current = { ...f.op.base(), status: "needs_review", approvalToken: null };
+      await review(f);
+      assert.equal(await exists(f, T.send), false);
       assert.equal(op(f).posts.length, 1);
     },
   },

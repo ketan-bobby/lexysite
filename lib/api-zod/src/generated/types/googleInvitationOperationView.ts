@@ -9,14 +9,19 @@ import type { GoogleInvitationOperationViewKind } from "./googleInvitationOperat
 import type { GoogleInvitationOperationViewProvider } from "./googleInvitationOperationViewProvider";
 import type { GoogleInvitationOperationViewStatus } from "./googleInvitationOperationViewStatus";
 
+/**
+ * Candidate-and-organizer-only operations on the original Google event. Panels are unsupported.
+ */
 export interface GoogleInvitationOperationView {
   provider: GoogleInvitationOperationViewProvider;
   scheduleId: string;
   version: string;
+  /** @nullable */
+  connectionRevision: string | null;
   kind: GoogleInvitationOperationViewKind;
   status: GoogleInvitationOperationViewStatus;
   recipientEmail: string;
-  /** @maxItems 5 */
+  /** @maxItems 0 */
   panelRecipientEmails?: string[];
   organizerEmail: string | null;
   previousStart: Date | null;

@@ -21,8 +21,8 @@ workflow or signed-in user is required.
 
 ## Coverage
 
-Thirty-six browser scenarios render the actual shared controlled-offer editor,
-human decision/correction controls, generated API client and React Query behavior:
+Browser scenarios render the actual shared controlled-offer editor, ownership
+recovery and human decision/correction controls, generated API client and React Query behavior:
 
 - The request guard itself blocks an unknown outbound route and a non-allowlisted
   send action. Those deliberate requests are never forwarded.
@@ -60,6 +60,18 @@ human decision/correction controls, generated API client and React Query behavio
   approval or current-brief eligibility; restoring access requires fresh review.
 - Changing candidate workflow clears the prior decision intent and private reason.
 - An open correction closes when authority is revoked and cannot silently reopen.
+- Ownership recovery requires an eligible replacement, written reason,
+  acknowledgement and a separate confirmation; available assignments are retained.
+- A staff eligibility change at the same workflow revision makes the recovery
+  confirmation stale, and changing candidates clears its reason and acknowledgement.
+- In-flight and uncertain delivery cannot be released through ownership recovery;
+  ordinary staff and agency administrators are not offered a recovery shortcut.
+
+Run only the recovery component cases with:
+
+```sh
+pnpm --filter @workspace/lexy run test:offer-browser "Ownership recovery"
+```
 
 The runner reports passed, failed and unrun counts and returns a failing exit
 code for assertion errors, browser exceptions, unexpected requests or bootstrap

@@ -81,7 +81,9 @@ export function googleStaffService(deps: {
     return row;
   }
   async function status(actor: GoogleStaffActor): Promise<GoogleStaffCalendarStatus> {
+    await deps.revalidate(actor);
     const row = await store.get(actor);
+    await deps.revalidate(actor);
     const connected = Boolean(
       row?.refreshTokenEnc &&
       !row.needsReconnect &&
@@ -185,7 +187,8 @@ export function googleStaffService(deps: {
       const input = parsed.data,
         start = Date.parse(input.startAt),
         end = start + input.durationMinutes * 60_000;
-      if (start < now().getTime() || start > now().getTime() + 90 * 86400_000)
+      const readStartedAt = now().getTime();
+      if (start <= readStartedAt || start > readStartedAt + 90 * 86400_000)
         throw googleStaffFailure("google_interval_invalid", 400);
       const row = await current(actor, input.revision);
       if (
@@ -225,11 +228,18 @@ export function googleStaffService(deps: {
         throw error;
       }
       await current(actor, input.revision);
+      // A provider read is not a reservation. Do not publish a late result, or
+      // a free interval based on working preferences withdrawn during the read.
+      const checkedAt = now();
+      if (checkedAt.getTime() - readStartedAt > 30_000 || start <= checkedAt.getTime())
+        throw googleStaffFailure("google_availability_expired", 409);
+      if (!(await store.allows(actor, start, end))) result = "outside_working_hours";
+      await current(actor, input.revision);
       return {
         revision: row.revision,
         startAt: new Date(start),
         endAt: new Date(end),
-        checkedAt: now(),
+        checkedAt,
         status: result,
         reserved: false,
         invitationsEnabled: false,

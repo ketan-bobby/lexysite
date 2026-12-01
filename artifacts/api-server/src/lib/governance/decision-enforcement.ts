@@ -279,7 +279,14 @@ export async function applyHumanDecision(
       finalDecisionBy: input.decidedByUserId,
       finalDecisionAt: new Date(),
       finalDecisionAttestation: input.attestation,
-      finalDecisionReason: input.reason ?? null,
+      // Erasure permits only the narrow withdrawal audit after the subject is
+      // scrubbed. Preserve the retained reason; changing it is correctly denied
+      // by the existing erasure barrier, even for these internal audit labels.
+      finalDecisionReason:
+        input.finalDecision === "candidate_withdrawn" &&
+        (input.reason === "gdpr_erasure" || input.reason === "gdpr_self_erasure")
+          ? undefined
+          : input.reason ?? null,
       updatedAt: new Date(),
     })
     .where(eq(applicationsTable.id, input.applicationId));

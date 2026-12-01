@@ -59,6 +59,8 @@ async function invoke(
     missing?: boolean;
     changed?: boolean;
     lostRace?: boolean;
+    lostLock?: boolean;
+    bookingErrorStatus?: 409 | 503;
     panelErrorStatus?: 409 | 503;
     schedule?: typeof original;
     body?: unknown;
@@ -88,14 +90,31 @@ async function invoke(
             {
               schedule: options.changed ? { ...schedule, durationMinutes: 30 } : schedule,
               jobStatus: "active",
+              jobId: "fixture-job",
+              jobTenantId: "fixture-employer",
             },
           ],
   };
   let reads = 0,
     transactions = 0;
+  const locked = {
+    from() {
+      return this;
+    },
+    where(predicate: Parameters<PgDialect["sqlToQuery"]>[0]) {
+      queries.push(new PgDialect().sqlToQuery(predicate).sql);
+      return this;
+    },
+    for: async (mode: string) => {
+      assert.equal(mode, "update");
+      return options.lostLock ? [] : [{ id: schedule.id }];
+    },
+  };
   const tx = {
-    select: (...args: Parameters<typeof db.select>) =>
-      reads++ === 0 ? initial : db.select(...args),
+    select: (...args: Parameters<typeof db.select>) => {
+      const read = reads++;
+      return read === 0 ? initial : read === 1 ? locked : db.select(...args);
+    },
     update: () => ({
       set: (value: unknown) => ({
         where: (predicate: Parameters<PgDialect["sqlToQuery"]>[0]) => {
@@ -143,6 +162,21 @@ async function invoke(
     UNAPPROVED_JOB_STATUSES,
     assertCandidateTimeConfirmation,
     CandidateConfirmationError,
+    claimBookingAvailability: async (
+      transaction: unknown,
+      row: { schedule: typeof original },
+      selected: string,
+    ) => {
+      assert.equal(transaction, tx);
+      assert.equal(row.schedule, schedule);
+      assert.equal(selected, schedule.scheduledAt.toISOString());
+      assert.equal(writes.length, 0);
+      if (options.bookingErrorStatus)
+        throw new CandidateConfirmationError(
+          options.bookingErrorStatus,
+          "Availability unavailable.",
+        );
+    },
     // This harness isolates route delegation. Real panel consent, availability
     // and transaction rollback are exercised in the PostgreSQL integration suite.
     assertPanelConfirmation: async (transaction: unknown, snapshot: typeof original) => {
@@ -215,7 +249,7 @@ test("foreign or missing schedule is a non-disclosing 404 with candidate ownersh
   assert.match(h.queries[0], /"applications"\."candidate_id"/);
 });
 test("changed proposal and lost native write race never return confirmation or delegate evidence", async () => {
-  for (const options of [{ changed: true }, { lostRace: true }]) {
+  for (const options of [{ changed: true }, { lostLock: true }, { lostRace: true }]) {
     const h = await invoke(options);
     assert.equal(h.error, undefined);
     assert.equal(h.status, 409);
@@ -237,11 +271,12 @@ test("successful confirmation delegates self-owned evidence on the same transact
       scheduledAt: original.scheduledAt.toISOString(),
     },
   ]);
-  assert.match(h.queries[1], /exists/i);
-  assert.match(h.queries[1], /"applications"\."candidate_id"/);
-  assert.match(h.queries[1], /"jobs"\."tenant_id"/);
-  assert.match(h.queries[1], /"applications"\."tenant_id"/);
-  assert.match(h.queries[1], /clock_timestamp\(\)/);
+  assert.match(h.queries[1], /"interview_schedules"\."notes"/);
+  assert.match(h.queries[2], /exists/i);
+  assert.match(h.queries[2], /"applications"\."candidate_id"/);
+  assert.match(h.queries[2], /"jobs"\."tenant_id"/);
+  assert.match(h.queries[2], /"applications"\."tenant_id"/);
+  assert.match(h.queries[2], /clock_timestamp\(\)/);
   const receipt = h.result as {
     calendarReserved: boolean;
     invitationSent: boolean;
@@ -257,6 +292,15 @@ test("panel rejection or unavailability prevents confirmation writes and notific
     assert.equal(h.error, undefined);
     assert.equal(h.status, panelErrorStatus);
     assert.deepEqual(h.panelChecks, [original.id]);
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.confirmations.length, 0);
+  }
+});
+test("booking conflicts and unknown availability prevent confirmation writes and notifications", async () => {
+  for (const bookingErrorStatus of [409, 503] as const) {
+    const h = await invoke({ bookingErrorStatus });
+    assert.equal(h.error, undefined);
+    assert.equal(h.status, bookingErrorStatus);
     assert.equal(h.writes.length, 0);
     assert.equal(h.confirmations.length, 0);
   }

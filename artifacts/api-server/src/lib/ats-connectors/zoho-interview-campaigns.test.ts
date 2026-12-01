@@ -14,6 +14,7 @@ import {
   zohoImportedJobsTable as importedJobs,
   zohoInterviewCampaignsTable as campaigns,
   zohoCampaignRecipientsTable as recipients,
+  auditLogsTable as audits,
 } from "@workspace/db";
 import { zohoInterviewCampaigns } from "./zoho-interview-campaigns";
 import { zohoCampaignDispatcher } from "./zoho-campaign-dispatch";
@@ -121,6 +122,11 @@ test("campaign HTTP gates reject missing consent, extra fields, invalid IDs and 
           lastStateChangeAt: new Date(),
           needsReview: false,
           delivery: "unverified" as const,
+          attempt: "unknown" as const,
+          sessionEvidence: "unknown" as const,
+          inviteSentAt: null,
+          holdReason: null,
+          acceptanceSource: "unknown" as const,
         },
       },
     ],
@@ -296,7 +302,8 @@ test("synthetic DB campaign journey: approved dispatch, completed evidence, corr
     }),
     send: async (input) => {
       sent.push(input);
-      if (mode === "uncertain") return { ok: false };
+      // The synthetic provider accepted the request but the caller lost its response.
+      if (mode === "uncertain") throw Error("Synthetic response lost after acceptance");
       if (mode === "simulated") return { ok: true, simulated: true };
       return { ok: true, messageId: `synthetic-${sent.length}` };
     },
@@ -575,6 +582,112 @@ test("synthetic DB campaign journey: approved dispatch, completed evidence, corr
     assert.equal(held.recipients[0].deliveryEvidence.acceptance, "unknown");
     assert.equal(held.recipients[0].deliveryEvidence.needsReview, true);
     assert.equal(held.recipients[0].deliveryEvidence.providerMessageId, null);
+    assert.equal(held.recipients[0].deliveryEvidence.attempt, "claimed");
+    assert.equal(held.recipients[0].deliveryEvidence.sessionEvidence, "recorded");
+    assert.equal(held.recipients[0].deliveryEvidence.inviteSentAt, null);
+    assert.match(held.recipients[0].deliveryEvidence.holdReason!, /may already have been accepted/);
+    const readsBefore = sent.length;
+    await service.detail(actor, uncertain.campaign.id);
+    await service.detail(actor, uncertain.campaign.id);
+    assert.equal(sent.length, readsBefore, "Evidence reads never contact a candidate");
+    await assert.rejects(
+      service.detail({ ...actor, tenantId: `foreign_${token}` }, uncertain.campaign.id),
+    );
+    const uncertainRecipient = held.recipients[0];
+    const [savedRecipient] = await dbAdmin
+      .select()
+      .from(recipients)
+      .where(eq(recipients.id, uncertainRecipient.id));
+    const metadata = {
+      transport: "ses",
+      campaignId: uncertain.campaign.id,
+      recipientId: uncertainRecipient.id,
+      sessionId: uncertainRecipient.sessionId,
+      jobId,
+      messageId: "synthetic-accepted-before-response-loss",
+    };
+    // Nearby receipts do not establish acceptance. Every identity must match.
+    for (const changes of [
+      { campaignId: randomUUID() },
+      { recipientId: randomUUID() },
+      { sessionId: randomUUID() },
+      { jobId: randomUUID() },
+      { transport: "simulated" },
+    ]) {
+      await dbAdmin.insert(audits).values({
+        tenantId,
+        actorType: "system",
+        subjectType: "candidate",
+        subjectId: savedRecipient.candidateId,
+        channel: "email",
+        direction: "outbound",
+        action: "interview.campaign.invite",
+        metadata: { ...metadata, ...changes },
+      });
+    }
+    await dbAdmin.insert(audits).values({
+      tenantId: `foreign_${token}`,
+      actorType: "system",
+      subjectType: "candidate",
+      subjectId: savedRecipient.candidateId,
+      channel: "email",
+      direction: "outbound",
+      action: "interview.campaign.invite",
+      metadata,
+    });
+    assert.equal(
+      (await service.detail(actor, uncertain.campaign.id)).recipients[0].deliveryEvidence
+        .acceptance,
+      "unknown",
+    );
+    await dbAdmin.insert(audits).values({
+      tenantId,
+      actorType: "system",
+      subjectType: "candidate",
+      subjectId: savedRecipient.candidateId,
+      channel: "email",
+      direction: "outbound",
+      action: "interview.campaign.invite",
+      metadata,
+    });
+    const corroborated = (await service.detail(actor, uncertain.campaign.id)).recipients[0];
+    assert.equal(corroborated.deliveryEvidence.acceptance, "recorded");
+    assert.equal(corroborated.deliveryEvidence.acceptanceSource, "audit");
+    assert.equal(corroborated.deliveryEvidence.delivery, "unverified");
+    assert.equal(corroborated.state, "review_required");
+    assert.equal(corroborated.deliveryEvidence.needsReview, true);
+    assert.equal(corroborated.deliveryEvidence.providerMessageId, metadata.messageId);
+    // A same-tenant but unrelated session must not leak status or a session link.
+    await dbAdmin
+      .update(sessions)
+      .set({ applicationId: "unrelated" })
+      .where(eq(sessions.id, uncertainRecipient.sessionId!));
+    const mismatch = (await service.detail(actor, uncertain.campaign.id)).recipients[0];
+    assert.equal(mismatch.sessionId, null);
+    assert.equal(mismatch.interviewStatus, null);
+    assert.equal(mismatch.deliveryEvidence.sessionEvidence, "unknown");
+    assert.equal(
+      mismatch.deliveryEvidence.acceptance,
+      "unknown",
+      "Audit correlation requires the verified session too",
+    );
+    await dbAdmin
+      .update(sessions)
+      .set({ applicationId: `ats-campaign:${uncertainRecipient.id}` })
+      .where(eq(sessions.id, uncertainRecipient.sessionId!));
+    const [privateRecipient] = await dbAdmin
+      .select()
+      .from(recipients)
+      .where(eq(recipients.id, uncertainRecipient.id));
+    await dbAdmin
+      .update(candidatesTable)
+      .set({ doNotContact: true })
+      .where(eq(candidatesTable.id, privateRecipient.candidateId!));
+    assert.equal((await service.detail(actor, uncertain.campaign.id)).recipients.length, 0);
+    await dbAdmin
+      .update(candidatesTable)
+      .set({ doNotContact: false })
+      .where(eq(candidatesTable.id, privateRecipient.candidateId!));
     active = false;
     await assert.rejects(service.detail(actor, uncertain.campaign.id));
     active = true;
@@ -657,6 +770,10 @@ test("synthetic DB campaign journey: approved dispatch, completed evidence, corr
     assert.equal(recoveryEvidence?.reason, "interrupted_attempt");
     assert.equal(recoveryEvidence?.deliveryEvidence.acceptance, "unknown");
     assert.equal(recoveryEvidence?.deliveryEvidence.needsReview, true);
+    assert.equal(recoveryEvidence?.deliveryEvidence.sessionEvidence, "unknown");
+    assert.equal(recoveryEvidence?.sessionId, null);
+    assert.ok(recoveryEvidence?.deliveryEvidence.holdReason);
+    assert.match(recoveryEvidence.deliveryEvidence.holdReason, /interruption/);
     // A mismatched account child must not expose references through an authorized parent.
     await dbAdmin
       .update(recipients)
@@ -794,6 +911,8 @@ test("synthetic DB campaign journey: approved dispatch, completed evidence, corr
     );
   } finally {
     await Promise.all(childHarnesses.map((harness) => harness.close()));
+    await dbAdmin.delete(audits).where(eq(audits.tenantId, tenantId));
+    await dbAdmin.delete(audits).where(eq(audits.tenantId, `foreign_${token}`));
     await dbAdmin.delete(campaigns).where(eq(campaigns.tenantId, tenantId));
     await dbAdmin.delete(sessions).where(eq(sessions.tenantId, tenantId));
     await dbAdmin.delete(profiles).where(eq(profiles.tenantId, tenantId));

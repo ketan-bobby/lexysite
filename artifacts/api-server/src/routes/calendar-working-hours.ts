@@ -3,7 +3,11 @@ import { Router } from "express";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { dbAdmin, usersTable, calendarWorkingHoursTable as hours } from "@workspace/db";
-import { SaveCalendarWorkingHoursBody } from "@workspace/api-zod";
+import {
+  SaveCalendarWorkingHoursBody,
+  GetCalendarWorkingHoursResponse,
+  SaveCalendarWorkingHoursResponse,
+} from "@workspace/api-zod";
 import { calendarStaff } from "../lib/calendar-staff";
 import { getAuthUserId } from "../lib/auth-token";
 import { CalendarError } from "../lib/outlook-calendar-core";
@@ -44,10 +48,20 @@ async function preferences(
       );
     if (!input) {
       if (!row || row.tenantId !== current.tenantId)
-        return { version: row?.revision ?? null, timeZone: null, windows: [] };
+        return {
+          version: row?.revision ?? null,
+          timeZone: null,
+          windows: [],
+          preferenceStatus: "unknown",
+        };
       try {
         const policy = workingHoursPolicy(row.timeZone, row.windows);
-        return { version: row.revision, timeZone: policy.timeZone, windows: policy.windows };
+        return {
+          version: row.revision,
+          timeZone: policy.timeZone,
+          windows: policy.windows,
+          preferenceStatus: policy.timeZone === null ? "no_preference" : "configured",
+        };
       } catch {
         throw new CalendarError(
           503,
@@ -91,13 +105,18 @@ async function preferences(
       .values(values)
       .onConflictDoUpdate({ target: hours.userId, set: values })
       .returning();
-    return { version: saved.revision, timeZone: saved.timeZone, windows: saved.windows };
+    return {
+      version: saved.revision,
+      timeZone: saved.timeZone,
+      windows: saved.windows,
+      preferenceStatus: saved.timeZone === null ? "no_preference" : "configured",
+    };
   });
 }
 router.get("/outlook-calendar/working-hours", async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    res.json(await preferences(getAuthUserId(req)));
+    res.json(GetCalendarWorkingHoursResponse.parse(await preferences(getAuthUserId(req))));
   } catch (error) {
     if (error instanceof CalendarError)
       res.status(error.status).json({ code: error.code, error: error.message });
@@ -108,7 +127,7 @@ router.put("/outlook-calendar/working-hours", async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   try {
     const input = SaveCalendarWorkingHoursBody.strict().parse(req.body);
-    res.json(await preferences(getAuthUserId(req), input));
+    res.json(SaveCalendarWorkingHoursResponse.parse(await preferences(getAuthUserId(req), input)));
   } catch (error) {
     if (error instanceof z.ZodError)
       res.status(400).json({

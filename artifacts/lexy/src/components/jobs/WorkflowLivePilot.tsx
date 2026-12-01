@@ -155,9 +155,10 @@ export function WorkflowLivePilot({
       )}
       {pilot.stepKey === "verification" && (
         <p className="text-xs text-muted-foreground">
-          This reviews profile consistency only. AI advice is not independent identity proof:
-          identity stays pending until human resolution. Existing checks are reviewed, not
-          overwritten.
+          Requires unchanged saved screening evidence already reviewed by a human and an active
+          staff inbox; candidate-login test permission alone is insufficient. This reviews profile
+          consistency only. AI advice is not independent identity proof: identity stays pending
+          until human resolution. Existing checks are reviewed, not overwritten.
         </p>
       )}
       {pilot.active && (

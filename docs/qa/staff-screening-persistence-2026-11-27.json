@@ -1,0 +1,188 @@
+{
+  "jobId": "staff_screening_20261125_a_job",
+  "candidateId": "staff_screening_20261125_a_candidate",
+  "workflowId": "3b58263b-b268-4d25-b72d-f4d91cd77da9",
+  "inspectedAt": "2026-11-27T19:37:58.432Z",
+  "candidate": {
+    "id": "staff_screening_20261125_a_candidate",
+    "tenantId": "a503627f-73c9-4e51-a3c4-a3f7b695e3ad",
+    "score": 85,
+    "verificationStatus": "pending",
+    "marker": {
+      "syntheticFixture": {
+        "kind": "staff_inbox",
+        "jobId": "staff_screening_20261125_a_job"
+      }
+    }
+  },
+  "sources": [
+    {
+      "id": "9713a58e-1937-4de8-a109-9c019e2cbf37",
+      "rawData": {
+        "jobId": "staff_screening_20261125_a_job",
+        "stage": "screening",
+        "skills": ["SQL", "PostgreSQL", "API design", "automated testing"],
+        "lastName": "Screening Pilot",
+        "location": null,
+        "screened": true,
+        "firstName": "Synthetic",
+        "profileOnly": true,
+        "currentTitle": "Fictional SQL backend engineer",
+        "currentCompany": null,
+        "screeningScore": 85,
+        "screeningResult": {
+          "score": 85,
+          "gapAreas": [
+            "Location and current company information are missing",
+            "Years of experience not stated"
+          ],
+          "confidence": "medium",
+          "missingSkills": [],
+          "strengthAreas": ["SQL", "PostgreSQL", "API design", "automated testing"],
+          "recommendation": "advance",
+          "extractedSkills": ["SQL", "PostgreSQL", "API design", "automated testing"],
+          "recruiterSummary": "The candidate possesses all the required skills for the role, including SQL, PostgreSQL, and API design. Additionally, they have experience in automated testing, which is a preferred skill. However, there is missing information regarding their location, current company, and years of experience. Despite these gaps, the candidate shows a strong fit for the role based on their skill set."
+        },
+        "screeningEvidence": {
+          "jobId": "staff_screening_20261125_a_job",
+          "recordedAt": "2026-11-27T19:35:33.450Z",
+          "candidateId": "staff_screening_20261125_a_candidate"
+        }
+      }
+    }
+  ],
+  "applications": [
+    {
+      "id": "staff_screening_20261125_a_application",
+      "stage": "screening"
+    }
+  ],
+  "executionActions": [
+    {
+      "id": "d88bebef-84cf-4cee-96ac-16a227d18ab5",
+      "action": "workflow.execution_claimed",
+      "note": "screening: action 4c23b246-fd7a-4c20-ad3b-3818a5611d68 claimed. In-flight effects are not automatically retried.",
+      "createdAt": "2026-11-27T19:35:31.276Z"
+    },
+    {
+      "id": "4c80517c-d8a3-4898-9700-8ab12a8196c4",
+      "action": "workflow.execution_succeeded",
+      "note": "screening: action 4c23b246-fd7a-4c20-ad3b-3818a5611d68 succeeded. This does not complete a workflow step.",
+      "createdAt": "2026-11-27T19:35:33.477Z"
+    }
+  ],
+  "durableClaims": [
+    {
+      "key": "workflow-action:3b58263b-b268-4d25-b72d-f4d91cd77da9:1:screening:agent",
+      "resultId": "4c23b246-fd7a-4c20-ad3b-3818a5611d68",
+      "createdAt": "2026-11-27T19:35:31.276Z"
+    }
+  ],
+  "usage": [
+    {
+      "id": "afd5044e-15f0-4ec7-88a0-c069e4e8e77d",
+      "createdAt": "2026-11-27T19:35:31.386Z",
+      "provider": "openai_proxy",
+      "model": "gpt-4o",
+      "status": "succeeded",
+      "httpStatus": 200,
+      "costStatus": "unknown",
+      "units": {
+        "account_ref": null,
+        "audio_bytes": null,
+        "billing_plan": "enterprise",
+        "input_tokens": 597,
+        "audio_seconds": null,
+        "output_tokens": 181,
+        "returned_model": "gpt-4o-2024-08-06",
+        "billing_country": null,
+        "billing_root_id": "a503627f-73c9-4e51-a3c4-a3f7b695e3ad",
+        "input_characters": null,
+        "reasoning_tokens": 0,
+        "cached_input_tokens": 0,
+        "provider_request_id": "4e7f7f42-10c0-4203-a9f8-18add7235e0f",
+        "observed_api_requests": 1
+      }
+    }
+  ],
+  "stageEvents": [
+    {
+      "id": "acc21b01-aa18-4f87-a5a9-d13741240240",
+      "type": "STAGE_CHANGED",
+      "at": "2026-11-27T19:35:33.466Z"
+    }
+  ],
+  "runtimeEvidence": [
+    {
+      "id": "83ae458f7ae55c983424ee102de6745e08ac5dd9e4781886f3face34b348bd67",
+      "stepKey": "screening",
+      "sourceType": "agent_screen",
+      "sourceId": "9713a58e-1937-4de8-a109-9c019e2cbf37",
+      "occurredAt": "2026-11-27T19:35:33.450Z",
+      "scope": "job",
+      "summary": "Job-specific agent screen recorded · score 85/100 · advance.",
+      "attentionRequired": false,
+      "readyForReview": true,
+      "reason": null
+    }
+  ],
+  "workflowStatus": "ready",
+  "workflowSteps": [
+    {
+      "key": "screening",
+      "label": "Screening evidence",
+      "status": "pending",
+      "evidence": null,
+      "authority": "human_review"
+    },
+    {
+      "key": "verification",
+      "label": "Verification evidence",
+      "status": "pending",
+      "evidence": null,
+      "authority": "human_review"
+    },
+    {
+      "key": "engagement",
+      "label": "Engagement evidence",
+      "status": "pending",
+      "evidence": null,
+      "authority": "human_review"
+    },
+    {
+      "key": "ai_interview",
+      "label": "AI interview evidence",
+      "status": "pending",
+      "evidence": null,
+      "authority": "human_review"
+    },
+    {
+      "key": "evaluation_review",
+      "label": "Human evaluation review",
+      "status": "pending",
+      "evidence": null,
+      "authority": "human_review"
+    },
+    {
+      "key": "hiring_decision",
+      "label": "Human hiring decision",
+      "status": "pending",
+      "evidence": null,
+      "authority": "human_review"
+    }
+  ],
+  "contactCounts": {
+    "outreach": 0,
+    "interviewPlans": 0,
+    "interviewSessions": 0
+  },
+  "staffNotifications": [
+    {
+      "userId": "28e98801-96f5-455f-8bbd-99e3cd8e3530",
+      "type": "job_pending_approval",
+      "createdAt": "2026-11-27T19:24:52.217Z"
+    }
+  ],
+  "candidateNotifications": [],
+  "humanReview": "Pending; no workflow step was completed automatically."
+}

@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Users, Loader2 } from "lucide-react";
 import { formatInterviewInstant } from "@/lib/interview-time-display";
-import { localScheduleFields, localWorkWindow } from "@/lib/calendar-slots";
+import { localScheduleFields, localPanelWindow } from "@/lib/calendar-slots";
 import type { ScheduleEditRecord } from "@/lib/schedule-edit";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -190,7 +190,7 @@ function Inner({
     setError(null);
     let win;
     try {
-      win = localWorkWindow(date, from, to);
+      win = localPanelWindow(date, from, to);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Check the hours.");
       return;
@@ -658,7 +658,10 @@ function Inner({
               </div>
             </div>
             <p className="text-xs text-muted-foreground">
-              Times use {tz}. Each person's own hours and buffers are applied by Lexy.
+              Times use {tz}. An earlier Until clock means the following day. Saved working hours
+              and buffers are checked privately in each person’s time zone. Unset preferences are
+              unknown and add no restriction; calendar-only suggestions do not confirm everyone’s
+              working hours. No individual preferences are shown.
             </p>
             <div className="flex gap-2 flex-wrap">
               <Button

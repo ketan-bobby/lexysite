@@ -31,6 +31,15 @@ import { eq, and, desc, sql, getTableColumns } from "drizzle-orm";
 import { getAuthUserId } from "../lib/auth-token";
 import { validate } from "../middlewares/validate";
 import { notificationCursor, readNotificationCursor } from "../lib/notification-cursor";
+import { currentNotificationPredicate } from "../lib/offer-notifications";
+import { currentInterviewConfirmationPredicate } from "../lib/interview-confirmation-notifications";
+
+async function visibleNotifications(user: NonNullable<Awaited<ReturnType<typeof getCallerUser>>>) {
+  return and(
+    await currentNotificationPredicate(user),
+    await currentInterviewConfirmationPredicate(user),
+  );
+}
 
 /* No body fields are read on these endpoints — the action is implicit
  * in the route + caller. Strict empty-body validation prevents callers
@@ -68,7 +77,7 @@ router.get("/user-notifications", async (req: any, res) => {
     ...getTableColumns(userNotificationsTable),
     cursorAt: sql<string>`to_char(${userNotificationsTable.createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
   }).from(userNotificationsTable)
-    .where(and(eq(userNotificationsTable.userId, user.id), cursor
+    .where(and(eq(userNotificationsTable.userId, user.id), await visibleNotifications(user), cursor
       ? sql`(${userNotificationsTable.createdAt}, ${userNotificationsTable.id}) < (${cursor.at}::timestamp, ${cursor.id}::text)`
       : undefined))
     .orderBy(desc(userNotificationsTable.createdAt), desc(userNotificationsTable.id))
@@ -83,11 +92,14 @@ router.get("/user-notifications", async (req: any, res) => {
 });
 
 router.get("/user-notifications/unread-count", async (req: any, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   const user = await getCallerUser(req);
   if (!user) { res.json({ count: 0 }); return; }
   const [row] = await db.select({ c: sql<number>`count(*)::int` })
     .from(userNotificationsTable)
-    .where(and(eq(userNotificationsTable.userId, user.id), eq(userNotificationsTable.isRead, false)));
+    .where(and(eq(userNotificationsTable.userId, user.id), eq(userNotificationsTable.isRead, false),
+      await visibleNotifications(user)));
+  res.setHeader("Cache-Control", "private, no-store");
   res.json({ count: row?.c ?? 0 });
 });
 
@@ -96,7 +108,8 @@ router.post("/user-notifications/:id/read", validate({ body: EmptyBody }), async
   if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
   await db.update(userNotificationsTable)
     .set({ isRead: true })
-    .where(and(eq(userNotificationsTable.id, req.params.id), eq(userNotificationsTable.userId, user.id)));
+    .where(and(eq(userNotificationsTable.id, req.params.id), eq(userNotificationsTable.userId, user.id),
+      await visibleNotifications(user)));
   res.json({ ok: true });
 });
 
@@ -105,7 +118,7 @@ router.post("/user-notifications/read-all", validate({ body: EmptyBody }), async
   if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
   await db.update(userNotificationsTable)
     .set({ isRead: true })
-    .where(eq(userNotificationsTable.userId, user.id));
+    .where(and(eq(userNotificationsTable.userId, user.id), await visibleNotifications(user)));
   res.json({ ok: true });
 });
 

@@ -28,7 +28,7 @@ export function StaffNativeZoom({
   const { user } = useAuth();
   return user ? (
     <StaffNativeZoomInner
-      key={`${user.id}:${user.tenantId ?? ""}:${schedule.id}:${schedule.scheduledAt ?? ""}`}
+      key={`${user.id}:${user.role}:${user.tenantId ?? ""}:${schedule.id}:${schedule.scheduledAt ?? ""}`}
       schedule={schedule}
     />
   ) : null;
@@ -181,7 +181,8 @@ function StaffNativeZoomInner({
             <DialogDescription>
               Only your connected Zoom host account can create or change this meeting. Review the
               exact appointment before each action. Zoom does not send a candidate invitation from
-              this screen.
+              this screen. After rescheduling in Lexy, confirm the new appointment in Lexy before
+              reviewing a Zoom time update.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-sm">
@@ -264,8 +265,13 @@ function StaffNativeZoomInner({
                   {new Date(review.details.scheduledAt).toLocaleString()} (
                   {review.details.durationMinutes} minutes) using {account?.email}?
                 </p>
+                <p>
+                  Candidate: {review.details.candidateName} ({review.details.candidateEmail}). Staff
+                  attendees and host: {review.details.attendeeNames.join(", ")}.
+                </p>
                 <p className="text-muted-foreground">
-                  This changes Zoom. It does not send an invitation or update another calendar.
+                  This changes Zoom. It does not invite these attendees, send an invitation or
+                  update another calendar.
                 </p>
                 <div className="flex gap-2">
                   <Button disabled={busy} onClick={() => void approve()}>

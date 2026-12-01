@@ -46,6 +46,7 @@
  * applications.stage and calls upsertIntelligenceFromInterviewSession().
  */
 import { Router, type IRouter, type Request } from "express";
+import { reviewAssessmentClaims, interviewClaimFields } from "../lib/interview-summary-result";
 import { controlDb, db, dbAdmin } from "@workspace/db";
 import {
   interviewPlansTable,
@@ -141,7 +142,7 @@ import nodeCrypto from "crypto";
 import { interviewMintLockKey } from "../lib/interview-mint-lock";
 import { createScheduleOnce, sameScheduleInput, scheduleRequestId, ScheduleSaveConflict } from "../lib/coordinator-schedule-save";
 import { scheduleVersion, scheduleSnapshotPredicate, SCHEDULE_CHANGED_MESSAGE } from "../lib/coordinator-schedule-version";
-import { assertSavedPanel } from "../lib/interview-schedule-panel";
+import { assertSavedPanel, lockPanelSchedule } from "../lib/interview-schedule-panel";
 import { ScheduleFeedbackBody } from "../lib/coordinator-schedule-input";
 import { z } from "zod";
 import { validate } from "../middlewares/validate";
@@ -4228,6 +4229,7 @@ ${reviewUrl}
   },
 );
 
+// Derived only after the existing staff/session gates; never persisted.
 router.get("/interviews/:interviewId/summary", async (req: any, res) => {
   /* Staff-only — recruiter-facing AI assessment of the candidate. Gated by
      resolving the underlying session's tenant; cross-tenant returns 404. */
@@ -4279,7 +4281,11 @@ router.get("/interviews/:interviewId/summary", async (req: any, res) => {
     res.status(404).json({ error: "Summary not found" });
     return;
   }
-  res.json({ ...summary, createdAt: summary.createdAt.toISOString() });
+  res.json({
+    ...summary,
+    claimEvidenceReview: reviewAssessmentClaims(interviewClaimFields(summary), session.answers, session.id),
+    createdAt: summary.createdAt.toISOString(),
+  });
 });
 
 router.patch(
@@ -4351,12 +4357,15 @@ async function coordinatorScheduleStaff(req: any, res: any, next: any) {
 router.use("/coordinator/schedules", coordinatorScheduleStaff);
 router.use("/interviews/:scheduleId/feedback", coordinatorScheduleStaff);
 
-async function coordinatorJobScope(caller: Awaited<ReturnType<typeof calendarStaff>>) {
-  const allowed = await getDataScopeTenantIds(caller);
+async function coordinatorJobScope(
+  caller: Awaited<ReturnType<typeof calendarStaff>>,
+  reader?: import("../lib/tenantUtils").TenantScopeReader,
+) {
+  const allowed = await getDataScopeTenantIds(caller, reader);
   return and(
     allowed === null ? undefined : inArray(jobsTable.tenantId, allowed),
     caller.role === "recruiter"
-      ? inArray(jobsTable.id, await getRecruiterAssignedJobIds(caller))
+      ? inArray(jobsTable.id, await getRecruiterAssignedJobIds(caller, reader))
       : undefined,
     caller.role === "hiring_manager" ? eq(jobsTable.assignedHiringManagerId, caller.id) : undefined,
   );
@@ -4602,6 +4611,16 @@ async function updateCoordinatorSchedule(req: any, res: any) {
     try {
       if (existing.panelRevision && (timingChange || activating)) {
         [sched] = await dbAdmin.transaction(async tx => {
+          const locked = await lockPanelSchedule(tx, existing.id);
+          await tx.select().from(usersTable).where(eq(usersTable.id, caller.id)).for("share");
+          const currentCaller = await calendarStaff(caller.id, tx);
+          const [authorized] = await tx.select({ id: jobsTable.id }).from(jobsTable).where(and(
+            eq(jobsTable.id, locked.job.id),
+            await coordinatorJobScope(currentCaller, tx),
+          ));
+          if (!authorized ||
+            (currentCaller.role === "interviewer" && locked.schedule.interviewerId !== currentCaller.id))
+            throw new CalendarError(409, "schedule_changed", SCHEDULE_CHANGED_MESSAGE);
           await assertSavedPanel(tx, existing,
             update.scheduledAt?.toISOString() ?? existing.scheduledAt.toISOString(),
             update.durationMinutes ?? existing.durationMinutes);

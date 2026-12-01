@@ -7,9 +7,6 @@ import {
   usersTable as users,
   calendarWorkingHoursTable as hours,
   interviewSchedulesTable,
-  applicationsTable,
-  jobsTable,
-  candidatesTable,
   interviewSchedulePanelsTable as panels,
 } from "@workspace/db";
 import { calendarStaff } from "./calendar-staff";
@@ -71,8 +68,8 @@ async function ready(tx: PanelTx) {
   await storage(tx, "google_panel_consents");
   await storage(tx, "staff_google_calendars");
 }
-async function currentCaller(caller: PanelCaller) {
-  const current = await calendarStaff(caller.id);
+async function currentCaller(caller: PanelCaller, tx?: PanelTx) {
+  const current = await calendarStaff(caller.id, tx);
   if (
     current.accountErasedAt ||
     current.tenantId !== caller.tenantId ||
@@ -101,7 +98,7 @@ export function googlePanelRepository() {
     return dbAdmin.transaction(async (tx) => {
       await ready(tx);
       await tx.select({ id: users.id }).from(users).where(eq(users.id, caller.id)).for("share");
-      await currentCaller(caller);
+      await currentCaller(caller, tx);
       const [grant] = await tx
         .select()
         .from(grants)
@@ -153,7 +150,15 @@ export function googlePanelRepository() {
     selected: string[] | undefined,
     expectedVersion: string | undefined,
     work: (snapshot: GooglePanelSnapshot, tx: PanelTx, row: PanelSchedule) => Promise<T>,
-    options: { tx?: PanelTx; write?: boolean; lockPeople?: boolean } = {},
+    options: {
+      tx?: PanelTx;
+      lockPeople?: boolean;
+      afterCheck?: (
+        snapshot: GooglePanelSnapshot,
+        tx: PanelTx,
+        row: PanelSchedule,
+      ) => Promise<void>;
+    } = {},
   ) {
     const run = async (tx: PanelTx) => {
       const cfg = config();
@@ -163,38 +168,17 @@ export function googlePanelRepository() {
           "coordinator_required",
           "Coordinating staff access is required.",
         );
-      // Internal confirmation already has an owner-scoped administrative tx.
-      // Its ambient request is a candidate, so do not read staff schedules
-      // through the candidate's narrow request-role database connection.
+      // Rebuild staff scope through the same administrative transaction, including
+      // candidate-owned confirmation requests whose ambient RLS scope is narrower.
       const readCurrent = async () => {
-        const actor = await currentCaller(caller);
-        if (!options.tx) return visibleSchedule(actor, scheduleId);
-        const row = await lockPanelSchedule(tx, scheduleId);
+        const actor = await currentCaller(caller, tx);
+        const row = await visibleSchedule(actor, scheduleId, false, tx);
         await assertPanelCoordinator(actor, row, tx);
         return row;
       };
       const first = await readCurrent();
-      // Lock the native scope before reading any staff grant.
-      await tx
-        .select({ id: interviewSchedulesTable.id })
-        .from(interviewSchedulesTable)
-        .where(eq(interviewSchedulesTable.id, first.schedule.id))
-        .for(options.write ? "update" : "share");
-      await tx
-        .select({ id: applicationsTable.id })
-        .from(applicationsTable)
-        .where(eq(applicationsTable.id, first.application.id))
-        .for("share");
-      await tx
-        .select({ id: jobsTable.id })
-        .from(jobsTable)
-        .where(eq(jobsTable.id, first.job.id))
-        .for("share");
-      await tx
-        .select({ id: candidatesTable.id })
-        .from(candidatesTable)
-        .where(eq(candidatesTable.id, first.candidate.id))
-        .for("share");
+      // Includes ordered requisition roster locks, not just the job row.
+      await lockPanelSchedule(tx, first.schedule.id);
       await tx.select({ id: users.id }).from(users).where(eq(users.id, caller.id)).for("share");
       const row = await readCurrent();
       if (
@@ -301,22 +285,22 @@ export function googlePanelRepository() {
         });
         allows = (a, b) => policies.every((p) => p.allows(a, b));
       }
-      const result = await work(
-        {
-          scheduleId,
-          version,
-          durationMinutes: row.schedule.durationMinutes,
-          people,
-          allows,
-        },
-        tx,
-        row,
-      );
+      const snapshot = {
+        scheduleId,
+        version,
+        durationMinutes: row.schedule.durationMinutes,
+        people,
+        allows,
+      };
+      const result = await work(snapshot, tx, row);
       const latest = await readCurrent();
       if (scheduleVersion(latest.schedule) !== version || config().fingerprint !== cfg.fingerprint)
         throw unavailable();
       for (const person of people)
         if (!(await memberAllowed(person.member, latest, tx))) throw unavailable();
+      // Validate the pre-write snapshot before our own CAS changes its revision.
+      // Comparing it afterwards would reject and roll back every successful save.
+      await options.afterCheck?.(snapshot, tx, row);
       return result;
     };
     return options.tx ? run(options.tx) : dbAdmin.transaction(run);
@@ -383,10 +367,16 @@ export function googlePanelRepository() {
                 "panel_conflict",
                 "This time is no longer available for the panel.",
               );
-            nativeResult = await persistGooglePanel(tx, row, caller, options.save, s.people);
             return result;
           },
-          { tx: options.tx, write: !!options.save },
+          {
+            tx: options.tx,
+            afterCheck: options.save
+              ? async (s, tx, row) => {
+                  nativeResult = await persistGooglePanel(tx, row, caller, options.save!, s.people);
+                }
+              : undefined,
+          },
         ),
       async refresh(p) {
         const actor = { id: p.member.id, tenantId: p.member.tenantId! };
@@ -457,7 +447,7 @@ export function googlePanelRepository() {
       return dbAdmin.transaction(async (tx) => {
         const row = await lockPanelSchedule(tx, id);
         await tx.select({ id: users.id }).from(users).where(eq(users.id, caller.id)).for("share");
-        await assertPanelCoordinator(await currentCaller(caller), row);
+        await assertPanelCoordinator(await currentCaller(caller, tx), row, tx);
         return savedPanelView(tx, row, caller.tenantId);
       });
     },
@@ -468,7 +458,7 @@ export function googlePanelRepository() {
         return dbAdmin.transaction(async (tx) => {
           const row = await lockPanelSchedule(tx, visible.schedule.id);
           await tx.select({ id: users.id }).from(users).where(eq(users.id, caller.id)).for("share");
-          await assertPanelCoordinator(await currentCaller(caller), row);
+          await assertPanelCoordinator(await currentCaller(caller, tx), row, tx);
           if (scheduleVersion(row.schedule) !== input.expectedVersion) throw unavailable();
           const saved = await readSchedulePanel(tx, row);
           assertGoogleProvider(saved?.members ?? []);

@@ -33,8 +33,6 @@ import { format, parseISO } from "date-fns";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth-context";
 
-const BASE = (import.meta as any).env?.BASE_URL || "/";
-
 interface Notification {
   id: string;
   type: string;
@@ -63,6 +61,7 @@ export default function StaffNotifications() {
       const params = new URLSearchParams({ limit: "50" });
       if (pageParam) params.set("cursor", pageParam);
       const r = await apiFetch(`${apiBase}/user-notifications?${params}`, { signal });
+      if (!r.ok) throw new Error(`Could not load notifications (${r.status})`);
       const data: unknown = await r.json();
       if (!Array.isArray(data)) throw new Error("Invalid notification response");
       return { items: data as Notification[], nextCursor: r.headers.get("X-Next-Cursor") };
@@ -76,6 +75,7 @@ export default function StaffNotifications() {
     enabled: !!user,
     queryFn: async () => {
       const r = await apiFetch(`${apiBase}/user-notifications/unread-count`);
+      if (!r.ok) throw new Error(`Could not load notification count (${r.status})`);
       return r.json();
     },
     refetchInterval: 30_000,
@@ -104,7 +104,8 @@ export default function StaffNotifications() {
 
   async function markRead(id: string) {
     try {
-      await apiFetch(`${apiBase}/user-notifications/${id}/read`, { method: "POST" });
+      const r = await apiFetch(`${apiBase}/user-notifications/${id}/read`, { method: "POST" });
+      if (!r.ok) throw new Error(`Could not mark notification read (${r.status})`);
       updateRead(id);
     } catch {
       setError("Could not mark this notification as read. Please try again.");
@@ -113,7 +114,8 @@ export default function StaffNotifications() {
 
   async function markAllRead() {
     try {
-      await apiFetch(`${apiBase}/user-notifications/read-all`, { method: "POST" });
+      const r = await apiFetch(`${apiBase}/user-notifications/read-all`, { method: "POST" });
+      if (!r.ok) throw new Error(`Could not mark notifications read (${r.status})`);
       updateRead();
     } catch {
       setError("Could not mark notifications as read. Please try again.");
@@ -169,7 +171,8 @@ export default function StaffNotifications() {
             {items.map(n => {
               const Icon = n.type.startsWith("interview") ? Video : Bell;
               const Wrap: any = n.actionUrl ? Link : "div";
-              const wrapProps: any = n.actionUrl ? { href: n.actionUrl.replace(/^\//, BASE) } : {};
+              // Wouter applies the router base; prefixing here would apply it twice.
+              const wrapProps: any = n.actionUrl ? { href: n.actionUrl } : {};
               return (
                 <Wrap key={n.id} {...wrapProps} onClick={() => !n.isRead && markRead(n.id)}>
                   <Card className={`transition-colors hover:border-border/80 cursor-pointer ${!n.isRead ? "border-primary/30 bg-primary/[0.03]" : ""}`}>

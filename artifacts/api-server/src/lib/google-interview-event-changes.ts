@@ -46,45 +46,55 @@ export function googleInterviewEventChanges(request: typeof fetch = fetch) {
         showDeleted: "false",
         maxResults: "250",
       });
-      const raw = await (await call(access, `/events?${query}`)).json();
+      let raw: unknown;
+      try {
+        raw = await (await call(access, `/events?${query}`)).json();
+      } catch {
+        throw googleStaffFailure("google_availability_incomplete", 503);
+      }
       const result = z
         .object({
           kind: z.literal("calendar#events"),
           nextPageToken: z.string().optional(),
           items: z
             .array(
-              z.object({
-                id: z.string(),
-                status: z.string().optional(),
-                transparency: z.string().optional(),
-                iCalUID: z.string().min(1).max(1024).optional(),
-                organizer: z.object({ email: z.email() }).optional(),
-                attendees: z
-                  .array(
-                    z.object({
-                      email: z.email(),
-                      self: z.boolean().optional(),
-                      organizer: z.boolean().optional(),
-                      additionalGuests: z.number().optional(),
-                    }),
-                  )
-                  .max(7)
-                  .optional(),
-                recurringEventId: z.string().optional(),
-                recurrence: z.array(z.string()).optional(),
-                start: z
-                  .object({
-                    dateTime: z.iso.datetime({ offset: true }).optional(),
-                    date: z.string().optional(),
-                  })
-                  .optional(),
-                end: z
-                  .object({
-                    dateTime: z.iso.datetime({ offset: true }).optional(),
-                    date: z.string().optional(),
-                  })
-                  .optional(),
-              }),
+              z
+                .object({
+                  id: z.string(),
+                  status: z.string().optional(),
+                  transparency: z.string().optional(),
+                  iCalUID: z.string().min(1).max(1024).optional(),
+                  organizer: z
+                    .object({ email: z.email(), self: z.boolean().optional() })
+                    .optional(),
+                  attendeesOmitted: z.literal(false).optional(),
+                  attendees: z
+                    .array(
+                      z.object({
+                        email: z.email(),
+                        self: z.boolean().optional(),
+                        organizer: z.boolean().optional(),
+                        additionalGuests: z.number().optional(),
+                      }),
+                    )
+                    .max(7)
+                    .optional(),
+                  recurringEventId: z.string().optional(),
+                  recurrence: z.array(z.string()).optional(),
+                  start: z
+                    .object({
+                      dateTime: z.iso.datetime({ offset: true }).optional(),
+                      date: z.string().optional(),
+                    })
+                    .optional(),
+                  end: z
+                    .object({
+                      dateTime: z.iso.datetime({ offset: true }).optional(),
+                      date: z.string().optional(),
+                    })
+                    .optional(),
+                })
+                .passthrough(),
             )
             .max(250)
             .default([]),
@@ -94,22 +104,42 @@ export function googleInterviewEventChanges(request: typeof fetch = fetch) {
         throw googleStaffFailure("google_availability_incomplete", 503);
       let excludedCopy = false;
       for (const e of result.data.items) {
-        if (
-          (!member && e.id === googleInterviewEventId(d.transactionId)) ||
-          e.status === "cancelled" ||
-          e.transparency === "transparent"
-        )
-          continue;
+        if (e.status === "cancelled" || e.transparency === "transparent") continue;
         const start = Date.parse(e.start?.dateTime ?? ""),
           end = Date.parse(e.end?.dateTime ?? "");
         if (
           member &&
           !excludedCopy &&
+          member.email.trim().toLowerCase() === d.organizerEmail.trim().toLowerCase() &&
+          e.id === member.source.id
+        ) {
+          // An ID alone is not proof: verify the same owned meeting and version
+          // observed for approval. A second copy must still be checked.
+          try {
+            const observed = googleEventObservation(e, d);
+            if (
+              observed.etag === member.source.etag &&
+              observed.startAt === member.source.startAt &&
+              observed.endAt === member.source.endAt &&
+              observed.iCalUID === member.source.iCalUID
+            ) {
+              excludedCopy = true;
+              continue;
+            }
+          } catch {
+            // Unverified copies remain busy/unknown; never leak event contents.
+          }
+        }
+        if (
+          member &&
+          member.email.trim().toLowerCase() !== d.organizerEmail.trim().toLowerCase() &&
+          !excludedCopy &&
           member.source.iCalUID &&
           e.status === "confirmed" &&
           e.iCalUID === member.source.iCalUID &&
           !e.recurringEventId &&
-          !e.recurrence?.length &&
+          !e.recurrence &&
+          !e.originalStartTime &&
           e.organizer?.email.trim().toLowerCase() === d.organizerEmail.trim().toLowerCase() &&
           start === Date.parse(member.source.startAt) &&
           end === Date.parse(member.source.endAt)
@@ -131,7 +161,9 @@ export function googleInterviewEventChanges(request: typeof fetch = fetch) {
             guests.every((a) => expected.includes(a.email.trim().toLowerCase())) &&
             e.attendees!.every((a) => !a.additionalGuests) &&
             e.attendees!.filter((a) => a.self).length === 1 &&
-            e.attendees!.some((a) => a.self && a.email.trim().toLowerCase() === member.email)
+            e.attendees!.some(
+              (a) => a.self && a.email.trim().toLowerCase() === member.email.trim().toLowerCase(),
+            )
           ) {
             excludedCopy = true;
             continue;

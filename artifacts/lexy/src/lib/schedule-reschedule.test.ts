@@ -24,6 +24,20 @@ const original: ScheduleEditRecord = {
 const future = { ...original, scheduledAt: "2030-11-02T10:00:00.000Z" };
 const now = Date.parse("2030-10-30T00:00:00Z");
 
+test("panel reschedules expect a pending proposal, including opaque removal revisions", () => {
+  for (const panelRevision of ["reviewed-panel", "removed-panel-tombstone"]) {
+    const schedule = { ...original, panelRevision };
+    const draft = initialRescheduleDraft(future);
+    const before = { ...draft };
+    const update = rescheduleUpdate(schedule, draft, original.scheduledAt, now);
+    assert.equal(update.status, "pending");
+    assert.equal(update.expectedVersion, original.version);
+    assert.equal(update.scheduledAt, future.scheduledAt);
+    assert.deepEqual(draft, before, "creating or retrying an update must retain the draft");
+    assert.equal(hasRequestedTiming({ ...schedule, ...update }, draft, original.scheduledAt), true);
+  }
+});
+
 test("reschedule updates contain only timing, status and the displayed revision", () => {
   const before = { ...original };
   const update = rescheduleUpdate(

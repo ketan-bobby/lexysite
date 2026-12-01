@@ -370,6 +370,7 @@ class AgentOrchestrator {
             row.candidateId === context.input.candidateId && Number.isFinite(row.score) &&
             row.score >= 0 && row.score <= 100 && ["advance", "hold", "reject"].includes(row.recommendation)))) &&
           (agentId !== "verification" || (run.output?.checked === 1 && run.output?.identityVerified === false &&
+            run.output?.requiresHumanResolution === true && run.output?.results?.length === 1 &&
             run.output?.results?.some((row: any) => row.candidateId === context.input.candidateId &&
               typeof row.verificationRecordId === "string" && row.status === "pending"))) &&
           (agentId !== "outreach" || (run.output?.messagesPending === 1 &&
@@ -1875,6 +1876,8 @@ Return JSON:
     // --- Path 1: verify single candidate by ID
     if (candidateId) {
       const [c] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, candidateId)).limit(1);
+      if ((input as any)[WORKFLOW_OUTREACH_CONTEXT] && (!c?.tenantId || c.dataErasedAt || c.doNotContact))
+        throw new WorkflowConflict("Canonical candidate ownership and consent are required.", 409);
       const candidateCtx = c
         ? { name: `${c.firstName} ${c.lastName}`, email: c.email, phone: c.phone, linkedinUrl: c.linkedinUrl, currentTitle: c.currentTitle, currentCompany: c.currentCompany, skills: c.skills }
         : input;

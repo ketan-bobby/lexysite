@@ -77,7 +77,7 @@ export function RescheduleScheduleDialog({
       );
       if (
         saved.applicationId !== baseline.applicationId ||
-        saved.status !== "rescheduled" ||
+        saved.status !== update.status ||
         !hasRequestedTiming(saved, draft, originalStart)
       )
         throw new Error("The saved schedule could not be verified. Review its latest details.");
@@ -85,7 +85,9 @@ export function RescheduleScheduleDialog({
       toast({
         title: "Rescheduled in Lexy",
         description:
-          "No candidate invitation or Outlook event was changed. Review any existing Outlook hold separately.",
+          saved.status === "pending"
+            ? "The saved panel was rechecked. The candidate must reconfirm. No invitation or calendar update was sent."
+            : "No candidate invitation or Outlook event was changed. Use Update existing Outlook invitation to review a guest meeting separately.",
       });
       onClose();
     } catch (failure) {
@@ -197,9 +199,14 @@ export function RescheduleScheduleDialog({
             {baseline.durationMinutes} minutes. Times use {zone}.
           </p>
           <div className="rounded-lg border p-3 text-sm text-muted-foreground">
-            This changes only the Lexy schedule. Calendar availability has not been checked.
-            Existing Outlook holds stay at their old time. No candidate invitation or calendar
-            update will be sent. Interviewer, location, notes and feedback stay unchanged.
+            This changes only the Lexy schedule.
+            {baseline.panelRevision
+              ? " Every saved panel member will be rechecked before saving. If availability is unknown or anyone is unavailable, nothing will be saved and your draft will stay here. The candidate must reconfirm the new proposal."
+              : " Calendar availability has not been checked."}{" "}
+            Existing Outlook holds and guest invitations stay at their old time. No candidate
+            invitation or calendar update will be sent by this save. After saving, use Update
+            existing Outlook invitation for a separate staff-approved guest meeting change.
+            Interviewer, location, notes and feedback stay unchanged.
           </div>
           <fieldset disabled={pending} className="space-y-3 min-w-0">
             <div className="grid gap-3 sm:grid-cols-2">

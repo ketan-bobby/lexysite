@@ -11,6 +11,7 @@ import { isJobApproved } from "./job-approval-gate";
 import { scheduleVersion } from "./coordinator-schedule-version";
 import { z } from "zod/v4";
 import { sameGoogleInvitationPanel } from "./google-invitation-panel";
+import { googleMeetIsFresh } from "./google-meet-freshness";
 
 const instant = z.iso.datetime({ offset: true });
 const operationHistory = z
@@ -50,7 +51,7 @@ export function projectCandidateGoogleMeet(
   now = Date.now(),
 ): CandidateGoogleMeetView | null {
   const {
-    context: { schedule, application, candidate },
+    context: { schedule, application, candidate, job },
     connection: c,
     attempt: a,
     organizer,
@@ -58,7 +59,10 @@ export function projectCandidateGoogleMeet(
   if (
     candidate.id !== self.candidateId ||
     candidate.userId !== self.userId ||
-    application.candidateId !== self.candidateId
+    application.candidateId !== self.candidateId ||
+    schedule.applicationId !== application.id ||
+    application.jobId !== job.id ||
+    (schedule.tenantId !== application.tenantId && schedule.tenantId !== job.tenantId)
   )
     return null;
   const hidden: CandidateGoogleMeetView = {
@@ -123,12 +127,16 @@ export function projectCandidateGoogleMeet(
       a.provider !== "google" ||
       a.status !== "accepted" ||
       !a.acceptedAt ||
+      !Number.isFinite(new Date(a.acceptedAt).getTime()) ||
       a.eventId !== googleInterviewEventId(a.transactionId) ||
       a.recipientHash !== invitationRecipientHash(candidate.email) ||
       !a.googleSnapshot ||
       a.googleSnapshot.subjectHash !== digest(c.subject) ||
       a.googleSnapshot.conferenceStatus !== "ready" ||
-      !safeGoogleMeetUrl(a.googleSnapshot.meetUrl)
+      !safeGoogleMeetUrl(a.googleSnapshot.meetUrl) ||
+      // Explicit native details win. Never invent a provider preference, parse
+      // free text for a link, or overwrite location to make the receipt visible.
+      (schedule.location?.trim() && schedule.location.trim() !== a.googleSnapshot.meetUrl)
     )
       return hidden;
     const g = a.googleSnapshot;
@@ -170,13 +178,20 @@ export function projectCandidateGoogleMeet(
           schedule.scheduledAt.getTime() + schedule.durationMinutes * 60_000)
     )
       return hidden;
-    if (
+    const receiptMatches = (r: CandidateMeetRecord) =>
       candidateBinding
-        ? g.candidateSnapshotHash !== googleCandidateInvitationSnapshot(record, organizer)
-        : (last?.targetSnapshotHash ?? g.snapshotHash) !==
-          googleInvitationSnapshot(record, organizer)
-    )
-      return hidden;
+        ? g.candidateSnapshotHash === googleCandidateInvitationSnapshot(r, organizer)
+        : (last?.targetSnapshotHash ?? g.snapshotHash) === googleInvitationSnapshot(r, organizer);
+    // A renewed grant for the SAME verified subject may read the original
+    // accepted event again. Prove the immutable booking against the original
+    // grant revision, then require freshness bound to the CURRENT grant below.
+    // This never approves a mutation or relaxes the exact panel binding.
+    const originalGrant = {
+      ...record,
+      connection: { ...c, revision: g.connectionRevision },
+    };
+    if (!receiptMatches(record) && !receiptMatches(originalGrant)) return hidden;
+    if (!googleMeetIsFresh(record, now)) return hidden;
     return { ...hidden, status: "ready", meetUrl: g.meetUrl };
   } catch {
     // Missing/malformed private evidence must never become a usable URL.

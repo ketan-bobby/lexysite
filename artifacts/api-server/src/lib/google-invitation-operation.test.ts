@@ -4,8 +4,46 @@ import { actor, operationFixture } from "./google-operation.test-fixture";
 import { googleInvitationService } from "./google-interview-invitation";
 import { config } from "./google-operation.test-fixture";
 import { randomUUID } from "node:crypto";
+import { googleInvitationOperationService } from "./google-invitation-operation";
+import { googleInterviewEventChanges } from "./google-interview-event-changes";
 
 const id = "fixture-schedule";
+test("The native reschedule dialog's rescheduled state can update the existing invitation", async () => {
+  const f = operationFixture();
+  f.mutate((r) => {
+    r.context.schedule.status = "rescheduled";
+  });
+  assert.equal((await f.service.apply(actor, id, await f.input())).status, "accepted");
+  assert.equal(f.writes, 1);
+});
+
+test("Conditional provider failures retain committed intents and never retry PATCH or DELETE", async () => {
+  for (const cancel of [false, true]) {
+    const f = operationFixture(cancel);
+    let writes = 0;
+    const changes = googleInterviewEventChanges(async (_url, init) => {
+      writes++;
+      assert.equal(init?.method, cancel ? "DELETE" : "PATCH");
+      assert.equal(new Headers(init?.headers).get("If-Match"), '"source-etag"');
+      assert.ok(f.latest(), "intent must be durable before provider mutation");
+      return new Response(null, { status: 412 });
+    });
+    const service = googleInvitationOperationService({
+      store: f.store,
+      config: () => config,
+      provider: f.provider,
+      events: { ...f.events, reschedule: changes.reschedule, cancel: changes.cancel },
+    });
+    const input = await f.input();
+    const result = await service.apply(actor, id, input);
+    assert.equal(result.status, "needs_review");
+    assert.equal(f.latest()?.acceptedAt, null);
+    await assert.rejects(service.apply(actor, id, input));
+    assert.equal((await service.review(actor, id)).status, "needs_review");
+    assert.equal(writes, 1);
+  }
+});
+
 test("Review rotates proofs without changing intent; one approved time-only operation is accepted", async () => {
   const f = operationFixture(),
     input = await f.input();
@@ -15,6 +53,10 @@ test("Review rotates proofs without changing intent; one approved time-only oper
   assert.notEqual(refreshed.approvalToken, input.expectedApprovalToken);
   const sent = await f.service.apply(actor, id, input);
   assert.equal(sent.status, "accepted");
+  assert.equal(sent.sourceEtag, '"source-etag"');
+  assert.equal(sent.connectionRevision, f.state.connection!.revision);
+  assert.equal(sent.previousStart?.toISOString(), f.latest()!.previousStart);
+  assert.equal(sent.previousEnd?.toISOString(), f.latest()!.previousEnd);
   assert.equal(sent.deliveryConfirmed, false);
   assert.equal(f.writes, 1);
   assert.equal(f.latest()?.kind, "reschedule");
@@ -266,53 +308,82 @@ test("Reconnecting the same verified Google subject needs fresh approval; a diff
   assert.equal((await f.service.review(actor, id)).status, "unavailable");
 });
 
-test("A current accepted Google panel reviews all guests and changes the original event once", async () => {
-  for (const cancel of [false, true]) {
-    const f = operationFixture(cancel);
+test("Exact panels recheck all calendars in both phases without refreshing under locks", async () => {
+  const f = operationFixture();
+  f.panel();
+  const input = await f.input();
+  assert.deepEqual(f.observedPanels[0], ["panel@example.test"]);
+  assert.equal((await f.service.apply(actor, id, input)).status, "accepted");
+  assert.equal(f.panelChecks, 2);
+  assert.equal(f.checks, 0, "No organizer-only fallback");
+  assert.equal(f.preparations, 3, "Review and each apply phase prepare before locking");
+  assert.equal(f.writes, 1);
+  assert.equal(f.state.attempt!.googleSnapshot!.operations!.length, 1);
+});
+
+test("Panel cancellations remain outside time-change approval", async () => {
+  const f = operationFixture(true),
+    input = await f.input();
+  f.panel();
+  assert.equal((await f.service.review(actor, id)).status, "unavailable");
+  await assert.rejects(f.service.apply(actor, id, input));
+  assert.equal(f.writes, 0);
+});
+
+test("Panel busy/unknown checks stop early or retain a late intent without resending", async () => {
+  for (const late of [false, true]) {
+    const f = operationFixture();
     f.panel();
-    const originalId = f.state.attempt!.eventId;
-    const review = await f.service.review(actor, id);
-    assert.equal(review.status, "ready");
-    assert.deepEqual(review.panelRecipientEmails, ["panel@example.test"]);
     const input = await f.input();
-    const result = await f.service.apply(actor, id, input);
-    assert.equal(result.status, "accepted");
-    assert.deepEqual(result.panelRecipientEmails, ["panel@example.test"]);
-    assert.equal(result.deliveryConfirmed, false);
-    assert.equal(f.state.attempt!.eventId, originalId);
-    assert.equal(f.writes, 1);
-    assert.ok(
-      f.observedPanels.every((panel) => JSON.stringify(panel) === '["panel@example.test"]'),
-    );
+    if (late) f.afterClaim(() => f.panelBusy());
+    else f.panelBusy();
+    if (late) {
+      assert.equal((await f.service.apply(actor, id, input)).status, "needs_review");
+      assert.equal(f.latest()?.acceptedAt, null);
+    } else {
+      await assert.rejects(f.service.apply(actor, id, input));
+      assert.equal(f.latest(), undefined);
+    }
+    assert.equal(f.writes, 0);
     await assert.rejects(f.service.apply(actor, id, input));
-    assert.equal(f.writes, 1);
   }
 });
 
-test("Panel revision, binding and original Google receipt must agree; solo and Outlook proof cannot be inherited", async () => {
+test("Missing panel preparation and changed panel bindings cannot fall back to solo checks", async () => {
+  for (const mode of ["missing", "binding", "late-binding"]) {
+    const f = operationFixture();
+    f.panel();
+    const input = await f.input();
+    if (mode === "missing") delete f.store.preparePanelAvailability;
+    if (mode === "binding")
+      f.mutate((r) => {
+        r.panel!.binding = "changed";
+      });
+    if (mode === "late-binding")
+      f.afterClaim((r) => {
+        r.panel!.binding = "changed";
+      });
+    if (mode === "late-binding")
+      assert.equal((await f.service.apply(actor, id, input)).status, "needs_review");
+    else await assert.rejects(f.service.apply(actor, id, input));
+    assert.equal(f.writes, 0);
+    assert.equal(f.checks, 0);
+  }
+});
+
+test("Any saved or current panel evidence blocks operations, without silently dropping guests", async () => {
   for (const mutate of [
     (r: ReturnType<typeof operationFixture>["state"]) => {
-      r.panel = undefined;
+      r.context.schedule.panelRevision = "saved-panel";
     },
     (r: ReturnType<typeof operationFixture>["state"]) => {
-      r.panel!.binding = digestForTest;
-    },
-    (r: ReturnType<typeof operationFixture>["state"]) => {
-      r.context.schedule.panelRevision = "changed";
-    },
-    (r: ReturnType<typeof operationFixture>["state"]) => {
-      delete r.attempt!.googleSnapshot!.panelSnapshot;
-    },
-    (r: ReturnType<typeof operationFixture>["state"]) => {
-      r.context.schedule.panelRevision = null;
-      r.panel = undefined;
+      r.attempt!.googleSnapshot!.panelSnapshot = { revision: "old-panel", binding: "f".repeat(64) };
     },
     (r: ReturnType<typeof operationFixture>["state"]) => {
       r.attempt!.panelSnapshot = {} as NonNullable<typeof r.attempt>["panelSnapshot"];
     },
   ]) {
     const f = operationFixture();
-    f.panel();
     const input = await f.input();
     f.mutate(mutate);
     assert.equal((await f.service.review(actor, id)).status, "unavailable");
@@ -321,73 +392,15 @@ test("Panel revision, binding and original Google receipt must agree; solo and O
     assert.equal(f.latest(), undefined);
   }
 });
-const digestForTest = "f".repeat(64);
 
-test("panel availability is mandatory before the claim and rechecked before PATCH, never for cancellation", async () => {
-  for (const late of [false, true]) {
-    const f = operationFixture();
-    f.panel();
-    const input = await f.input();
-    if (late) f.afterClaim(() => f.panelBusy());
-    else f.panelBusy();
-    if (late) assert.equal((await f.service.apply(actor, id, input)).status, "needs_review");
-    else await assert.rejects(f.service.apply(actor, id, input));
-    assert.equal(f.writes, 0);
-    assert.equal(f.preparations, 1);
-    assert.equal(f.panelChecks, late ? 2 : 1);
-    assert.equal(!!f.latest(), late);
-  }
-  const f = operationFixture();
-  f.panel();
-  await f.service.apply(actor, id, await f.input());
-  assert.equal(f.panelChecks, 2);
-  assert.equal(f.writes, 1);
-  const cancel = operationFixture(true);
-  cancel.panel();
-  cancel.panelBusy();
-  assert.equal((await cancel.service.apply(actor, id, await cancel.input())).status, "accepted");
-  assert.equal(cancel.preparations, 0);
-  assert.equal(cancel.panelChecks, 0);
-});
-
-test("a panel cannot silently fall back to organizer-only checks when preparation is unavailable", async () => {
-  const f = operationFixture();
-  f.panel();
-  const input = await f.input();
-  f.store.preparePanelAvailability = undefined;
-  await assert.rejects(f.service.apply(actor, id, input));
-  assert.equal(f.writes, 0);
-  assert.equal(f.latest(), undefined);
-});
-
-test("A changed reviewed panel cannot use an old approval, including after a durable claim", async () => {
-  for (const late of [false, true]) {
-    const f = operationFixture();
-    f.panel();
-    const input = await f.input();
-    const change = () =>
-      f.mutate((r) => {
-        r.panel!.binding = digestForTest;
-        r.panel!.recipients[1].email = "changed@example.test";
-        r.attempt!.googleSnapshot!.panelSnapshot!.binding = digestForTest;
-      });
-    if (late) f.afterClaim(change);
-    else change();
-    if (late) assert.equal((await f.service.apply(actor, id, input)).status, "needs_review");
-    else await assert.rejects(f.service.apply(actor, id, input));
-    assert.equal(f.writes, 0);
-  }
-});
-
-test("Uncertain panel changes never resend; only a correlated PATCH can reconcile", async () => {
+test("A panel added after claim retains the intent without mutating Google", async () => {
   for (const cancel of [false, true]) {
-    const f = operationFixture(cancel);
-    f.panel();
-    const input = await f.input();
-    f.lose();
+    const f = operationFixture(cancel),
+      input = await f.input();
+    f.afterClaim(() => f.panel());
     assert.equal((await f.service.apply(actor, id, input)).status, "needs_review");
+    assert.equal(f.writes, 0);
+    assert.equal(f.latest()?.acceptedAt, null);
     await assert.rejects(f.service.apply(actor, id, input));
-    assert.equal((await f.service.review(actor, id)).status, cancel ? "needs_review" : "current");
-    assert.equal(f.writes, 1);
   }
 });

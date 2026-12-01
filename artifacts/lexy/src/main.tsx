@@ -11,8 +11,19 @@
 
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "next-themes";
+import { setAuthTokenGetter } from "@workspace/api-client-react";
+import { authHeaders } from "./lib/api";
 import App from "./App";
 import "./index.css";
+
+// Match apiFetch in development previews where third-party cookies are blocked.
+// Read the current session on every request; production remains cookie-only.
+if (import.meta.env.DEV) {
+  setAuthTokenGetter(() => {
+    const authorization = authHeaders().Authorization;
+    return authorization?.startsWith("Bearer ") ? authorization.slice(7) : null;
+  });
+}
 
 /*
  * Silence the benign "ResizeObserver loop completed with undelivered

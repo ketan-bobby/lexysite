@@ -13,7 +13,8 @@ import {
 import { FindSchedulePanelTimesBody, SetPanelCalendarConsentBody } from "@workspace/api-zod";
 import { getAuthUserId } from "../lib/auth-token";
 import { calendarStaff } from "../lib/calendar-staff";
-import { visibleSchedule } from "./outlook-calendar";
+import { visibleSchedule } from "../lib/outlook-calendar-access";
+import type { TenantScopeReader } from "../lib/tenantUtils";
 import { scheduleVersion } from "../lib/coordinator-schedule-version";
 import { isJobApproved } from "../lib/job-approval-gate";
 import { outlookCalendarRequest } from "../lib/outlook-calendar";
@@ -40,8 +41,8 @@ async function coordinator(userId: string | null) {
     );
   return caller;
 }
-async function schedule(caller: Caller, id: string) {
-  const row = await visibleSchedule(caller, id);
+async function schedule(caller: Caller, id: string, reader?: TenantScopeReader) {
+  const row = await visibleSchedule(caller, id, false, reader);
   if (
     !isJobApproved(row.job.status) ||
     row.schedule.type === "ai_interview" ||
@@ -55,7 +56,7 @@ async function schedule(caller: Caller, id: string) {
     );
   return row;
 }
-function fail(error: unknown, res: Response, next: NextFunction) {
+function fail(error: unknown, res: Response, _next: NextFunction) {
   if (error instanceof z.ZodError) {
     res.status(400).json({
       code: "invalid_input",
@@ -70,10 +71,18 @@ function fail(error: unknown, res: Response, next: NextFunction) {
         error:
           "One or more calendars could not be checked. Availability is unknown; no common times can be confirmed.",
       });
+    } else if (error.status === 404) {
+      // Missing, unowned and unapproved requisitions have identical responses.
+      res.status(404).json({ code: "schedule_not_found", error: "Schedule not found." });
     } else res.status(error.status).json({ code: error.code, error: error.message });
     return;
   }
-  next(error);
+  // An unexpected read/storage failure is unknown, never an empty/free panel.
+  // Do not expose provider payloads or database diagnostics to coordinators.
+  res.status(503).json({
+    code: "panel_unknown",
+    error: "Panel availability could not be verified. No common times can be confirmed.",
+  });
 }
 router.get("/outlook-calendar/panel-consent", async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
@@ -152,7 +161,8 @@ router.get("/outlook-calendar/schedules/:scheduleId/panel-members", async (req, 
     const row = await schedule(caller, String(req.params.scheduleId));
     const result = await dbAdmin.transaction(async (tx) => {
       await storage(tx);
-      return members(caller, row, tx);
+      const current = await schedule(caller, row.schedule.id, tx);
+      return members(caller, current, tx);
     });
     res.json({
       scheduleId: row.schedule.id,
@@ -197,7 +207,7 @@ router.post("/outlook-calendar/schedules/:scheduleId/panel-times", async (req, r
         .from(candidatesTable)
         .where(eq(candidatesTable.id, row.candidate.id))
         .for("share");
-      const current = await schedule(caller, row.schedule.id);
+      const current = await schedule(caller, row.schedule.id, tx);
       if (scheduleVersion(current.schedule) !== input.expectedVersion) throw unavailable();
       // Shared row locks serialize consent revocation and staff-status changes
       // against the bounded provider read. Never return partial-panel success.
@@ -210,10 +220,10 @@ router.post("/outlook-calendar/schedules/:scheduleId/panel-times", async (req, r
         input.end,
         input.bufferMinutes,
       );
-      const latest = await schedule(caller, current.schedule.id);
+      const latest = await schedule(caller, current.schedule.id, tx);
       if (scheduleVersion(latest.schedule) !== input.expectedVersion) throw unavailable();
       for (const { member } of panel)
-        if (!(await memberAllowed(member, latest))) throw unavailable();
+        if (!(await memberAllowed(member, latest, tx))) throw unavailable();
       return {
         scheduleId: current.schedule.id,
         version: input.expectedVersion,

@@ -11,6 +11,7 @@ import { Loader2 } from "lucide-react";
 import { WorkflowDecisionCorrection } from "./WorkflowDecisionCorrection";
 import { ErrorLine, FINAL_STEP, errText, useIdempotency } from "./workflow-shared";
 import { refreshWorkflowDecisionViews } from "@/lib/workflow-decision-cache";
+import { WorkflowAssessmentNotice } from "./WorkflowAssessmentNotice";
 
 type Outcome = "hire" | "hold" | "decline";
 const LABEL: Record<Outcome, string> = { hire: "Hire", hold: "Hold", decline: "Decline" };
@@ -114,7 +115,7 @@ function HumanDecisionEditor({ wf, jobId, canApprove, jobApproved }: HumanDecisi
   const reasonOk = trimmed.length >= 10 && trimmed.length <= 4000;
   const stateOk = wf.status === "ready" && !wf.stale && jobApproved;
   const formVisible =
-    !correcting && isNext && wf.status !== "cancelled" && wf.status !== "completed";
+    !current && !correcting && isNext && wf.status !== "cancelled" && wf.status !== "completed";
   const canSubmit = canApprove && stateOk && !!outcome && reasonOk && !m.isPending;
 
   const refresh = () => refreshWorkflowDecisionViews(qc, jobId, wf.id);
@@ -156,6 +157,7 @@ function HumanDecisionEditor({ wf, jobId, canApprove, jobApproved }: HumanDecisi
       data-testid={`human-decision-${wf.id}`}
     >
       <p className="text-sm font-medium">Final hiring decision</p>
+      <WorkflowAssessmentNotice wf={wf} />
       <p
         className="text-xs text-muted-foreground"
         data-testid={`text-decision-distinction-${wf.id}`}

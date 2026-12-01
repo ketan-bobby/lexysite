@@ -18,33 +18,49 @@ export function requireScheduleVersion(value: { version?: unknown }): string {
 
 function invalidScheduleFields(row: Record<string, unknown>): string[] {
   const invalid: string[] = [];
-  try { requireScheduleVersion(row); } catch { invalid.push("version"); }
+  try {
+    requireScheduleVersion(row);
+  } catch {
+    invalid.push("version");
+  }
   for (const key of ["id", "applicationId", "type"])
     if (typeof row[key] !== "string" || !row[key]) invalid.push(key);
   if (typeof row.scheduledAt !== "string" || !Number.isFinite(Date.parse(row.scheduledAt)))
     invalid.push("scheduledAt");
-  if (typeof row.durationMinutes !== "number" || !Number.isInteger(row.durationMinutes) ||
-    row.durationMinutes < 5 || row.durationMinutes > 480) invalid.push("durationMinutes");
+  if (
+    typeof row.durationMinutes !== "number" ||
+    !Number.isInteger(row.durationMinutes) ||
+    row.durationMinutes < 5 ||
+    row.durationMinutes > 480
+  )
+    invalid.push("durationMinutes");
   if (!(row.interviewerId === null || typeof row.interviewerId === "string"))
     invalid.push("interviewerId");
-  if (!["pending", "scheduled", "confirmed", "rescheduled", "cancelled", "completed"].includes(String(row.status)))
+  if (
+    !["pending", "scheduled", "confirmed", "rescheduled", "cancelled", "completed"].includes(
+      String(row.status),
+    )
+  )
     invalid.push("status");
-  if (!(
+  if (
+    !(
       row.feedbackRating == null ||
       (typeof row.feedbackRating === "number" &&
         Number.isInteger(row.feedbackRating) &&
         row.feedbackRating >= 1 &&
         row.feedbackRating <= 5)
-    )) invalid.push("feedbackRating");
+    )
+  )
+    invalid.push("feedbackRating");
   for (const key of [
-      "candidateName",
-      "candidateEmail",
-      "jobTitle",
-      "interviewerName",
-      "location",
-      "notes",
-      "feedbackNotes",
-    ])
+    "candidateName",
+    "candidateEmail",
+    "jobTitle",
+    "interviewerName",
+    "location",
+    "notes",
+    "feedbackNotes",
+  ])
     if (row[key] != null && typeof row[key] !== "string") invalid.push(key);
   return invalid;
 }
@@ -55,7 +71,9 @@ function parseRecord(value: unknown): ScheduleEditRecord {
   const row = value as Record<string, unknown>;
   const invalid = invalidScheduleFields(row);
   if (invalid.length)
-    throw new Error(`The schedule response could not be verified. Invalid fields: ${invalid.join(", ")}.`);
+    throw new Error(
+      `The schedule response could not be verified. Invalid fields: ${invalid.join(", ")}.`,
+    );
   return row as ScheduleEditRecord;
 }
 
@@ -76,7 +94,9 @@ export interface CoordinatorScheduleOverview {
 
 // List availability is separate from edit eligibility. Never cast an invalid
 // row to ScheduleEditRecord or pass it to a mutation/provider control.
-export async function readCoordinatorSchedules(response: Response): Promise<CoordinatorScheduleOverview> {
+export async function readCoordinatorSchedules(
+  response: Response,
+): Promise<CoordinatorScheduleOverview> {
   const body = await responseJson(response);
   if (!Array.isArray(body)) throw new Error("The interview queue could not be verified.");
   const result: CoordinatorScheduleOverview = { schedules: [], unverified: [], total: body.length };
@@ -87,7 +107,8 @@ export async function readCoordinatorSchedules(response: Response): Promise<Coor
   body.forEach((value: unknown, position: number) => {
     const row: Record<string, unknown> =
       value && typeof value === "object" && !Array.isArray(value)
-        ? value as Record<string, unknown> : {};
+        ? (value as Record<string, unknown>)
+        : {};
     const invalidFields = invalidScheduleFields(row);
     if (typeof row.id === "string" && (idCounts.get(row.id) ?? 0) > 1)
       invalidFields.push("duplicate id");
@@ -95,14 +116,16 @@ export async function readCoordinatorSchedules(response: Response): Promise<Coor
       result.schedules.push(parseRecord(row));
       return;
     }
-    const text = (key: string) => typeof row[key] === "string" ? row[key] as string : null;
+    const text = (key: string) => (typeof row[key] === "string" ? (row[key] as string) : null);
     result.unverified.push({
       position,
       id: text("id"),
       candidateName: text("candidateName"),
       jobTitle: text("jobTitle"),
-      scheduledAt: typeof row.scheduledAt === "string" && Number.isFinite(Date.parse(row.scheduledAt))
-        ? row.scheduledAt : null,
+      scheduledAt:
+        typeof row.scheduledAt === "string" && Number.isFinite(Date.parse(row.scheduledAt))
+          ? row.scheduledAt
+          : null,
       invalidFields,
     });
   });

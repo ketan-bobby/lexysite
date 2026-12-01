@@ -481,6 +481,7 @@ function CandidateCard({
   const qc = useQueryClient();
   const [, setLocation] = useLocation();
   const c = row.candidate;
+  const externalStageAuthority = row.stageAuthority === "external";
   const initials = `${c?.firstName?.charAt(0) ?? "?"}${c?.lastName?.charAt(0) ?? ""}`;
   /* Terminal semantics come from the canonical STAGE_COLS `terminal` flag — the
    * single source of truth. Terminal cards (hired/started/rejected/
@@ -1081,7 +1082,7 @@ function CandidateCard({
                 {restoreToBoard && (
                   <>
                     <DropdownMenuSub>
-                      <DropdownMenuSubTrigger className="text-xs">
+                      <DropdownMenuSubTrigger className="text-xs" disabled={externalStageAuthority}>
                         <RotateCcw className="w-3.5 h-3.5 mr-2" /> Restore to board
                       </DropdownMenuSubTrigger>
                       <DropdownMenuSubContent>
@@ -1124,14 +1125,14 @@ function CandidateCard({
                       <Copy className="w-3.5 h-3.5 mr-2" /> Copy interview link
                     </DropdownMenuItem>
                   )}
-                {row.stage === "shortlisted" && row.sourcedId && (
+                {!externalStageAuthority && row.stage === "shortlisted" && row.sourcedId && (
                   <DropdownMenuItem className="text-xs" onSelect={() => setReplyOpen(true)}>
                     <MessageSquare className="w-3.5 h-3.5 mr-2" /> Log candidate reply
                   </DropdownMenuItem>
                 )}
                 {/* When a draft occupies the primary slot, keep "Move to interview"
                   (acceptMutation) reachable here so no shortlisted action is lost. */}
-                {row.stage === "shortlisted" && row.sourcedId && draft && (
+                {!externalStageAuthority && row.stage === "shortlisted" && row.sourcedId && draft && (
                   <DropdownMenuItem
                     className="text-xs"
                     disabled={isPending}
@@ -1156,7 +1157,7 @@ function CandidateCard({
                       <Send className="w-3.5 h-3.5 mr-2" /> Send packet to HM
                     </DropdownMenuItem>
                   )}
-                {row.stage === "offer_extended" && row.applicationId && (
+                {!externalStageAuthority && row.stage === "offer_extended" && row.applicationId && (
                   <DropdownMenuItem
                     className="text-xs"
                     onSelect={() => declineOfferMutation.mutate()}
@@ -1207,6 +1208,7 @@ function CandidateCard({
                       <DropdownMenuItem
                         key={st.key}
                         className="text-xs"
+                        disabled={externalStageAuthority}
                         onSelect={() => moveWithoutAutomationMutation.mutate(st.key)}
                       >
                         <span className={cn("w-1.5 h-1.5 rounded-full mr-2 shrink-0", dot)} />
@@ -1215,7 +1217,7 @@ function CandidateCard({
                     );
                   },
                 )}
-                {!isTerminal && row.stage !== "offer_accepted" && (
+                {!externalStageAuthority && !isTerminal && row.stage !== "offer_accepted" && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
@@ -1496,6 +1498,12 @@ function CandidateCard({
             {/* Single primary stage action, rendered as a text link ("Advance →"). */}
             <div className="flex items-center gap-1 shrink-0">
               {(() => {
+                if (externalStageAuthority)
+                  return (
+                    <span className="text-xs text-muted-foreground" title="The employer assigned hiring-stage control to its ATS. Change the stage there. No ATS write or live synchronization is performed here.">
+                      ATS controls stage
+                    </span>
+                  );
                 const s = row.stage;
                 /* Sourced rows have no automatic next-step handler here. Keep
                  * manual placement visible instead of leaving an empty footer.

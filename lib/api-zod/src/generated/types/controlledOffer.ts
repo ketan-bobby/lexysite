@@ -25,6 +25,7 @@ export interface ControlledOffer {
   deliveryStartedAt?: string;
   deliveryReceiptId?: string;
   deliveryAttemptId?: string;
+  conflictingDeliveryReceiptIds?: string[];
   providerDelivery?: OfferProviderDelivery;
   deliveryReconciliation?: OfferDeliveryReconciliation;
   respondedAt?: string;

@@ -21,6 +21,11 @@ export function readTimeChangeView(value: unknown, scheduleId?: string): TimeCha
       (!v.request ||
         typeof v.request.id !== "string" ||
         !v.request.id ||
+        !(
+          v.request.availabilityNotes === null ||
+          (typeof v.request.availabilityNotes === "string" &&
+            v.request.availabilityNotes.length <= 1000)
+        ) ||
         !Number.isFinite(Date.parse(v.request.requestedAt)) ||
         !(v.request.reviewedAt === null || Number.isFinite(Date.parse(v.request.reviewedAt))) ||
         !(

@@ -4,7 +4,7 @@
  * not proof of production RLS/triggers, external booking or email delivery.
  */
 import assert from "node:assert/strict";
-import { after, before, mock, test } from "node:test";
+import { after, afterEach, before, mock, test } from "node:test";
 import express from "express";
 import type { Server } from "node:http";
 import { and, eq, sql } from "drizzle-orm";
@@ -13,7 +13,8 @@ import { createTransactionalDb } from "../test-fixtures/transactional-db";
 import { candidateTimeVersion } from "../lib/candidate-schedule-confirmation";
 import { scheduleVersion } from "../lib/coordinator-schedule-version";
 import { readFileSync } from "node:fs";
-import { CalendarError } from "../lib/outlook-calendar-core";
+import { mkdir, writeFile, access } from "node:fs/promises";
+import { CalendarError, scheduleBinding } from "../lib/outlook-calendar-core";
 import type { SavedSchedulePanel } from "@workspace/api-zod";
 import type { PanelTx } from "../lib/calendar-panel-access";
 import { createHash, randomUUID } from "node:crypto";
@@ -25,6 +26,7 @@ let base: string;
 let issueToken: (typeof import("../lib/auth-token"))["issueToken"];
 const remoteEvents = new Map<string, Record<string, unknown>>();
 let graphWrites = 0;
+let graphRequests = 0;
 let loseGraphReply = false;
 let failGraphBeforeWrite = false;
 let graphMailboxId = "synthetic-mailbox";
@@ -32,11 +34,14 @@ const invitationMailboxes = new Map<string, { id: string; mail: string }>();
 const panelBusy = new Map<string, unknown[]>();
 const panelFailed = new Set<string>();
 let panelProviderReads = 0;
+let bookingReadHook: (() => Promise<void>) | null = null;
+let panelReadBarrier: (() => Promise<void>) | undefined;
 let googleConfigured = true;
 let googleBusy = false;
 let googleFailure = false;
 let googleRotates = false;
 let googleReads = 0;
+let googleFixtureSequence = 0;
 const nativeZoomCalls: string[] = [];
 type NativeZoomEvent = {
   meetingId: string;
@@ -52,6 +57,7 @@ let nativeZoomLoseCreate = false;
 let nativeZoomLoseUpdate = false;
 let nativeZoomLoseCancel = false;
 let nativeZoomReads = 0;
+let nativeZoomInspectError = false;
 let nativeZoomAuthorizations = 0;
 const nativeZoomConfig = {
   clientId: "synthetic-zoom-client",
@@ -102,6 +108,8 @@ before(async () => {
       schema.candidateActionEventsTable,
       schema.userNotificationsTable,
       schema.jobRecruitersTable,
+      schema.recruiterAdminClientsTable,
+      schema.recruiterManagersTable,
       schema.interviewOfferedTimesTable,
       schema.interviewBookingLinksTable,
       schema.interviewTimeChangeRequestsTable,
@@ -112,7 +120,7 @@ before(async () => {
       schema.interviewZoomLinksTable,
       schema.auditLogsTable,
     ],
-    { requestContext: true },
+    { requestContext: true, lockTimeoutMs: 6000, statementTimeoutMs: 12_000 },
   );
   database = fixture.db;
   assert.match(fixture.schemaName, /^fixture_pilot_[a-f0-9]{32}$/);
@@ -128,6 +136,9 @@ before(async () => {
   assert.equal(functions.length, 3);
   for (const [definition] of functions)
     await database.execute(sql.raw(definition.replaceAll("public.", `"${fixture.schemaName}".`)));
+  await database.execute(
+    sql.raw(readFileSync("../../lib/db/drizzle/0077_interview_offered_times.sql", "utf8")),
+  );
   const linkDdl = readFileSync("../../lib/db/drizzle/0078_interview_booking_links.sql", "utf8");
   await database.execute(sql.raw(linkDdl.replaceAll("public.", `"${fixture.schemaName}".`)));
   const invitationDdl = readFileSync(
@@ -135,6 +146,9 @@ before(async () => {
     "utf8",
   );
   await database.execute(sql.raw(invitationDdl.replaceAll("public.", `"${fixture.schemaName}".`)));
+  await database.execute(
+    sql.raw(readFileSync("../../lib/db/drizzle/0088_google_interview_invitations.sql", "utf8")),
+  );
   await database.execute(
     sql.raw(readFileSync("../../lib/db/drizzle/0090_interview_zoom_links.sql", "utf8")),
   );
@@ -151,6 +165,9 @@ before(async () => {
     "utf8",
   );
   await database.execute(sql.raw(withdrawalDdl.replaceAll("public.", `"${fixture.schemaName}".`)));
+  await database.execute(
+    sql.raw(readFileSync("../../lib/db/drizzle/0120_interview_time_change_notes.sql", "utf8")),
+  );
   const invitationChangeDdl = readFileSync(
     "../../lib/db/drizzle/0082_interview_calendar_invitation_changes.sql",
     "utf8",
@@ -167,6 +184,14 @@ before(async () => {
   );
   await database.execute(
     sql.raw(readFileSync("../../lib/db/drizzle/0086_panel_invitation_snapshot.sql", "utf8")),
+  );
+  await database.execute(
+    sql.raw(
+      readFileSync(
+        "../../lib/db/drizzle/0119_interview_booking_availability.sql",
+        "utf8",
+      ).replaceAll("public.", `"${fixture.schemaName}".`),
+    ),
   );
   await database.execute(
     sql.raw(
@@ -201,6 +226,7 @@ before(async () => {
   await database.execute(sql.raw("ALTER TABLE interview_offered_times FORCE ROW LEVEL SECURITY"));
   await database.execute(sql.raw("REVOKE ALL ON interview_offered_times FROM PUBLIC, lexy_app"));
   await database.execute(sql.raw("REVOKE ALL ON interview_booking_links FROM PUBLIC, lexy_app"));
+  await database.execute(sql.raw("REVOKE ALL ON interview_booking_claims FROM PUBLIC, lexy_app"));
   await database.execute(
     sql.raw("REVOKE ALL ON interview_time_change_requests FROM PUBLIC, lexy_app"),
   );
@@ -271,6 +297,7 @@ before(async () => {
         },
         inspect: async (_token: string, id: string) => {
           nativeZoomReads++;
+          if (nativeZoomInspectError) throw new Error("Synthetic unknown provider result");
           return nativeZoomEvents.get(id) ?? null;
         },
         update: async (
@@ -361,6 +388,7 @@ before(async () => {
     namedExports: {
       outlookCalendarRequest:
         async (_userId: string) => async (path: string, init?: RequestInit) => {
+          graphRequests++;
           const url = new URL(path, "https://graph.microsoft.com/v1.0");
           if (url.pathname === "/me")
             return (
@@ -371,6 +399,12 @@ before(async () => {
             );
           if (url.pathname.endsWith("/calendarView")) {
             panelProviderReads++;
+            if (bookingReadHook) {
+              const hook = bookingReadHook;
+              bookingReadHook = null;
+              await hook();
+            }
+            await panelReadBarrier?.();
             if (panelFailed.has(_userId))
               throw new CalendarError(503, "panel_unknown", "Fixture calendar unavailable");
             return { value: panelBusy.get(_userId) ?? [] };
@@ -544,6 +578,50 @@ before(async () => {
   const app = express();
   app.use(express.json());
   app.use(withTenantContext);
+  if (process.env.TIME_CHANGE_BROWSER_FIXTURE === "1") {
+    // Loopback-only private-schema fixture. Never mounted by production bootstrap.
+    app.get("/fixture-browser-session", async (req, res) => {
+      const id = req.query.actor === "admin" ? "admin" : "owner";
+      const [user] = await database
+        .select()
+        .from(schema.usersTable)
+        .where(eq(schema.usersTable.id, id));
+      res.json({
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          tenantId: user.tenantId,
+        },
+        token: issueToken({ userId: user.id, role: user.role, tenantId: user.tenantId }),
+      });
+    });
+    app.get("/auth/me", async (req, res) => {
+      const { getAuthUserId } = await import("../lib/auth-token");
+      const id = getAuthUserId(req);
+      if (!id) return res.status(401).json({ error: "Sign in required" });
+      const [user] = await database
+        .select()
+        .from(schema.usersTable)
+        .where(eq(schema.usersTable.id, id));
+      if (!user) return res.status(401).json({ error: "Sign in required" });
+      return res.json({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        tenantId: user.tenantId,
+      });
+    });
+    app.get("/portal/interviews", async (req, res) => {
+      const id = await resolveCandidateId(req);
+      if (!id) return res.status(401).json({ error: "Sign in required" });
+      return res.json({
+        data: { scheduled: await listCandidateNativeSchedules(id), completed: [] },
+      });
+    });
+  }
   app.get("/fixture-native-schedules", async (req, res) => {
     const candidateId = await resolveCandidateId(req);
     if (!candidateId) return res.status(401).json({ error: "Unauthorized" });
@@ -570,6 +648,7 @@ before(async () => {
   app.use((await import("./schedule-panel")).default);
   app.use((await import("./google-panel-calendar")).default);
   app.use((await import("./staff-zoom-links")).default);
+  app.use((await import("./candidate-google-meet")).default);
   app.use((await import("cookie-parser")).default());
   app.use((await import("./zoom-staff-account")).default);
   app.use((await import("./notifications")).default);
@@ -606,6 +685,45 @@ test("ordinary request runs as lexy_app and cannot see an unrelated employer's j
     visibleJobs: 0,
   });
 });
+
+test(
+  "time-change browser fixture",
+  { skip: process.env.TIME_CHANGE_BROWSER_FIXTURE !== "1" },
+  async () => {
+    const row = await seedSchedule("browser-time-change");
+    const directory = new URL(
+      "../../../../generated-artifacts/time-change-browser/",
+      import.meta.url,
+    );
+    await mkdir(directory, { recursive: true });
+    const done = new URL("done", directory);
+    await assert.rejects(
+      access(done),
+      "Remove the previous browser fixture completion marker first",
+    );
+    await writeFile(new URL("ready.json", directory), JSON.stringify({ base, scheduleId: row.id }));
+    const until = Date.now() + 10 * 60_000;
+    let complete = false;
+    while (Date.now() < until) {
+      try {
+        await access(done);
+        complete = true;
+        break;
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    assert.ok(complete, "Browser fixture timed out");
+    assert.deepEqual(
+      await saved(row.id),
+      row,
+      "Browser actions must not alter the proposed appointment",
+    );
+    const view = await (await timeChangeHttp(row.id)).json();
+    assert.ok(view.request?.availabilityNotes, "Browser must persist optional notes");
+    assert.ok(view.request?.reviewedAt, "Browser must exercise the answered state");
+    assert.equal(graphWrites, 0, "No provider writes");
+  },
+);
 
 after(async () => {
   if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -674,6 +792,92 @@ test("time-change reads/writes reject other candidates, forged identity fields a
     401,
   );
 });
+test("availability notes persist privately, duplicate requests keep the original notes, and staff review answers the request", async () => {
+  const row = await seedSchedule("change-notes");
+  for (const availabilityNotes of [42, "x".repeat(1001), null]) {
+    assert.equal(
+      (await timeChangeHttp(row.id, { ...requestBody(row), availabilityNotes })).status,
+      400,
+    );
+  }
+  const notes = "Tuesdays after 14:00 UTC\nOr Thursday mornings.";
+  const first = await timeChangeHttp(row.id, {
+    ...requestBody(row),
+    availabilityNotes: `  ${notes}  `,
+  });
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+  assert.equal(receipt.request?.availabilityNotes, notes);
+  const retry = await timeChangeHttp(row.id, {
+    ...requestBody(row),
+    availabilityNotes: "Different retry notes",
+  });
+  assert.equal((await retry.json()).request?.availabilityNotes, notes);
+  assert.equal((await (await timeChangeHttp(row.id)).json()).request?.availabilityNotes, notes);
+  const staff = await (await timeChangeHttp(row.id, undefined, "admin", true)).json();
+  assert.equal(staff.request?.availabilityNotes, notes);
+  const reviewed = await timeChangeHttp(row.id, { requestId: receipt.request!.id }, "admin", true);
+  assert.equal(reviewed.status, 200);
+  const answered = await (await timeChangeHttp(row.id)).json();
+  assert.ok(answered.request?.reviewedAt);
+  assert.equal(answered.canRequest, false);
+  assert.deepEqual(await saved(row.id), row);
+});
+test("request compare-and-set rejects a changed private snapshot without revealing a staff revision", async () => {
+  const row = await seedSchedule("change-full-cas");
+  const { ownedSchedule } = await import("./interview-offered-times");
+  const { requestTimeChange } = await import("./interview-time-change-requests");
+  await assert.rejects(
+    database.transaction(async (tx) => {
+      const nativeTx = tx as unknown as Parameters<typeof ownedSchedule>[0];
+      const snapshot = await ownedSchedule(nativeTx, row.id, "owner-candidate", true, false);
+      await tx
+        .update(schema.interviewSchedulesTable)
+        .set({ feedbackNotes: "Staff-only edit" })
+        .where(eq(schema.interviewSchedulesTable.id, row.id));
+      assert.equal(candidateTimeVersion(await saved(row.id)), candidateTimeVersion(row));
+      await requestTimeChange(nativeTx, snapshot, candidateTimeVersion(row), "Available Friday");
+    }),
+    /This interview changed/,
+  );
+  assert.equal((await (await timeChangeHttp(row.id)).json()).request, null);
+  // An already-saved private edit is compatible with the candidate-visible revision.
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ feedbackNotes: "Private" })
+    .where(eq(schema.interviewSchedulesTable.id, row.id));
+  const response = await timeChangeHttp(row.id, requestBody(row));
+  assert.equal(response.status, 200);
+  assert.doesNotMatch(JSON.stringify(await response.json()), /Private|feedbackNotes|reviewedBy/);
+});
+test("public booking status never discloses signed-in availability notes", async () => {
+  const row = await seedSchedule("change-notes-public-boundary");
+  const minted = await (await mintBooking(row)).json();
+  assert.ok(minted.token);
+  const result = await timeChangeHttp(row.id, {
+    ...requestBody(row),
+    availabilityNotes: "Private availability from the signed-in candidate",
+  });
+  assert.equal(result.status, 200);
+  for (const write of [false, true]) {
+    const response = await fetch(
+      `${base}/public/interview-booking/time-change${write ? "" : "/read"}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: minted.token, ...(write ? requestBody(row) : {}) }),
+      },
+    );
+    assert.equal(response.status, 200);
+    const publicReceipt = (await response.json()) as ChangeView;
+    assert.ok(publicReceipt.request?.id);
+    assert.equal(publicReceipt.request.availabilityNotes, null);
+  }
+  assert.equal(
+    (await (await timeChangeHttp(row.id)).json()).request?.availabilityNotes,
+    "Private availability from the signed-in candidate",
+  );
+});
 test("time-change storage denies direct reads by the ordinary application role", async () => {
   await assert.rejects(
     database.transaction(async (tx) => {
@@ -737,7 +941,8 @@ test("a new proposal permits a new request without reusing or overwriting earlie
     .where(eq(schema.interviewSchedulesTable.id, row.id));
   const current = await saved(row.id);
   const empty = await (await timeChangeHttp(row.id)).json();
-  assert.equal(empty.request, null);
+  assert.equal(empty.request?.id, initial.request?.id);
+  assert.equal(empty.request?.currentProposal, false);
   assert.equal(empty.canRequest, true);
   const second = await (await timeChangeHttp(row.id, requestBody(current))).json();
   assert.ok(second.request);
@@ -1045,6 +1250,62 @@ test("withdrawing a request preserves a confirmed appointment and emits no provi
   assert.equal(graphWrites, graphBefore);
 });
 
+test("public withdrawal rechecks capability expiry after a request-row lock wait", async () => {
+  const { row, body } = await pendingChange("withdraw-expiry-wait");
+  const minted = await (await mintBooking(row)).json();
+  await database.execute(sql`UPDATE interview_booking_links
+    SET expires_at=clock_timestamp()+interval '2 seconds' WHERE schedule_id=${row.id}`);
+  const providers = offeredProviderCalls();
+  const response = await withOfferedLock(
+    (tx) =>
+      tx.execute(sql`SELECT id FROM interview_time_change_requests
+        WHERE id=${body.requestId} FOR UPDATE`),
+    () =>
+      fetch(`${base}/public/interview-booking/time-change/withdraw`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, token: minted.token }),
+      }),
+    (tx) => tx.execute(sql`SELECT pg_sleep(2.1)`),
+  );
+  assert.equal(response.status, 404, await response.text());
+  const current = await (await timeChangeHttp(row.id)).json();
+  assert.equal(current.request?.withdrawnAt, null);
+  const actions = await database.execute(sql`SELECT id FROM candidate_action_events
+    WHERE event_type='interview_time_change_withdrawn' AND payload->>'scheduleId'=${row.id}`);
+  assert.equal(actions.rows.length, 0);
+  const notices = await database.execute(sql`SELECT id FROM user_notifications
+    WHERE type='interview_time_change_withdrawn' AND action_url=${`/coordinator?schedule=${row.id}`}`);
+  assert.equal(notices.rows.length, 0);
+  assert.deepEqual(await saved(row.id), row);
+  assert.deepEqual(offeredProviderCalls(), providers);
+});
+
+test("portal withdrawal cannot cross the appointment start while waiting for the request lock", async () => {
+  const row = await seedSchedule("withdraw-start-wait");
+  await database.execute(sql`UPDATE interview_schedules
+    SET scheduled_at=date_trunc('milliseconds', clock_timestamp())+interval '2 seconds'
+    WHERE id=${row.id}`);
+  const upcoming = await saved(row.id);
+  const created = await timeChangeHttp(row.id, requestBody(upcoming));
+  assert.equal(created.status, 200);
+  const receipt = await created.json();
+  assert.ok(receipt.request);
+  const body = { ...requestBody(upcoming), requestId: receipt.request.id };
+  const response = await withOfferedLock(
+    (tx) =>
+      tx.execute(sql`SELECT id FROM interview_time_change_requests
+        WHERE id=${body.requestId} FOR UPDATE`),
+    () => withdrawHttp(row.id, body),
+    (tx) => tx.execute(sql`SELECT pg_sleep(2.1)`),
+  );
+  assert.equal(response.status, 409, await response.text());
+  const current = await (await timeChangeHttp(row.id)).json();
+  assert.equal(current.request?.withdrawnAt, null);
+  assert.equal(current.canWithdraw, false);
+  assert.deepEqual(await saved(row.id), upcoming);
+});
+
 async function seedSchedule(id: string, tenantId = "agency", applicationId = "application") {
   const [row] = await database
     .insert(schema.interviewSchedulesTable)
@@ -1296,6 +1557,7 @@ async function offerRequest(
     `${base}/${staff ? "coordinator/schedules" : "portal/interview-schedules"}/${id}/offered-times`,
     {
       method,
+      signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
     },
@@ -1420,6 +1682,8 @@ test("offered-time event failure rolls back the choice and preserves published a
   const schedule = await seedSchedule("rollback-offered");
   const alternative = "2035-11-02T11:00:00.000Z";
   assert.equal((await publishAlternatives(schedule, [alternative])).status, 200);
+  const before = await offeredRaceState(schedule.id);
+  const providers = offeredProviderCalls();
   const view = (await (await offerRequest(schedule.id, "GET", "owner")).json()) as Record<
     string,
     unknown
@@ -1442,6 +1706,8 @@ test("offered-time event failure rolls back the choice and preserves published a
   >;
   assert.equal(reloaded.offerVersion, view.offerVersion);
   assert.equal((await events(schedule.id)).length, 0);
+  assert.deepEqual(await offeredRaceState(schedule.id), before);
+  assert.deepEqual(offeredProviderCalls(), providers);
 });
 
 test("the ordinary database role cannot read server-private offered-time rows directly", async () => {
@@ -1477,6 +1743,559 @@ test("staff offered-time reads and writes enforce tenant and assignment boundari
   );
   assert.equal((await offerRequest(schedule.id, "PUT", "employer-admin", body, true)).status, 200);
   assert.equal((await saved(schedule.id)).status, "pending");
+});
+
+// Each case owns all mutable authority rows. No terminal erasure marker is
+// cleared, and no public security object is changed to make a request pass.
+async function offeredRaceFixture(
+  label: string,
+  role: "tenant_admin" | "recruiter" | "hiring_manager" | "interviewer" = "tenant_admin",
+) {
+  const id = `offered-fence-${label}`;
+  const tenantId = `${id}-tenant`;
+  // Do not add administrators to the shared employer: they would legitimately
+  // receive later tests' confirmation alerts and change their recipient set.
+  await database.insert(schema.tenantsTable).values({
+    id: tenantId,
+    name: "Synthetic race employer",
+    slug: tenantId,
+  });
+  await database.insert(schema.usersTable).values([
+    {
+      id: `${id}-staff`,
+      tenantId,
+      email: `${id}-staff@example.invalid`,
+      name: "Synthetic race staff",
+      passwordHash: "not-a-password",
+      role,
+    },
+    {
+      id: `${id}-user`,
+      tenantId: "portal-home",
+      email: `${id}@example.invalid`,
+      name: "Synthetic race candidate",
+      passwordHash: "not-a-password",
+      role: "candidate",
+    },
+  ]);
+  await database.insert(schema.candidatesTable).values({
+    id: `${id}-candidate`,
+    userId: `${id}-user`,
+    tenantId: "portal-home",
+    firstName: "Synthetic",
+    lastName: "Race",
+    email: `${id}@example.invalid`,
+  });
+  await database.insert(schema.jobsTable).values({
+    id: `${id}-job`,
+    tenantId,
+    title: "Synthetic race",
+    description: "Isolated fixture",
+    status: "active",
+    assignedRecruiterId: role === "recruiter" ? `${id}-staff` : null,
+    assignedHiringManagerId: role === "hiring_manager" ? `${id}-staff` : null,
+  });
+  await database.insert(schema.applicationsTable).values({
+    id: `${id}-application`,
+    candidateId: `${id}-candidate`,
+    jobId: `${id}-job`,
+    tenantId: "agency",
+  });
+  let row = await seedSchedule(id, "agency", `${id}-application`);
+  if (role === "interviewer") {
+    [row] = await database
+      .update(schema.interviewSchedulesTable)
+      .set({ interviewerId: `${id}-staff` })
+      .where(eq(schema.interviewSchedulesTable.id, id))
+      .returning();
+  }
+  const alternative = "2035-11-02T11:00:00.000Z";
+  const initial = await offerRequest(
+    id,
+    "PUT",
+    `${id}-staff`,
+    {
+      expectedVersion: scheduleVersion(row),
+      expectedOfferVersion: null,
+      alternatives: [alternative],
+    },
+    true,
+  );
+  assert.equal(initial.status, 200, await initial.clone().text());
+  const response = await offerRequest(id, "GET", `${id}-user`);
+  assert.equal(response.status, 200, await response.clone().text());
+  const view = (await response.json()) as { version: string; offerVersion: string };
+  return {
+    id,
+    tenantId,
+    row,
+    alternative,
+    staff: `${id}-staff`,
+    user: `${id}-user`,
+    candidateId: `${id}-candidate`,
+    jobId: `${id}-job`,
+    publish: () =>
+      offerRequest(
+        id,
+        "PUT",
+        `${id}-staff`,
+        {
+          expectedVersion: scheduleVersion(row),
+          expectedOfferVersion: view.offerVersion,
+          alternatives: ["2035-11-03T11:00:00.000Z"],
+        },
+        true,
+      ),
+    choose: () =>
+      offerRequest(id, "POST", `${id}-user`, {
+        confirm: true,
+        expectedVersion: view.version,
+        expectedOfferVersion: view.offerVersion,
+        scheduledAt: alternative,
+      }),
+  };
+}
+
+async function offeredRaceState(id: string) {
+  return {
+    schedule: await saved(id),
+    offers: await database
+      .select()
+      .from(schema.interviewOfferedTimesTable)
+      .where(eq(schema.interviewOfferedTimesTable.scheduleId, id)),
+    // Do not use events(): these cases have independent candidate identities.
+    events: await database
+      .select()
+      .from(schema.candidateActionEventsTable)
+      .where(sql`${schema.candidateActionEventsTable.payload}->>'scheduleId' = ${id}`),
+    notices: await confirmationNotices(id),
+  };
+}
+
+function offeredProviderCalls() {
+  return {
+    graphRequests,
+    graphWrites,
+    panelProviderReads,
+    googleReads,
+    nativeZoomReads,
+    zoomCalls: nativeZoomCalls.length,
+  };
+}
+
+async function waitForOfferedBlock(blocker: number) {
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    const result = await database.execute(sql`
+      SELECT a.pid, a.query FROM pg_catalog.pg_stat_activity a
+      WHERE ${blocker} = ANY(pg_catalog.pg_blocking_pids(a.pid))
+        AND a.query ~ '(interview_schedules|interview_offered_times|interview_time_change_requests|candidates|applications|jobs|users|job_recruiters)'
+    `);
+    if (result.rows.length) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail("Scheduling HTTP write did not reach the held row lock");
+}
+
+async function withOfferedLock<T>(
+  lock: (tx: Parameters<Parameters<typeof database.transaction>[0]>[0]) => Promise<unknown>,
+  request: () => Promise<T>,
+  change: (tx: Parameters<Parameters<typeof database.transaction>[0]>[0]) => Promise<unknown>,
+) {
+  let pending: Promise<T> | undefined;
+  try {
+    await database.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '6s'`);
+      await tx.execute(sql`SET LOCAL statement_timeout = '8s'`);
+      const result = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+      await lock(tx);
+      pending = Promise.resolve().then(request);
+      // Observe rejection immediately while inspecting the real lock wait.
+      // Keep the original promise: the caller must still assert its rejection.
+      void pending.catch(() => undefined);
+      // Observe the actual PostgreSQL wait, not a sleep or a mocked callback.
+      await waitForOfferedBlock(result.rows[0].pid as number);
+      await change(tx);
+    });
+    assert.ok(pending);
+    return await pending;
+  } finally {
+    // Also drain a request after an assertion rolls back the blocker, so fixture
+    // teardown never races a still-running administrative writer.
+    if (pending) await pending.catch(() => undefined);
+  }
+}
+
+test("offered-time publication rechecks revoked staff authority after a schedule lock wait", async (t) => {
+  const providers = offeredProviderCalls();
+  t.after(() => assert.deepEqual(offeredProviderCalls(), providers));
+  for (const change of [
+    "suspended",
+    "erased-account",
+    "role",
+    "tenant",
+    "deleted",
+    "primary",
+    "roster",
+    "manager",
+    "interviewer",
+  ] as const) {
+    await t.test(change, async () => {
+      const role =
+        change === "primary" || change === "roster"
+          ? "recruiter"
+          : change === "manager"
+            ? "hiring_manager"
+            : change === "interviewer"
+              ? "interviewer"
+              : "tenant_admin";
+      const f = await offeredRaceFixture(change, role);
+      if (change === "roster") {
+        await database.insert(schema.jobRecruitersTable).values({
+          jobId: f.jobId,
+          recruiterUserId: f.staff,
+          tenantId: f.tenantId,
+        });
+        await database
+          .update(schema.jobsTable)
+          .set({ assignedRecruiterId: null })
+          .where(eq(schema.jobsTable.id, f.jobId));
+      }
+      const before = await offeredRaceState(f.id);
+      const response = await withOfferedLock(
+        (tx) =>
+          tx
+            .select()
+            .from(schema.interviewSchedulesTable)
+            .where(eq(schema.interviewSchedulesTable.id, f.id))
+            .for("update"),
+        f.publish,
+        async (tx) => {
+          if (change === "deleted")
+            await tx.delete(schema.usersTable).where(eq(schema.usersTable.id, f.staff));
+          else if (change === "primary")
+            await tx
+              .update(schema.jobsTable)
+              .set({ assignedRecruiterId: null })
+              .where(eq(schema.jobsTable.id, f.jobId));
+          else if (change === "roster")
+            await tx
+              .delete(schema.jobRecruitersTable)
+              .where(eq(schema.jobRecruitersTable.jobId, f.jobId));
+          else if (change === "manager")
+            await tx
+              .update(schema.jobsTable)
+              .set({ assignedHiringManagerId: null })
+              .where(eq(schema.jobsTable.id, f.jobId));
+          else if (change === "interviewer")
+            await tx
+              .update(schema.interviewSchedulesTable)
+              .set({ interviewerId: null })
+              .where(eq(schema.interviewSchedulesTable.id, f.id));
+          else
+            await tx
+              .update(schema.usersTable)
+              .set(
+                change === "suspended"
+                  ? { status: "suspended" }
+                  : change === "erased-account"
+                    ? { accountErasedAt: new Date() }
+                    : change === "role"
+                      ? { role: "candidate" }
+                      : { tenantId: "portal-home" },
+              )
+              .where(eq(schema.usersTable.id, f.staff));
+        },
+      );
+      assert.equal(
+        response.status,
+        change === "suspended" || change === "deleted" || change === "erased-account"
+          ? 401
+          : change === "role"
+            ? 403
+            : 404,
+        await response.clone().text(),
+      );
+      const expected =
+        change === "interviewer"
+          ? { ...before, schedule: { ...before.schedule, interviewerId: null } }
+          : before;
+      assert.deepEqual(await offeredRaceState(f.id), expected);
+    });
+  }
+});
+
+test("offered-time publication rechecks after staff and roster row lock waits too", async (t) => {
+  const providers = offeredProviderCalls();
+  t.after(() => assert.deepEqual(offeredProviderCalls(), providers));
+  for (const authority of ["staff", "roster"] as const) {
+    await t.test(authority, async () => {
+      const f = await offeredRaceFixture(
+        `authority-lock-${authority}`,
+        authority === "roster" ? "recruiter" : "tenant_admin",
+      );
+      if (authority === "roster") {
+        await database
+          .insert(schema.jobRecruitersTable)
+          .values({ jobId: f.jobId, recruiterUserId: f.staff, tenantId: f.tenantId });
+        await database
+          .update(schema.jobsTable)
+          .set({ assignedRecruiterId: null })
+          .where(eq(schema.jobsTable.id, f.jobId));
+      }
+      const before = await offeredRaceState(f.id);
+      const response = await withOfferedLock(
+        (tx) =>
+          authority === "staff"
+            ? tx
+                .select()
+                .from(schema.usersTable)
+                .where(eq(schema.usersTable.id, f.staff))
+                .for("update")
+            : tx
+                .select()
+                .from(schema.jobRecruitersTable)
+                .where(eq(schema.jobRecruitersTable.jobId, f.jobId))
+                .for("update"),
+        f.publish,
+        (tx) =>
+          authority === "staff"
+            ? tx
+                .update(schema.usersTable)
+                .set({ status: "suspended" })
+                .where(eq(schema.usersTable.id, f.staff))
+            : tx
+                .delete(schema.jobRecruitersTable)
+                .where(eq(schema.jobRecruitersTable.jobId, f.jobId)),
+      );
+      assert.equal(
+        response.status,
+        authority === "staff" ? 401 : 404,
+        await response.clone().text(),
+      );
+      assert.deepEqual(await offeredRaceState(f.id), before);
+    });
+  }
+});
+
+test("offered-time publication and choice recheck approval and erasure after parent lock waits", async (t) => {
+  const providers = offeredProviderCalls();
+  t.after(() => assert.deepEqual(offeredProviderCalls(), providers));
+  for (const action of ["publish", "choose"] as const) {
+    for (const change of ["approval", "soft-erasure", "hard-erasure", "reassignment"] as const) {
+      await t.test(`${action}: ${change}`, async () => {
+        const f = await offeredRaceFixture(`${action}-${change}`);
+        const before = await offeredRaceState(f.id);
+        const response = await withOfferedLock(
+          (tx) =>
+            change === "approval"
+              ? tx
+                  .select()
+                  .from(schema.jobsTable)
+                  .where(eq(schema.jobsTable.id, f.jobId))
+                  .for("update")
+              : change === "reassignment"
+                ? tx
+                    .select()
+                    .from(schema.applicationsTable)
+                    .where(eq(schema.applicationsTable.id, f.row.applicationId))
+                    .for("update")
+                : tx
+                    .select()
+                    .from(schema.candidatesTable)
+                    .where(eq(schema.candidatesTable.id, f.candidateId))
+                    .for("update"),
+          f[action],
+          async (tx) => {
+            if (change === "approval")
+              await tx
+                .update(schema.jobsTable)
+                .set({ status: "pending_approval" })
+                .where(eq(schema.jobsTable.id, f.jobId));
+            else if (change === "reassignment")
+              await tx
+                .update(schema.applicationsTable)
+                .set({ candidateId: "other-candidate" })
+                .where(eq(schema.applicationsTable.id, f.row.applicationId));
+            else {
+              await tx
+                .insert(schema.candidateErasureTombstonesTable)
+                .values({ subjectId: f.candidateId });
+              if (change === "hard-erasure")
+                await tx
+                  .delete(schema.candidatesTable)
+                  .where(eq(schema.candidatesTable.id, f.candidateId));
+              else
+                await tx
+                  .update(schema.candidatesTable)
+                  .set({ dataErasedAt: new Date() })
+                  .where(eq(schema.candidatesTable.id, f.candidateId));
+            }
+          },
+        );
+        assert.equal(
+          response.status,
+          change === "approval" || (change === "reassignment" && action === "publish") ? 409 : 404,
+          await response.clone().text(),
+        );
+        assert.deepEqual(await offeredRaceState(f.id), before);
+      });
+    }
+  }
+});
+
+test("offered-time owner writes are fenced by the real erasure trigger after waiting, including both reparent identities", async (t) => {
+  const providers = offeredProviderCalls();
+  t.after(() => assert.deepEqual(offeredProviderCalls(), providers));
+  for (const marker of ["soft", "tombstone", "hard"] as const) {
+    for (const operation of ["insert", "update", "old-parent", "new-parent"] as const) {
+      await t.test(`${marker}: ${operation}`, async () => {
+        const f = await offeredRaceFixture(`barrier-${marker}-${operation}`);
+        const target =
+          operation === "new-parent" ? await offeredRaceFixture(`target-${marker}`) : f;
+        const lateId = `${f.id}-late`;
+        if (operation === "insert") await seedSchedule(lateId, "agency", f.row.applicationId);
+        const before = await offeredRaceState(f.id);
+        assert.equal(before.offers.length, 1, "Active owner publication must persist");
+        const lateBefore = operation === "insert" ? await offeredRaceState(lateId) : null;
+        await assert.rejects(
+          withOfferedLock(
+            (tx) =>
+              tx
+                .select()
+                .from(schema.candidatesTable)
+                .where(eq(schema.candidatesTable.id, target.candidateId))
+                .for("update"),
+            async () => {
+              if (operation === "insert")
+                return database
+                  .insert(schema.interviewOfferedTimesTable)
+                  .values({ ...before.offers[0], scheduleId: lateId, version: randomUUID() });
+              return database
+                .update(schema.interviewOfferedTimesTable)
+                .set(
+                  operation === "old-parent"
+                    ? { candidateId: "other-candidate" }
+                    : operation === "new-parent"
+                      ? { candidateId: target.candidateId }
+                      : { version: randomUUID() },
+                )
+                .where(eq(schema.interviewOfferedTimesTable.scheduleId, f.id));
+            },
+            async (tx) => {
+              if (marker !== "soft")
+                await tx
+                  .insert(schema.candidateErasureTombstonesTable)
+                  .values({ subjectId: target.candidateId });
+              if (marker === "hard")
+                await tx
+                  .delete(schema.candidatesTable)
+                  .where(eq(schema.candidatesTable.id, target.candidateId));
+              else if (marker === "soft")
+                await tx
+                  .update(schema.candidatesTable)
+                  .set({ dataErasedAt: new Date() })
+                  .where(eq(schema.candidatesTable.id, target.candidateId));
+            },
+          ),
+          (error: unknown) => {
+            const cause = (error as { cause?: { code?: string; message?: string } }).cause;
+            return cause?.code === "P0001" && cause.message === "candidate_erased";
+          },
+        );
+        assert.deepEqual(await offeredRaceState(f.id), before);
+        if (lateBefore) assert.deepEqual(await offeredRaceState(lateId), lateBefore);
+      });
+    }
+  }
+});
+
+test("offered-time request-role writes have no grants and rejected publication/choice have no provider effects", async () => {
+  const f = await offeredRaceFixture("no-request-grants");
+  const before = await offeredRaceState(f.id);
+  const providers = offeredProviderCalls();
+  for (const operation of ["select", "insert", "update", "delete"] as const) {
+    await assert.rejects(
+      database.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL ROLE lexy_app`);
+        if (operation === "select") return tx.select().from(schema.interviewOfferedTimesTable);
+        if (operation === "insert")
+          return tx.insert(schema.interviewOfferedTimesTable).values(before.offers[0]);
+        if (operation === "update")
+          return tx
+            .update(schema.interviewOfferedTimesTable)
+            .set({ version: randomUUID() })
+            .where(eq(schema.interviewOfferedTimesTable.scheduleId, f.id));
+        return tx
+          .delete(schema.interviewOfferedTimesTable)
+          .where(eq(schema.interviewOfferedTimesTable.scheduleId, f.id));
+      }),
+      (error: unknown) => (error as { cause?: { code?: string } }).cause?.code === "42501",
+    );
+  }
+  const body = {
+    expectedVersion: scheduleVersion(f.row),
+    expectedOfferVersion: before.offers[0].version,
+    alternatives: [f.alternative],
+  };
+  assert.equal((await offerRequest(f.id, "PUT", "other", body, true)).status, 403);
+  assert.equal(
+    (
+      await offerRequest(f.id, "POST", "other", {
+        confirm: true,
+        expectedVersion: candidateTimeVersion(f.row),
+        expectedOfferVersion: before.offers[0].version,
+        scheduledAt: f.alternative,
+      })
+    ).status,
+    404,
+  );
+  assert.deepEqual(await offeredRaceState(f.id), before);
+  assert.deepEqual(offeredProviderCalls(), providers);
+});
+
+test("offered-time competing publications have one winner and concurrent choices commit one event only", async () => {
+  const providers = offeredProviderCalls();
+  const f = await offeredRaceFixture("publish-winner");
+  const before = await offeredRaceState(f.id);
+  const results = await Promise.all([f.publish(), f.publish()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const published = await offeredRaceState(f.id);
+  assert.notEqual(published.offers[0].version, before.offers[0].version);
+  assert.deepEqual(published.schedule, before.schedule);
+  assert.deepEqual(published.events, []);
+  assert.deepEqual(published.notices, []);
+  const response = await offerRequest(f.id, "GET", f.user);
+  assert.equal(response.status, 200);
+  const view = (await response.json()) as {
+    version: string;
+    offerVersion: string;
+    startsAt: string[];
+  };
+  const choose = (scheduledAt: string) =>
+    offerRequest(f.id, "POST", f.user, {
+      confirm: true,
+      expectedVersion: view.version,
+      expectedOfferVersion: view.offerVersion,
+      scheduledAt,
+    });
+  const choices = await Promise.all([choose(view.startsAt[0]), choose(view.startsAt[1])]);
+  assert.deepEqual(choices.map((r) => r.status).sort(), [200, 409]);
+  const receipt = (await choices.find((r) => r.status === 200)!.json()) as { scheduledAt: string };
+  const state = await offeredRaceState(f.id);
+  assert.equal(state.schedule.status, "confirmed");
+  assert.equal(state.schedule.scheduledAt.toISOString(), receipt.scheduledAt);
+  assert.equal(state.events.length, 1);
+  assert.equal(state.events[0].candidateId, f.candidateId);
+  assert.equal(state.events[0].eventType, "interview_time_confirmed");
+  assert.equal(
+    (state.events[0].payload as { scheduledAt: string }).scheduledAt,
+    receipt.scheduledAt,
+  );
+  assert.equal(state.offers.length, 0);
+  assert.equal(state.notices.length, 1);
+  assert.equal(state.notices[0].userId, f.staff);
+  assert.deepEqual(offeredProviderCalls(), providers);
 });
 
 test("a missing feature migration returns a private-safe 503 and never confirms or publishes", async () => {
@@ -1602,6 +2421,230 @@ async function publicBooking(token: string, choice?: Record<string, unknown>) {
   }) as Promise<BookingTestResponse>;
 }
 
+// Each test owns its appointments. No shared application data is touched.
+afterEach(async () => {
+  if (fixture) await database.delete(schema.interviewSchedulesTable);
+});
+
+test("booking availability is rechecked, unknown provider reads fail closed, and no provider write occurs", async () => {
+  const schedule = await seedSchedule("booking-availability-recheck");
+  const grant = await (await mintBooking(schedule)).json();
+  const choice = {
+    confirm: true,
+    expectedVersion: candidateTimeVersion(schedule),
+    expectedOfferVersion: null,
+    scheduledAt: schedule.scheduledAt.toISOString(),
+  };
+  const writes = graphWrites;
+  panelFailed.add("admin");
+  try {
+    assert.equal((await publicBooking(grant.token, choice)).status, 503);
+    assert.deepEqual(await saved(schedule.id), schedule);
+    assert.equal((await publicBooking(grant.token)).status, 200);
+  } finally {
+    panelFailed.delete("admin");
+  }
+  panelBusy.set("admin", [
+    {
+      start: { dateTime: schedule.scheduledAt.toISOString(), timeZone: "UTC" },
+      end: {
+        dateTime: new Date(schedule.scheduledAt.getTime() + 60_000).toISOString(),
+        timeZone: "UTC",
+      },
+      showAs: "busy",
+    },
+  ]);
+  try {
+    assert.equal((await publicBooking(grant.token, choice)).status, 409);
+    assert.deepEqual(await saved(schedule.id), schedule);
+  } finally {
+    panelBusy.delete("admin");
+  }
+  panelBusy.set("admin", [{ showAs: "busy", start: null, end: null }]);
+  try {
+    assert.equal(
+      (await publicBooking(grant.token, choice)).status,
+      503,
+      "Malformed availability must never become free",
+    );
+    assert.deepEqual(await saved(schedule.id), schedule);
+  } finally {
+    panelBusy.delete("admin");
+  }
+  assert.equal((await publicBooking(grant.token, choice)).status, 200);
+  assert.equal(
+    (await publicBooking(grant.token, choice)).status,
+    200,
+    "Lost native reply is recoverable",
+  );
+  assert.equal(graphWrites, writes, "Booking must never email attendees or create a Graph event");
+});
+
+test("booking availability serializes overlapping claims from different candidate links and releases cancelled times", async () => {
+  const a = await seedSchedule("booking-availability-a");
+  const b = await seedSchedule("booking-availability-b", "agency", "other-application");
+  const ga = await (await mintBooking(a)).json();
+  const gb = await (await mintBooking(b)).json();
+  const choice = (s: typeof a) => ({
+    confirm: true,
+    expectedVersion: candidateTimeVersion(s),
+    expectedOfferVersion: null,
+    scheduledAt: s.scheduledAt.toISOString(),
+  });
+  const responses = await Promise.all([
+    publicBooking(ga.token, choice(a)),
+    publicBooking(gb.token, choice(b)),
+  ]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
+  const winner = responses[0].status === 200 ? a : b;
+  const loser = winner.id === a.id ? b : a;
+  const loserGrant = loser.id === a.id ? ga : gb;
+  await database
+    .delete(schema.interviewBookingLinksTable)
+    .where(eq(schema.interviewBookingLinksTable.scheduleId, winner.id));
+  assert.equal(
+    (await publicBooking(loserGrant.token, choice(loser))).status,
+    409,
+    "Revoking a capability must not release a booked time",
+  );
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ status: "cancelled" })
+    .where(eq(schema.interviewSchedulesTable.id, winner.id));
+  assert.equal((await publicBooking(loserGrant.token, choice(loser))).status, 200);
+});
+
+test("booking availability rejects switched mailboxes and invalidates interviewer change-back links", async () => {
+  const schedule = await seedSchedule("booking-availability-authority");
+  const grant = await (await mintBooking(schedule)).json();
+  const choice = {
+    confirm: true,
+    expectedVersion: candidateTimeVersion(schedule),
+    expectedOfferVersion: null,
+    scheduledAt: schedule.scheduledAt.toISOString(),
+  };
+  graphMailboxId = "new-booking-mailbox";
+  try {
+    assert.equal((await publicBooking(grant.token, choice)).status, 409);
+    assert.deepEqual(await saved(schedule.id), schedule);
+  } finally {
+    graphMailboxId = "synthetic-mailbox";
+  }
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ interviewerId: "staff" })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ interviewerId: null })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  assert.equal((await publicBooking(grant.token)).status, 404);
+});
+
+test("booking availability serializes different staff accounts delegating the same mailbox", async () => {
+  const a = await seedSchedule("booking-availability-shared-mailbox-a");
+  const b = await seedSchedule(
+    "booking-availability-shared-mailbox-b",
+    "agency",
+    "other-application",
+  );
+  const ga = await (await mintBooking(a)).json();
+  const second = await bookingStaff(
+    b.id,
+    "POST",
+    {
+      expectedVersion: scheduleVersion(b),
+      expectedOfferVersion: null,
+      expectedLinkVersion: null,
+    },
+    "employer-admin",
+  );
+  assert.equal(second.status, 200, await second.clone().text());
+  const gb = await second.json();
+  const choose = (s: typeof a) => ({
+    confirm: true,
+    expectedVersion: candidateTimeVersion(s),
+    expectedOfferVersion: null,
+    scheduledAt: s.scheduledAt.toISOString(),
+  });
+  const responses = await Promise.all([
+    publicBooking(ga.token, choose(a)),
+    publicBooking(gb.token, choose(b)),
+  ]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
+});
+
+test("booking availability rechecks capability expiry after a slow provider read", async () => {
+  const schedule = await seedSchedule("booking-availability-slow");
+  const grant = await (await mintBooking(schedule)).json();
+  bookingReadHook = async () => {
+    await database
+      .update(schema.interviewBookingLinksTable)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.interviewBookingLinksTable.scheduleId, schedule.id));
+  };
+  try {
+    const response = await publicBooking(grant.token, {
+      confirm: true,
+      expectedVersion: candidateTimeVersion(schedule),
+      expectedOfferVersion: null,
+      scheduledAt: schedule.scheduledAt.toISOString(),
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await saved(schedule.id), schedule);
+    const claims = await database
+      .select()
+      .from(schema.interviewBookingClaimsTable)
+      .where(eq(schema.interviewBookingClaimsTable.scheduleId, schedule.id));
+    assert.deepEqual(claims, [], "Uncertain/expired attempts must not retain claims");
+  } finally {
+    bookingReadHook = null;
+  }
+});
+
+test("booking availability cannot be bypassed through either signed-in confirmation path", async () => {
+  const schedule = await seedSchedule("booking-availability-portal");
+  await mintBooking(schedule);
+  panelFailed.add("admin");
+  try {
+    assert.equal((await confirm(schedule)).status, 503);
+    assert.equal(
+      (
+        await offerRequest(schedule.id, "POST", "owner", {
+          confirm: true,
+          expectedVersion: candidateTimeVersion(schedule),
+          expectedOfferVersion: null,
+          scheduledAt: schedule.scheduledAt.toISOString(),
+        })
+      ).status,
+      503,
+    );
+    assert.deepEqual(await saved(schedule.id), schedule);
+  } finally {
+    panelFailed.delete("admin");
+  }
+});
+
+test("booking availability publication checks the organiser and current calendar before issuing a token", async () => {
+  const schedule = await seedSchedule("booking-availability-publication");
+  panelFailed.add("admin");
+  try {
+    assert.equal((await mintBooking(schedule)).status, 503);
+    assert.equal((await (await bookingStaff(schedule.id)).json()).active, false);
+  } finally {
+    panelFailed.delete("admin");
+  }
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ interviewerId: "staff" })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  assert.equal(
+    (await mintBooking(await saved(schedule.id))).status,
+    409,
+    "A coordinator may not offer another interviewer's private calendar",
+  );
+});
+
 test("booking capabilities expose only published times, store a hash, and enforce staff scope", async () => {
   const schedule = await seedSchedule("booking-private");
   assert.equal((await bookingStaff(schedule.id, "GET", undefined, "owner")).status, 403);
@@ -1623,6 +2666,15 @@ test("booking capabilities expose only published times, store a hash, and enforc
   const view = await response.json();
   assert.equal(view.state, "offered");
   assert.deepEqual(view.proposal.startsAt, [schedule.scheduledAt.toISOString()]);
+  assert.deepEqual(Object.keys(view.proposal).sort(), [
+    "durationMinutes",
+    "expiresAt",
+    "offerVersion",
+    "scheduleId",
+    "scheduledAt",
+    "startsAt",
+    "version",
+  ]);
   assert.deepEqual(Object.keys(view).sort(), ["expiresAt", "proposal", "receipt", "state"]);
   assert.ok(!JSON.stringify(view).includes("owner-candidate"));
   const statusBody = await (await bookingStaff(schedule.id)).json();
@@ -1634,6 +2686,31 @@ test("booking capabilities expose only published times, store a hash, and enforc
       await tx.select().from(schema.interviewBookingLinksTable);
     }),
   );
+});
+
+test("booking capabilities never authorize calendar reads or survive cancellation and restoration", async () => {
+  const schedule = await seedSchedule("booking-cancelled");
+  const grant = await (await mintBooking(schedule)).json();
+  assert.equal((await publicBooking(schedule.id)).status, 404);
+  const reads = panelProviderReads;
+  for (const suffix of ["", `?token=${grant.token}`]) {
+    const response = await fetch(`${base}/outlook-calendar/availability${suffix}`, {
+      headers: { Authorization: `Bearer ${grant.token}` },
+    });
+    assert.equal(response.status, 401);
+  }
+  assert.equal(panelProviderReads, reads);
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ status: "cancelled" })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  assert.equal((await publicBooking(grant.token)).status, 404);
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ status: "pending" })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  assert.equal((await publicBooking(grant.token)).status, 404);
+  assert.equal((await events(schedule.id)).length, 0);
 });
 
 test("a public choice confirms once, supports receipt recovery and rejects a different replay", async () => {
@@ -2026,7 +3103,10 @@ test("only active, currently staffed recipients in the job subtree receive confi
   );
   await database
     .update(schema.interviewSchedulesTable)
-    .set({ interviewerId: "notification-interviewer" })
+    .set({
+      interviewerId: "notification-interviewer",
+      scheduledAt: new Date(withoutRecruiter.scheduledAt.getTime() + 2 * 3600_000),
+    })
     .where(eq(schema.interviewSchedulesTable.id, withoutRecruiter.id));
   assert.equal((await confirm(await saved(withoutRecruiter.id))).status, 200);
   assert.deepEqual(
@@ -2067,6 +3147,310 @@ test("notification persistence failure rolls back the native confirmation and it
   }
   assert.equal((await confirm(schedule)).status, 200);
   assert.equal((await confirmationNotices(schedule.id)).length, 1);
+});
+
+test("durable confirmation replay recovers missing notices and dedupes duplicate event rows", async () => {
+  const { processInterviewConfirmationEvent } =
+    await import("../lib/interview-confirmation-notifications");
+  const schedule = await seedSchedule("notification-event-recovery");
+  assert.equal((await confirm(schedule)).status, 200);
+  const [event] = await events(schedule.id);
+  const [notice] = await confirmationNotices(schedule.id);
+  const snapshot = await saved(schedule.id);
+  await database
+    .delete(schema.userNotificationsTable)
+    .where(eq(schema.userNotificationsTable.id, notice.id));
+  await Promise.all(
+    [1, 2].map(() => database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id))),
+  );
+  assert.equal((await confirmationNotices(schedule.id)).length, 1);
+  const [duplicate] = await database
+    .insert(schema.candidateActionEventsTable)
+    .values({
+      candidateId: event.candidateId,
+      eventType: event.eventType,
+      payload: event.payload,
+    })
+    .returning();
+  await database.transaction((tx) => processInterviewConfirmationEvent(tx, duplicate.id));
+  assert.equal((await confirmationNotices(schedule.id)).length, 1);
+  assert.deepEqual(await saved(schedule.id), snapshot);
+  await database
+    .update(schema.userNotificationsTable)
+    .set({ isRead: true })
+    .where(eq(schema.userNotificationsTable.id, notice.id));
+  await database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id));
+  assert.equal((await confirmationNotices(schedule.id))[0].isRead, true);
+});
+
+test("confirmation replay preserves legacy event-keyed read receipts", async () => {
+  const { processInterviewConfirmationEvent } =
+    await import("../lib/interview-confirmation-notifications");
+  const schedule = await seedSchedule("notification-legacy-receipt");
+  assert.equal((await confirm(schedule)).status, 200);
+  const [event] = await events(schedule.id);
+  const [notice] = await confirmationNotices(schedule.id);
+  const legacyId = `interview-confirmed:${createHash("sha256")
+    .update(JSON.stringify([event.id, notice.userId]))
+    .digest("hex")}`;
+  await database
+    .update(schema.userNotificationsTable)
+    .set({ id: legacyId, isRead: true })
+    .where(eq(schema.userNotificationsTable.id, notice.id));
+  await database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id));
+  const notices = await confirmationNotices(schedule.id);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].id, legacyId);
+  assert.equal(notices[0].isRead, true);
+});
+
+test("unassigned confirmation events recover after an eligible employer admin becomes available", async () => {
+  const { processInterviewConfirmationEvent } =
+    await import("../lib/interview-confirmation-notifications");
+  await database.insert(schema.tenantsTable).values({
+    id: "notice-no-owner",
+    name: "Unassigned synthetic employer",
+    slug: "notice-no-owner",
+  });
+  await database.insert(schema.jobsTable).values({
+    id: "notice-no-owner-job",
+    tenantId: "notice-no-owner",
+    title: "Synthetic role",
+    description: "No eligible owner",
+    status: "active",
+  });
+  await database.insert(schema.applicationsTable).values({
+    id: "notice-no-owner-app",
+    tenantId: "notice-no-owner",
+    jobId: "notice-no-owner-job",
+    candidateId: "owner-candidate",
+  });
+  const schedule = await seedSchedule(
+    "notification-no-owner",
+    "notice-no-owner",
+    "notice-no-owner-app",
+  );
+  assert.equal((await confirm(schedule)).status, 200);
+  const [event] = await events(schedule.id);
+  const snapshot = await saved(schedule.id);
+  assert.equal((await confirmationNotices(schedule.id)).length, 0);
+  // A foreign roster pointer is not authority even if the staff role is valid.
+  await database.insert(schema.jobRecruitersTable).values({
+    tenantId: "notice-no-owner",
+    jobId: "notice-no-owner-job",
+    recruiterUserId: "outside-admin",
+  });
+  await database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id));
+  assert.equal((await confirmationNotices(schedule.id)).length, 0);
+  await database.insert(schema.usersTable).values({
+    id: "notice-recovery-admin",
+    tenantId: "notice-no-owner",
+    role: "tenant_admin",
+    email: "notice-recovery@example.invalid",
+    name: "Synthetic employer admin",
+    passwordHash: "not-a-password",
+  });
+  await database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id));
+  assert.deepEqual(
+    (await confirmationNotices(schedule.id)).map((n) => n.userId),
+    ["notice-recovery-admin"],
+  );
+  assert.deepEqual(await saved(schedule.id), snapshot);
+  assert.equal((await events(schedule.id)).length, 1);
+});
+
+test("confirmation replay skips stale, erased and re-owned evidence", async () => {
+  const { processInterviewConfirmationEvent } =
+    await import("../lib/interview-confirmation-notifications");
+  for (const kind of ["stale", "erased", "reowned"] as const) {
+    const schedule = await seedSchedule(`notification-invalid-${kind}`);
+    assert.equal((await confirm(schedule)).status, 200);
+    const [event] = await events(schedule.id);
+    await database
+      .delete(schema.userNotificationsTable)
+      .where(eq(schema.userNotificationsTable.actionUrl, `/coordinator?schedule=${schedule.id}`));
+    await database.transaction(async (tx) => {
+      if (kind === "stale")
+        await tx
+          .update(schema.interviewSchedulesTable)
+          .set({ durationMinutes: 90 })
+          .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+      if (kind === "erased")
+        await tx
+          .update(schema.candidatesTable)
+          .set({ dataErasedAt: new Date() })
+          .where(eq(schema.candidatesTable.id, "owner-candidate"));
+      if (kind === "reowned")
+        await tx
+          .update(schema.applicationsTable)
+          .set({ candidateId: "other-candidate" })
+          .where(eq(schema.applicationsTable.id, schedule.applicationId));
+      assert.equal(await processInterviewConfirmationEvent(tx, event.id), 0);
+      // Undo only these temporary negative controls, preserving the shared fixture.
+      if (kind === "erased")
+        await tx
+          .update(schema.candidatesTable)
+          .set({ dataErasedAt: null })
+          .where(eq(schema.candidatesTable.id, "owner-candidate"));
+      if (kind === "reowned")
+        await tx
+          .update(schema.applicationsTable)
+          .set({ candidateId: "owner-candidate" })
+          .where(eq(schema.applicationsTable.id, schedule.applicationId));
+    });
+    assert.equal((await confirmationNotices(schedule.id)).length, 0);
+  }
+});
+
+test("confirmation recovery advances bounded pages and cycles back for retries", async () => {
+  const { sweepInterviewConfirmationEvents } =
+    await import("../lib/interview-confirmation-notifications");
+  const prefix = "zz-confirmation-page-";
+  await database.insert(schema.candidateActionEventsTable).values(
+    Array.from({ length: 101 }, (_, index) => ({
+      id: `${prefix}${String(index).padStart(3, "0")}`,
+      candidateId: "owner-candidate",
+      eventType: "interview_time_confirmed",
+      payload: {},
+    })),
+  );
+  const next = await sweepInterviewConfirmationEvents(database, prefix);
+  assert.equal(next, `${prefix}099`);
+  assert.equal(await sweepInterviewConfirmationEvents(database, next), "");
+});
+
+test("confirmation recovery retries a failed notice insert without another candidate write", async () => {
+  const { processInterviewConfirmationEvent, sweepInterviewConfirmationEvents } =
+    await import("../lib/interview-confirmation-notifications");
+  const schedule = await seedSchedule("notification-replay-failure");
+  assert.equal((await confirm(schedule)).status, 200);
+  const [event] = await events(schedule.id);
+  const snapshot = await saved(schedule.id);
+  await database
+    .delete(schema.userNotificationsTable)
+    .where(eq(schema.userNotificationsTable.actionUrl, `/coordinator?schedule=${schedule.id}`));
+  await database.execute(sql`
+    CREATE FUNCTION reject_replay_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.action_url='/coordinator?schedule=notification-replay-failure' THEN
+        RAISE EXCEPTION 'synthetic replay failure';
+      END IF;
+      RETURN NEW;
+    END $$`);
+  await database.execute(sql`
+    CREATE TRIGGER reject_replay_notice BEFORE INSERT ON user_notifications
+    FOR EACH ROW EXECUTE FUNCTION reject_replay_notice()`);
+  try {
+    await assert.rejects(
+      database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id)),
+    );
+    // Recovery keeps moving despite a failed event and reports a retryable result.
+    await sweepInterviewConfirmationEvents(database);
+    assert.equal((await confirmationNotices(schedule.id)).length, 0);
+  } finally {
+    await database.execute(sql`DROP TRIGGER reject_replay_notice ON user_notifications`);
+    await database.execute(sql`DROP FUNCTION reject_replay_notice()`);
+  }
+  await sweepInterviewConfirmationEvents(database);
+  assert.equal((await confirmationNotices(schedule.id)).length, 1);
+  assert.deepEqual(await saved(schedule.id), snapshot);
+  assert.equal((await events(schedule.id)).length, 1);
+});
+
+test("confirmation replay cannot follow a reassigned application or mismatched event", async () => {
+  const { processInterviewConfirmationEvent } =
+    await import("../lib/interview-confirmation-notifications");
+  const schedule = await seedSchedule("notification-replay-foreign");
+  assert.equal((await confirm(schedule)).status, 200);
+  const [event] = await events(schedule.id);
+  await database
+    .delete(schema.userNotificationsTable)
+    .where(eq(schema.userNotificationsTable.actionUrl, `/coordinator?schedule=${schedule.id}`));
+  const [forged] = await database
+    .insert(schema.candidateActionEventsTable)
+    .values({
+      candidateId: "other-candidate",
+      eventType: event.eventType,
+      payload: event.payload,
+    })
+    .returning();
+  assert.equal(
+    await database.transaction((tx) => processInterviewConfirmationEvent(tx, forged.id)),
+    0,
+  );
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ tenantId: "portal-home" })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  assert.equal(
+    await database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id)),
+    0,
+  );
+  assert.equal((await confirmationNotices(schedule.id)).length, 0);
+});
+
+test("confirmation alerts disappear from history, counts and mark-read after roster revocation", async () => {
+  const schedule = await seedSchedule("notification-revoked-owner");
+  await database.insert(schema.usersTable).values({
+    id: "confirmation-revoked-recruiter",
+    tenantId: "employer",
+    role: "recruiter",
+    email: "confirmation-revoked@example.invalid",
+    name: "Synthetic recruiter",
+    passwordHash: "not-a-password",
+    status: "active",
+  });
+  // Use the actual fixture's application job, never infer from candidate tenant.
+  const [application] = await database
+    .select()
+    .from(schema.applicationsTable)
+    .where(eq(schema.applicationsTable.id, schedule.applicationId));
+  await database.insert(schema.jobRecruitersTable).values({
+    jobId: application.jobId,
+    tenantId: "employer",
+    recruiterUserId: "confirmation-revoked-recruiter",
+  });
+  assert.equal((await confirm(schedule)).status, 200);
+  const notice = (await confirmationNotices(schedule.id)).find(
+    (n) => n.userId === "confirmation-revoked-recruiter",
+  )!;
+  assert.ok(notice);
+  const headers = {
+    Authorization: `Bearer ${issueToken({
+      userId: notice.userId,
+      tenantId: "employer",
+      role: "recruiter",
+    })}`,
+  };
+  const history = await noticeHistory(notice.userId, "employer");
+  assert.ok(((await history.json()) as Array<{ id: string }>).some((n) => n.id === notice.id));
+  await database
+    .delete(schema.jobRecruitersTable)
+    .where(eq(schema.jobRecruitersTable.recruiterUserId, notice.userId));
+  assert.ok(
+    !(
+      (await (await noticeHistory(notice.userId, "employer")).json()) as Array<{ id: string }>
+    ).some((n) => n.id === notice.id),
+  );
+  assert.deepEqual(
+    await (await fetch(`${base}/user-notifications/unread-count`, { headers })).json(),
+    { count: 0 },
+  );
+  await fetch(`${base}/user-notifications/${notice.id}/read`, { method: "POST", headers });
+  await fetch(`${base}/user-notifications/read-all`, { method: "POST", headers });
+  const [unchanged] = await database
+    .select()
+    .from(schema.userNotificationsTable)
+    .where(eq(schema.userNotificationsTable.id, notice.id));
+  assert.equal(unchanged.isRead, false);
+  const [event] = await events(schedule.id);
+  const { processInterviewConfirmationEvent } =
+    await import("../lib/interview-confirmation-notifications");
+  await database.transaction((tx) => processInterviewConfirmationEvent(tx, event.id));
+  assert.equal(
+    (await confirmationNotices(schedule.id)).filter((n) => n.userId === notice.userId).length,
+    1,
+  );
 });
 
 async function candidateCalendarRequest(
@@ -2401,16 +3785,22 @@ test("working hours are own-staff only, private and independent of calendar conn
       version: null,
       timeZone: null,
       windows: [],
+      preferenceStatus: "unknown",
     });
     const result = await setHours("admin", "Asia/Kolkata", [
       { day: 4, start: "09:00", end: "17:00" },
     ]);
     assert.equal(result.timeZone, "Asia/Kolkata");
+    assert.equal(
+      (result as unknown as { preferenceStatus: string }).preferenceStatus,
+      "configured",
+    );
     assert.deepEqual(await (await hoursApi()).json(), result);
     assert.deepEqual(await (await hoursApi(undefined, "employer-admin", "?userId=admin")).json(), {
       version: null,
       timeZone: null,
       windows: [],
+      preferenceStatus: "unknown",
     });
     assert.equal(
       (
@@ -2448,6 +3838,10 @@ test("working-hour CAS serializes first saves and clearing retains a fresh revis
     const cleared = await setHours("admin", null, []);
     assert.notEqual(cleared.version, initial.version);
     assert.deepEqual(cleared.windows, []);
+    assert.equal(
+      (cleared as unknown as { preferenceStatus: string }).preferenceStatus,
+      "no_preference",
+    );
     assert.equal((await hoursApi(input)).status, 409);
     assert.equal((await hoursApi({ ...input, expectedVersion: initial.version })).status, 409);
     assert.deepEqual(await (await hoursApi()).json(), cleared);
@@ -2596,6 +3990,7 @@ async function savePanel(
   ids = ["admin"],
   start = row.scheduledAt.toISOString(),
   user = "admin",
+  bufferMinutes = 0,
 ) {
   return fetch(`${base}/outlook-calendar/schedules/${row.id}/panel`, {
     method: "PUT",
@@ -2607,10 +4002,188 @@ async function savePanel(
       expectedVersion: scheduleVersion(row),
       userIds: ids,
       scheduledAt: start,
-      bufferMinutes: 0,
+      bufferMinutes,
     }),
   });
 }
+
+async function overlappingPanelBookings(prefix: string) {
+  const sharedId = "booking-shared-panel-member";
+  const secondCoordinator = "booking-panel-coordinator-b";
+  await database
+    .insert(schema.usersTable)
+    .values({
+      id: sharedId,
+      tenantId: "employer",
+      // A non-primary member must independently have access to both requisitions;
+      // interviewer-only staff remain restricted to their assigned interview.
+      role: "tenant_admin",
+      email: "shared-panel@example.invalid",
+      name: "Synthetic shared member",
+      passwordHash: "not-a-real-password",
+    })
+    .onConflictDoNothing();
+  await database
+    .insert(schema.usersTable)
+    .values({
+      id: secondCoordinator,
+      tenantId: "portal-home",
+      role: "platform_admin",
+      email: "second-coordinator@example.invalid",
+      name: "Synthetic second coordinator",
+      passwordHash: "not-a-real-password",
+    })
+    .onConflictDoNothing();
+  for (const id of ["admin", secondCoordinator, sharedId]) {
+    invitationMailboxes.set(id, {
+      id: `isolated-panel-mailbox-${id}`,
+      mail: `${id}@example.invalid`,
+    });
+    await cleanHours(id);
+    await optIn(id);
+  }
+  const rows = [];
+  for (const [suffix, coordinator, application] of [
+    ["a", "admin", "application"],
+    ["b", secondCoordinator, "other-application"],
+  ]) {
+    const row = await seedSchedule(`${prefix}-${suffix}`, "agency", application);
+    await database
+      .update(schema.interviewSchedulesTable)
+      .set({ interviewerId: coordinator })
+      .where(eq(schema.interviewSchedulesTable.id, row.id));
+    const response = await savePanel(
+      await saved(row.id),
+      [coordinator, sharedId],
+      row.scheduledAt.toISOString(),
+      coordinator,
+      15,
+    );
+    assert.equal(response.status, 200, await response.clone().text());
+    const current = await saved(row.id);
+    const minted = await bookingStaff(
+      row.id,
+      "POST",
+      {
+        expectedVersion: scheduleVersion(current),
+        expectedOfferVersion: null,
+        expectedLinkVersion: null,
+      },
+      coordinator,
+    );
+    assert.equal(minted.status, 200, await minted.clone().text());
+    const grant = await minted.json();
+    rows.push({
+      current,
+      token: grant.token,
+      input: {
+        confirm: true,
+        expectedVersion: candidateTimeVersion(current),
+        expectedOfferVersion: null,
+        scheduledAt: current.scheduledAt.toISOString(),
+      },
+    });
+  }
+  return { a: rows[0], b: rows[1], sharedId };
+}
+
+test("booking panel claims protect a shared non-primary member across different coordinators sequentially", async () => {
+  try {
+    const { a, b } = await overlappingPanelBookings("booking-shared-sequential");
+    assert.notEqual(a.current.interviewerId, b.current.interviewerId);
+    assert.equal((await publicBooking(a.token, a.input)).status, 200);
+    assert.equal((await publicBooking(b.token, b.input)).status, 409);
+    assert.equal((await saved(b.current.id)).status, "pending");
+    assert.equal((await events(b.current.id)).length, 0);
+  } finally {
+    invitationMailboxes.clear();
+  }
+});
+
+test("booking panel claims serialize concurrent links with different coordinators and a shared member", async () => {
+  try {
+    const { a, b } = await overlappingPanelBookings("booking-shared-concurrent");
+    const writes = graphWrites;
+    const results = await Promise.all([
+      publicBooking(a.token, a.input),
+      publicBooking(b.token, b.input),
+    ]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(graphWrites, writes);
+  } finally {
+    invitationMailboxes.clear();
+  }
+});
+
+test("booking panel claims block a shared member's solo booking through the reviewed buffer boundary", async () => {
+  try {
+    const { a, sharedId } = await overlappingPanelBookings("booking-shared-buffer");
+    assert.equal((await publicBooking(a.token, a.input)).status, 200);
+    const solo = await seedSchedule("booking-shared-solo");
+    const soloStart = new Date(
+      a.current.scheduledAt.getTime() + (a.current.durationMinutes + 5) * 60_000,
+    );
+    await database
+      .update(schema.interviewSchedulesTable)
+      .set({
+        interviewerId: sharedId,
+        scheduledAt: soloStart,
+      })
+      .where(eq(schema.interviewSchedulesTable.id, solo.id));
+    const mint = async () => {
+      const current = await saved(solo.id);
+      const res = await bookingStaff(
+        solo.id,
+        "POST",
+        {
+          expectedVersion: scheduleVersion(current),
+          expectedOfferVersion: null,
+          expectedLinkVersion: null,
+        },
+        sharedId,
+      );
+      assert.equal(res.status, 200, await res.clone().text());
+      return {
+        token: (await res.json()).token,
+        input: {
+          confirm: true,
+          expectedVersion: candidateTimeVersion(current),
+          expectedOfferVersion: null,
+          scheduledAt: current.scheduledAt.toISOString(),
+        },
+      };
+    };
+    const within = await mint();
+    assert.equal((await publicBooking(within.token, within.input)).status, 409);
+    await database
+      .update(schema.interviewSchedulesTable)
+      .set({
+        scheduledAt: new Date(
+          a.current.scheduledAt.getTime() + (a.current.durationMinutes + 15) * 60_000,
+        ),
+      })
+      .where(eq(schema.interviewSchedulesTable.id, solo.id));
+    const outside = await mint();
+    assert.equal((await publicBooking(outside.token, outside.input)).status, 200);
+  } finally {
+    invitationMailboxes.clear();
+  }
+});
+
+test("booking panel claims respect an existing solo confirmation made without a booking link", async () => {
+  try {
+    const { a, sharedId } = await overlappingPanelBookings("booking-shared-existing");
+    const solo = await seedSchedule("booking-shared-existing-solo");
+    await database
+      .update(schema.interviewSchedulesTable)
+      .set({ interviewerId: sharedId })
+      .where(eq(schema.interviewSchedulesTable.id, solo.id));
+    assert.equal((await confirm(await saved(solo.id))).status, 200);
+    assert.equal((await publicBooking(a.token, a.input)).status, 409);
+  } finally {
+    invitationMailboxes.clear();
+  }
+});
 
 async function panelInviteFixture(id: string, ids = ["admin", "employer-admin"]) {
   await cleanHours(...ids);
@@ -2721,9 +4294,108 @@ test("panel approval sends exactly once with hidden guests; accepted retries and
       (await panelApi(`schedules/${row.id}/panel-invitation`, panelInviteInput(review))).status,
       200,
     );
-    // Candidate-only updater must not edit a panel guest meeting.
-    assert.equal((await invitationChangeView(row.id)).status, "unavailable");
+    // The shared updater recognizes the original panel meeting without sending.
+    assert.equal((await invitationChangeView(row.id)).status, "current");
     assert.equal(graphWrites, writes + 1);
+  } finally {
+    invitationMailboxes.clear();
+  }
+});
+
+test("panel rescheduling requires new candidate agreement and updates the original meeting only once", async () => {
+  try {
+    const row = await panelInviteFixture("panel-invite-reschedule");
+    const originalReview = await panelInviteView(row.id);
+    assert.equal(
+      (await panelApi(`schedules/${row.id}/panel-invitation`, panelInviteInput(originalReview)))
+        .status,
+      200,
+    );
+    const [original] = await readAttemptForTest(row.id);
+    const writes = graphWrites;
+    assert.equal(
+      (await savePanel(await saved(row.id), ["admin", "employer-admin"], "2035-11-02T10:00:00Z"))
+        .status,
+      200,
+    );
+    // Staff marking the proposal confirmed is not candidate consent.
+    await database
+      .update(schema.interviewSchedulesTable)
+      .set({ status: "confirmed" })
+      .where(eq(schema.interviewSchedulesTable.id, row.id));
+    assert.equal((await invitationChangeView(row.id)).status, "needs_review");
+    assert.equal(graphWrites, writes);
+    await database
+      .update(schema.interviewSchedulesTable)
+      .set({ status: "pending" })
+      .where(eq(schema.interviewSchedulesTable.id, row.id));
+    assert.equal((await confirm(await saved(row.id))).status, 200);
+    const preview = await invitationChangeView(row.id);
+    assert.equal(preview.status, "ready");
+    assert.equal((preview.panelRecipients as unknown[]).length, 2);
+    const input = {
+      confirm: true,
+      expectedVersion: preview.version,
+      approvalVersion: preview.approvalVersion,
+    };
+    const results = await Promise.all([
+      invitationChangeRequest(row.id, input),
+      invitationChangeRequest(row.id, input),
+    ]);
+    assert.equal(results.filter((r) => r.status === 200).length, 1);
+    assert.equal(graphWrites, writes + 1);
+    const [updated] = await readAttemptForTest(row.id);
+    assert.equal(updated.eventId, original.eventId);
+    assert.equal(updated.transactionId, original.transactionId);
+    assert.equal(updated.changes.length, 1);
+    assert.ok(updated.changes[0].acceptedAt);
+    assert.equal((await invitationChangeView(row.id)).status, "current");
+    assert.equal((await panelInviteView(row.id)).status, "accepted");
+    assert.equal((await invitationChangeRequest(row.id, input)).status, 409);
+    assert.equal(graphWrites, writes + 1);
+    // An accepted update is not evidence of an invitation to a later address.
+    await database
+      .update(schema.candidatesTable)
+      .set({ email: "new-recipient@example.invalid" })
+      .where(eq(schema.candidatesTable.id, "owner-candidate"));
+    assert.equal((await panelInviteView(row.id)).status, "needs_review");
+    assert.equal((await invitationChangeView(row.id)).status, "unavailable");
+    assert.equal(
+      (await panelApi(`schedules/${row.id}/panel-invitation`, panelInviteInput(originalReview)))
+        .status,
+      409,
+    );
+    assert.equal(graphWrites, writes + 1);
+  } finally {
+    invitationMailboxes.clear();
+    await database
+      .update(schema.candidatesTable)
+      .set({ email: "owner@example.invalid" })
+      .where(eq(schema.candidatesTable.id, "owner-candidate"));
+  }
+});
+
+test("staff-only panel confirmation cannot authorize an initial candidate invitation", async () => {
+  try {
+    const row = await panelInviteFixture("panel-invite-consent-proof");
+    const old = await panelInviteView(row.id);
+    const writes = graphWrites;
+    await database
+      .update(schema.interviewSchedulesTable)
+      .set({ durationMinutes: 30 })
+      .where(eq(schema.interviewSchedulesTable.id, row.id));
+    const response = await panelApi(`schedules/${row.id}/panel-invitation`);
+    assert.equal(response.status, 409);
+    assert.equal(
+      ((await response.json()) as { code: string }).code,
+      "candidate_confirmation_required",
+    );
+    assert.equal(
+      (await panelApi(`schedules/${row.id}/panel-invitation`, panelInviteInput(old))).status,
+      409,
+    );
+    assert.equal((await readAttemptForTest(row.id)).length, 0);
+    assert.equal(graphWrites, writes);
   } finally {
     invitationMailboxes.clear();
   }
@@ -2992,6 +4664,49 @@ test("public booking cannot bypass a saved panel's current availability", async 
     panelBusy.clear();
   }
 });
+test("public booking expiry during a panel read rolls back choice, event and grant consumption", async () => {
+  const row = await seedSchedule("booking-panel-deadline");
+  await optIn();
+  assert.equal((await savePanel(row)).status, 200);
+  const current = await saved(row.id);
+  const minted = await mintBooking(current);
+  assert.equal(minted.status, 200);
+  const grant = await minted.json();
+  const deadline = new Date(Date.now() + 1500);
+  await database
+    .update(schema.interviewBookingLinksTable)
+    .set({ expiresAt: deadline })
+    .where(eq(schema.interviewBookingLinksTable.scheduleId, row.id));
+  let crossedPanelCheck = false;
+  panelReadBarrier = async () => {
+    crossedPanelCheck = true;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.max(0, deadline.getTime() - Date.now() + 50)),
+    );
+  };
+  try {
+    const response = await publicBooking(grant.token, {
+      confirm: true,
+      expectedVersion: candidateTimeVersion(current),
+      expectedOfferVersion: null,
+      scheduledAt: current.scheduledAt.toISOString(),
+    });
+    assert.equal(crossedPanelCheck, true, "Expiry must occur after capability validation");
+    assert.equal(response.status, 404);
+    assert.deepEqual(await saved(row.id), current);
+    const [stored] = await database
+      .select()
+      .from(schema.interviewBookingLinksTable)
+      .where(eq(schema.interviewBookingLinksTable.scheduleId, row.id));
+    assert.equal(stored.usedAt, null);
+    assert.equal(stored.selectedAt, null);
+    assert.equal((await events(row.id)).length, 0);
+    assert.equal((await publicBooking(grant.token)).status, 404);
+  } finally {
+    panelReadBarrier = undefined;
+  }
+});
+
 test("panel removal retains a revision tombstone and cannot revive an old proposal", async () => {
   const row = await seedSchedule("saved-panel-removal");
   await optIn();
@@ -3131,7 +4846,9 @@ test("panel directory contains only active consenting organisational staff in wo
   const ids = result.members.map((m) => m.id);
   assert.ok(ids.includes("admin"));
   assert.ok(ids.includes("employer-admin"));
-  assert.ok(ids.includes("unassigned-interviewer"));
+  // Calendar consent alone is not interview assignment. The authorization unit
+  // suite separately retains the assigned-interviewer positive control.
+  assert.ok(!ids.includes("unassigned-interviewer"));
   assert.ok(!ids.includes("outside-admin"));
   assert.ok(!ids.includes("unassigned-hm"));
   for (const member of result.members) assert.deepEqual(Object.keys(member).sort(), ["id", "name"]);
@@ -3339,6 +5056,146 @@ test("a staff-only explicit POST invites the candidate once and retains a privat
   );
 });
 
+test("a candidate-selected alternative needs a separate human action and concurrent approval sends once", async () => {
+  const schedule = await seedSchedule("selected-outlook-bridge");
+  const alternative = "2035-11-03T11:00:00.000Z";
+  const writes = graphWrites;
+  assert.equal((await publishAlternatives(schedule, [alternative])).status, 200);
+  const proposal = (await (await offerRequest(schedule.id, "GET", "owner")).json()) as Record<
+    string,
+    unknown
+  >;
+  const chosen = await offerRequest(schedule.id, "POST", "owner", {
+    confirm: true,
+    expectedVersion: proposal.version,
+    expectedOfferVersion: proposal.offerVersion,
+    scheduledAt: alternative,
+  });
+  assert.equal(chosen.status, 200);
+  const native = (await chosen.json()) as Record<string, unknown>;
+  assert.equal(native.calendarReserved, false);
+  assert.equal(native.invitationSent, false);
+  assert.equal(graphWrites, writes);
+  assert.equal((await readAttemptForTest(schedule.id)).length, 0);
+  const preview = (await (await candidateCalendarRequest(schedule.id)).json()) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(preview.scheduledAt, alternative);
+  assert.equal(graphWrites, writes);
+  const input = {
+    confirm: true,
+    expectedVersion: preview.version,
+    expectedRecipientEmail: preview.recipientEmail,
+  };
+  const results = await Promise.all(
+    [1, 2, 3, 4].map(() => candidateCalendarRequest(schedule.id, "POST", input)),
+  );
+  assert.ok(results.some((r) => r.status === 200));
+  assert.ok(results.every((r) => [200, 409].includes(r.status)));
+  assert.equal(graphWrites, writes + 1);
+  assert.equal((await readAttemptForTest(schedule.id)).length, 1);
+  // A later native edit does not erase the attempt or authorize another send.
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ durationMinutes: 45 })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  assert.equal(
+    ((await (await candidateCalendarRequest(schedule.id)).json()) as Record<string, unknown>)
+      .status,
+    "needs_review",
+  );
+  assert.equal((await candidateCalendarRequest(schedule.id, "POST", input)).status, 409);
+  assert.equal(graphWrites, writes + 1);
+});
+
+test("staff-set confirmation and historical candidate agreement cannot authorize a new invitation", async () => {
+  const schedule = await seedSchedule("invitation-candidate-consent");
+  const writes = graphWrites;
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ status: "confirmed" })
+    .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+  for (const historical of [false, true]) {
+    if (historical) {
+      await database
+        .update(schema.interviewSchedulesTable)
+        .set({ status: "pending" })
+        .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+      assert.equal((await confirm(await saved(schedule.id))).status, 200);
+      await database
+        .update(schema.interviewSchedulesTable)
+        .set({ scheduledAt: new Date("2035-11-02T10:00:00Z") })
+        .where(eq(schema.interviewSchedulesTable.id, schedule.id));
+    }
+    const current = await saved(schedule.id);
+    assert.equal((await candidateCalendarRequest(schedule.id)).status, 409);
+    const rejected = await candidateCalendarRequest(schedule.id, "POST", {
+      confirm: true,
+      expectedVersion: scheduleVersion(current),
+      expectedRecipientEmail: "owner@example.invalid",
+    });
+    assert.equal(rejected.status, 409);
+    assert.equal(
+      ((await rejected.json()) as Record<string, unknown>).code,
+      "candidate_confirmation_required",
+    );
+    assert.equal((await readAttemptForTest(schedule.id)).length, 0);
+    assert.equal(graphWrites, writes);
+  }
+});
+
+test("candidate invitations neither convert private holds nor send into freshly busy calendars", async () => {
+  for (const hold of [true, false]) {
+    const schedule = await seedSchedule(`invitation-calendar-${hold}`);
+    assert.equal((await confirm(schedule)).status, 200);
+    const current = await saved(schedule.id);
+    const binding = scheduleBinding(current.tenantId, current.id);
+    const busy = {
+      id: "existing-private-hold",
+      "@odata.etag": "hold-etag",
+      type: "singleInstance",
+      isOrganizer: true,
+      attendees: [],
+      showAs: "busy",
+      start: { dateTime: current.scheduledAt.toISOString(), timeZone: "UTC" },
+      end: {
+        dateTime: new Date(
+          current.scheduledAt.getTime() + current.durationMinutes * 60000,
+        ).toISOString(),
+        timeZone: "UTC",
+      },
+    };
+    const writes = graphWrites;
+    try {
+      // Native confirmation happened while free; the provider changes afterward.
+      if (hold) remoteEvents.set(binding, busy);
+      else panelBusy.set("admin", [busy]);
+      const result = await candidateCalendarRequest(schedule.id, "POST", {
+        confirm: true,
+        expectedVersion: scheduleVersion(current),
+        expectedRecipientEmail: "owner@example.invalid",
+      });
+      assert.equal(result.status, 409);
+      assert.equal(graphWrites, writes);
+      if (hold) {
+        assert.deepEqual(remoteEvents.get(binding)?.attendees, []);
+        assert.equal((await readAttemptForTest(schedule.id)).length, 0);
+      } else {
+        assert.equal((await readAttemptForTest(schedule.id))[0].status, "attempted");
+        assert.equal(
+          ((await (await candidateCalendarRequest(schedule.id)).json()) as Record<string, unknown>)
+            .status,
+          "needs_review",
+        );
+      }
+    } finally {
+      panelBusy.delete("admin");
+      remoteEvents.delete(binding);
+    }
+  }
+});
+
 test("wrong recipient, stale confirmation and unfinished native schedules cannot send", async () => {
   const schedule = await seedSchedule("invitation-stale");
   const before = graphWrites;
@@ -3380,6 +5237,27 @@ test("wrong recipient, stale confirmation and unfinished native schedules cannot
     .from(schema.interviewCalendarInvitationAttemptsTable)
     .where(eq(schema.interviewCalendarInvitationAttemptsTable.scheduleId, schedule.id));
   assert.equal(attempt, undefined);
+});
+
+test("an active personal-hold operation excludes candidate invitation creation", async () => {
+  const { withCalendarSyncLock } = await import("../lib/outlook-calendar-sync");
+  const schedule = await seedSchedule("invitation-hold-operation-race");
+  assert.equal((await confirm(schedule)).status, 200);
+  const input = {
+    confirm: true,
+    expectedVersion: scheduleVersion(await saved(schedule.id)),
+    expectedRecipientEmail: "owner@example.invalid",
+  };
+  const writes = graphWrites;
+  await withCalendarSyncLock("admin", async () => {
+    const response = await candidateCalendarRequest(schedule.id, "POST", input);
+    assert.equal(response.status, 409);
+    assert.equal(((await response.json()) as Record<string, unknown>).code, "sync_busy");
+    assert.equal(graphWrites, writes);
+    assert.equal((await readAttemptForTest(schedule.id)).length, 0);
+  });
+  assert.equal((await candidateCalendarRequest(schedule.id, "POST", input)).status, 200);
+  assert.equal(graphWrites, writes + 1);
 });
 
 test("a lost provider response is reconciled by read only, never by retrying POST", async () => {
@@ -3499,7 +5377,9 @@ async function googleApi(id: string, input?: unknown, userId = "admin") {
 }
 async function googleFixture(id: string) {
   const row = await seedSchedule(id);
-  const time = new Date(Date.now() + 86400_000);
+  // Independent appointments must not accidentally collide as native
+  // cross-link overlap protection grows stricter.
+  const time = new Date(Date.now() + ++googleFixtureSequence * 86400_000);
   time.setUTCHours(12, 0, 0, 0);
   await database
     .update(schema.interviewSchedulesTable)
@@ -3556,6 +5436,184 @@ function googleInput(
     bufferMinutes: 15,
   };
 }
+test("candidate Meet reads use canonical self ownership and private stored receipts without Google calls", async () => {
+  const { googleCandidateInvitationSnapshot, googleInvitationSnapshot } =
+    await import("../lib/google-invitation-identity");
+  const { readCandidateMeetRecord } = await import("../lib/candidate-google-meet-store");
+  const { googleMeetFreshnessBinding } = await import("../lib/google-meet-freshness");
+  const { googleInterviewEventId } = await import("../lib/google-interview-event");
+  const { invitationRecipientHash } = await import("../lib/outlook-candidate-invitation");
+  const { digest } = await import("../lib/google-staff-config");
+  const id = "candidate-google-receipt";
+  await googleFixture(id);
+  const [schedule] = await database
+    .update(schema.interviewSchedulesTable)
+    .set({ status: "confirmed" })
+    .where(eq(schema.interviewSchedulesTable.id, id))
+    .returning();
+  await database
+    .update(schema.staffGoogleCalendarsTable)
+    .set({ invitationConsent: true })
+    .where(eq(schema.staffGoogleCalendarsTable.userId, "admin"));
+  const [candidate] = await database
+    .select()
+    .from(schema.candidatesTable)
+    .where(eq(schema.candidatesTable.id, "owner-candidate"));
+  const [application] = await database
+    .select()
+    .from(schema.applicationsTable)
+    .where(eq(schema.applicationsTable.id, "application"));
+  const [job] = await database
+    .select()
+    .from(schema.jobsTable)
+    .where(eq(schema.jobsTable.id, "job"));
+  const [connection] = await database
+    .select()
+    .from(schema.staffGoogleCalendarsTable)
+    .where(eq(schema.staffGoogleCalendarsTable.userId, "admin"));
+  const [organizer] = await database
+    .select()
+    .from(schema.usersTable)
+    .where(eq(schema.usersTable.id, "admin"));
+  const review = {
+    context: { schedule, candidate, application, job },
+    connection,
+    attempt: undefined,
+    hoursAllowed: true,
+  };
+  const transactionId = randomUUID();
+  const googleSnapshot: NonNullable<
+    (typeof schema.interviewCalendarInvitationAttemptsTable.$inferSelect)["googleSnapshot"]
+  > = {
+    connectionRevision: connection.revision,
+    subjectHash: digest(connection.subject!),
+    snapshotHash: googleInvitationSnapshot(review, organizer),
+    candidateSnapshotHash: googleCandidateInvitationSnapshot(review, organizer),
+    meetUrl: "https://meet.google.com/abc-defg-hij",
+    conferenceStatus: "ready" as const,
+    operations: [],
+  };
+  await database.insert(schema.interviewCalendarInvitationAttemptsTable).values({
+    scheduleId: id,
+    candidateId: candidate.id,
+    applicationId: application.id,
+    organizerId: organizer.id,
+    recipientHash: invitationRecipientHash(candidate.email),
+    scheduleVersion: scheduleVersion(schedule),
+    transactionId,
+    status: "accepted",
+    provider: "google",
+    attemptedAt: new Date(),
+    acceptedAt: new Date(),
+    eventId: googleInterviewEventId(transactionId),
+    googleSnapshot,
+  });
+  const get = (userId = "owner", scheduleId = id) =>
+    fetch(`${base}/portal/interview-schedules/${scheduleId}/google-meet`, {
+      headers: {
+        Authorization: `Bearer ${issueToken({
+          userId,
+          role: userId === "admin" ? "platform_admin" : "candidate",
+          tenantId: "portal-home",
+        })}`,
+      },
+    });
+  const calls = { googleReads, graphWrites, graphRequests };
+  // Provider acceptance alone is no longer current evidence. Candidate reads
+  // must remain local and hide the URL until an exact fresh proof is present.
+  assert.equal(((await (await get()).json()) as { meetUrl: unknown }).meetUrl, null);
+  assert.ok(candidate.userId);
+  const record = await readCandidateMeetRecord(
+    { candidateId: candidate.id, userId: candidate.userId },
+    id,
+  );
+  assert.ok(record?.attempt?.googleSnapshot);
+  googleSnapshot.remoteCheck = {
+    binding: googleMeetFreshnessBinding(record),
+    checkedAt: new Date().toISOString(),
+    state: "verified",
+  };
+  await database
+    .update(schema.interviewCalendarInvitationAttemptsTable)
+    .set({ googleSnapshot })
+    .where(eq(schema.interviewCalendarInvitationAttemptsTable.scheduleId, id));
+  const [before] = await database.select().from(schema.interviewCalendarInvitationAttemptsTable);
+  try {
+    for (const user of ["owner", "other", "admin"]) {
+      const response = await get(user);
+      assert.equal(
+        response.status,
+        user === "owner" ? 200 : user === "other" ? 404 : 401,
+        await response.clone().text(),
+      );
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const text = await response.text();
+      assert.doesNotMatch(text, /subject|cipher|organizer|approval|recipients|snapshot|@example/i);
+      if (user === "owner") assert.equal(JSON.parse(text).meetUrl, googleSnapshot.meetUrl);
+    }
+    assert.equal((await get("owner", "missing")).status, 404);
+    // A ready receipt cannot survive local time drift or native link conflict.
+    for (const patch of [
+      { durationMinutes: 65 },
+      { location: "https://zoom.us/j/12345678901" },
+      { status: "cancelled" as const },
+    ]) {
+      await database
+        .update(schema.interviewSchedulesTable)
+        .set(patch)
+        .where(eq(schema.interviewSchedulesTable.id, id));
+      const response = await get();
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.equal(((await response.json()) as { meetUrl: unknown }).meetUrl, null);
+      await database
+        .update(schema.interviewSchedulesTable)
+        .set({ durationMinutes: 60, location: null, status: "confirmed" })
+        .where(eq(schema.interviewSchedulesTable.id, id));
+    }
+    for (const conferenceStatus of ["pending", "failed", "ready"] as const) {
+      await database
+        .update(schema.interviewCalendarInvitationAttemptsTable)
+        .set({ googleSnapshot: { ...googleSnapshot, conferenceStatus } })
+        .where(eq(schema.interviewCalendarInvitationAttemptsTable.scheduleId, id));
+      const response = await get();
+      assert.equal(response.status, 200);
+      assert.equal(
+        ((await response.json()) as { meetUrl: unknown }).meetUrl,
+        conferenceStatus === "ready" ? googleSnapshot.meetUrl : null,
+      );
+    }
+    await database
+      .update(schema.interviewCalendarInvitationAttemptsTable)
+      .set({
+        googleSnapshot: { ...googleSnapshot, meetUrl: "https://meet.google.com.evil.test/code" },
+      })
+      .where(eq(schema.interviewCalendarInvitationAttemptsTable.scheduleId, id));
+    assert.equal(((await (await get()).json()) as { meetUrl: unknown }).meetUrl, null);
+    await database
+      .update(schema.interviewCalendarInvitationAttemptsTable)
+      .set({ googleSnapshot })
+      .where(eq(schema.interviewCalendarInvitationAttemptsTable.scheduleId, id));
+    const [after] = await database.select().from(schema.interviewCalendarInvitationAttemptsTable);
+    assert.deepEqual(after, before);
+    assert.deepEqual({ googleReads, graphWrites, graphRequests }, calls);
+    await database
+      .update(schema.candidatesTable)
+      .set({ doNotContact: true })
+      .where(eq(schema.candidatesTable.id, candidate.id));
+    assert.equal((await get()).status, 404);
+    await database
+      .update(schema.candidatesTable)
+      .set({ doNotContact: false, dataErasedAt: new Date() })
+      .where(eq(schema.candidatesTable.id, candidate.id));
+    assert.equal((await get()).status, 401);
+  } finally {
+    await database
+      .update(schema.candidatesTable)
+      .set({ doNotContact: false, dataErasedAt: null })
+      .where(eq(schema.candidatesTable.id, candidate.id));
+  }
+});
+
 test("Google panel save survives reread, stays private and rechecks real native candidate confirmation", async () => {
   const row = await googleFixture("google-native-save");
   const writes = graphWrites;
@@ -3696,6 +5754,140 @@ test("Google and Outlook controls cannot overwrite each other's panels and staff
   assert.equal(googleReads, reads);
   assert.deepEqual(await saved(other.id), outlook);
 });
+test("Google panel changes keep their new revision and reviewed roster after reload", async () => {
+  const row = await googleFixture("google-native-change");
+  assert.equal((await googleApi(row.id, googleInput(row))).status, 200);
+  const attached = await saved(row.id);
+  const input = {
+    ...googleInput(attached, ["admin"]),
+    scheduledAt: new Date(attached.scheduledAt.getTime() + 3600_000).toISOString(),
+    bufferMinutes: 20,
+  };
+  const response = await googleApi(row.id, input);
+  assert.equal(response.status, 200, await response.clone().text());
+  const view = (await response.json()) as SavedSchedulePanel;
+  assert.equal(view.scheduledAt, input.scheduledAt);
+  assert.equal(view.bufferMinutes, 20);
+  assert.deepEqual(
+    view.members.map((m) => m.id),
+    ["admin"],
+  );
+  assert.notEqual(view.version, scheduleVersion(attached));
+  assert.deepEqual(await (await googleApi(row.id)).json(), view);
+  assert.equal((await saved(row.id)).status, "pending");
+  assert.equal((await googleApi(row.id, input)).status, 409);
+});
+
+test("Google panel saves recheck staff, grants, consent and hours after a real schedule lock wait", async (t) => {
+  for (const change of ["role", "member", "grant", "consent", "hours"] as const) {
+    await t.test(change, async () => {
+      const row = await googleFixture(`google-native-lock-${change}`);
+      const [actor] = await database
+        .select()
+        .from(schema.usersTable)
+        .where(eq(schema.usersTable.id, "admin"));
+      const [member] = await database
+        .select()
+        .from(schema.usersTable)
+        .where(eq(schema.usersTable.id, "employer-admin"));
+      const reads = googleReads;
+      try {
+        const response = await withOfferedLock(
+          (tx) =>
+            tx
+              .select()
+              .from(schema.interviewSchedulesTable)
+              .where(eq(schema.interviewSchedulesTable.id, row.id))
+              .for("update"),
+          () => googleApi(row.id, googleInput(row)),
+          async (tx) => {
+            if (change === "role")
+              await tx
+                .update(schema.usersTable)
+                .set({ role: "candidate" })
+                .where(eq(schema.usersTable.id, "admin"));
+            if (change === "member")
+              await tx
+                .update(schema.usersTable)
+                .set({ status: "suspended" })
+                .where(eq(schema.usersTable.id, "employer-admin"));
+            if (change === "grant")
+              await tx
+                .update(schema.staffGoogleCalendarsTable)
+                .set({ revision: randomUUID() })
+                .where(eq(schema.staffGoogleCalendarsTable.userId, "employer-admin"));
+            if (change === "consent")
+              await tx
+                .delete(schema.googlePanelConsentsTable)
+                .where(eq(schema.googlePanelConsentsTable.userId, "employer-admin"));
+            if (change === "hours")
+              await tx
+                .update(schema.calendarWorkingHoursTable)
+                .set({ timeZone: "UTC", windows: [] })
+                .where(eq(schema.calendarWorkingHoursTable.userId, "employer-admin"));
+          },
+        );
+        assert.equal(response.status, change === "role" ? 403 : 409, await response.clone().text());
+        assert.deepEqual(await saved(row.id), row);
+        if (change !== "hours")
+          assert.equal(googleReads, reads, "Reject lost authority before calendar reads");
+        const panel = await database
+          .select()
+          .from(schema.interviewSchedulePanelsTable)
+          .where(eq(schema.interviewSchedulePanelsTable.scheduleId, row.id));
+        assert.deepEqual(panel, []);
+      } finally {
+        await database
+          .update(schema.usersTable)
+          .set({ role: actor.role })
+          .where(eq(schema.usersTable.id, "admin"));
+        await database
+          .update(schema.usersTable)
+          .set({ status: member.status })
+          .where(eq(schema.usersTable.id, "employer-admin"));
+      }
+    });
+  }
+});
+
+test("Google panel removal rechecks a revoked coordinator after a real schedule lock wait", async () => {
+  const row = await googleFixture("google-native-remove-role");
+  assert.equal((await googleApi(row.id, googleInput(row))).status, 200);
+  const attached = await saved(row.id);
+  const [actor] = await database
+    .select()
+    .from(schema.usersTable)
+    .where(eq(schema.usersTable.id, "admin"));
+  const reads = googleReads;
+  try {
+    const response = await withOfferedLock(
+      (tx) =>
+        tx
+          .select()
+          .from(schema.interviewSchedulesTable)
+          .where(eq(schema.interviewSchedulesTable.id, row.id))
+          .for("update"),
+      () => googleApi(row.id, { ...googleInput(attached, []), bufferMinutes: 0 }),
+      (tx) =>
+        tx
+          .update(schema.usersTable)
+          .set({ role: "candidate" })
+          .where(eq(schema.usersTable.id, "admin")),
+    );
+    assert.equal(response.status, 403, await response.clone().text());
+    assert.deepEqual(await saved(row.id), attached);
+    assert.equal(googleReads, reads);
+  } finally {
+    await database
+      .update(schema.usersTable)
+      .set({ role: actor.role })
+      .where(eq(schema.usersTable.id, "admin"));
+  }
+  const view = (await (await googleApi(row.id)).json()) as SavedSchedulePanel;
+  assert.equal(view.provider, "google");
+  assert.equal(view.members.length, 2);
+});
+
 test("Google panel insert failure rolls the native time/revision back atomically", async () => {
   const row = await googleFixture("google-native-rollback");
   await database.execute(
@@ -4072,6 +6264,41 @@ test("Zoom removal retains a tombstone, works after cancellation and never cance
   assert.equal(((await (await zoomCandidate(id)).json()) as { joinUrl: unknown }).joinUrl, null);
 });
 
+/** Reconstruct a pre-guard conflict inside the private fixture, never by
+ * permitting today's invitation route to send over a published Zoom link. */
+async function legacyZoomInvitationConflict(id: string) {
+  const [publication] = await database
+    .select()
+    .from(schema.interviewZoomLinksTable)
+    .where(eq(schema.interviewZoomLinksTable.scheduleId, id));
+  assert.ok(publication?.joinUrl);
+  const body = {
+    confirm: true,
+    expectedVersion: scheduleVersion(await saved(id)),
+    expectedRecipientEmail: "owner@example.invalid",
+  };
+  const beforeWrites = graphWrites;
+  const blocked = await candidateCalendarRequest(id, "POST", body);
+  assert.equal(blocked.status, 409, await blocked.clone().text());
+  assert.equal(((await blocked.json()) as { code: string }).code, "invitation_zoom_exists");
+  assert.equal(graphWrites, beforeWrites);
+  // Only the owned test schema is changed. Restore the legacy publication
+  // after the otherwise valid mocked invitation creates its real receipt.
+  await database
+    .update(schema.interviewZoomLinksTable)
+    .set({ joinUrl: null })
+    .where(eq(schema.interviewZoomLinksTable.scheduleId, id));
+  try {
+    const invitation = await candidateCalendarRequest(id, "POST", body);
+    assert.equal(invitation.status, 200, await invitation.clone().text());
+  } finally {
+    await database
+      .update(schema.interviewZoomLinksTable)
+      .set({ joinUrl: publication.joinUrl })
+      .where(eq(schema.interviewZoomLinksTable.scheduleId, id));
+  }
+}
+
 test("Zoom publication hides changed times but not private feedback and suppresses conflicting calendar invitations", async () => {
   const id = "zoom-staleness",
     { approval } = await zoomPrepared(id);
@@ -4094,13 +6321,12 @@ test("Zoom publication hides changed times but not private feedback and suppress
   const other = "zoom-conflict",
     fresh = await zoomPrepared(other);
   assert.equal((await zoomApi(other, "PUT", fresh.approval)).status, 200);
-  // Existing actual invitation endpoint creates the receipt; no synthetic bypass.
-  const invitation = await candidateCalendarRequest(other, "POST", {
-    confirm: true,
-    expectedVersion: scheduleVersion(await saved(other)),
-    expectedRecipientEmail: "owner@example.invalid",
-  });
-  assert.equal(invitation.status, 200, await invitation.clone().text());
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ status: "pending" })
+    .where(eq(schema.interviewSchedulesTable.id, other));
+  assert.equal((await confirm(await saved(other))).status, 200);
+  await legacyZoomInvitationConflict(other);
   assert.equal(((await (await zoomCandidate(other)).json()) as { joinUrl: unknown }).joinUrl, null);
   const status = (await (await zoomApi(other)).json()) as { reason: string; canPublish: boolean };
   assert.equal(status.reason, "calendar_invitation_exists");
@@ -4338,16 +6564,12 @@ test("Zoom cancellation and invitation conflicts alert but completed appointment
   const other = "zoom-alert-invitation",
     fresh = await zoomPrepared(other);
   assert.equal((await zoomApi(other, "PUT", fresh.approval)).status, 200);
-  assert.equal(
-    (
-      await candidateCalendarRequest(other, "POST", {
-        confirm: true,
-        expectedVersion: scheduleVersion(await saved(other)),
-        expectedRecipientEmail: "owner@example.invalid",
-      })
-    ).status,
-    200,
-  );
+  await database
+    .update(schema.interviewSchedulesTable)
+    .set({ status: "pending" })
+    .where(eq(schema.interviewSchedulesTable.id, other));
+  assert.equal((await confirm(await saved(other))).status, 200);
+  await legacyZoomInvitationConflict(other);
   assert.equal(await reconcileZoom(other), 1);
 });
 
@@ -4526,6 +6748,12 @@ test("Zoom recovery of a lost create is host-only, explicitly approved, audited 
   );
   assert.equal(nativeZoomReads, reads);
   const approval = await recoveryApproval(id, input);
+  const reviewReads = nativeZoomReads;
+  assert.equal(
+    (await nativeZoomApi(id, "meeting-recovery", "POST", approval, "outside-admin")).status,
+    404,
+  );
+  assert.equal(nativeZoomReads, reviewReads);
   assert.equal(
     ((await (await zoomCandidate(id)).json()) as { status: string }).status,
     "unavailable",
@@ -4655,7 +6883,7 @@ test("Zoom recovery rechecks current staff status and candidate compliance befor
     .set({ doNotContact: true })
     .where(eq(schema.candidatesTable.id, saved.candidateId));
   try {
-    assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 409);
+    assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 404);
     assert.equal(nativeZoomReads, reads);
   } finally {
     await database
@@ -4700,6 +6928,165 @@ test("Zoom recovery rolls back local resolution when the audit insert fails", as
     await database.execute(sql`ALTER TABLE audit_logs DROP CONSTRAINT fixture_zoom_audit_failure`);
   }
   assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 200);
+});
+test("Zoom recovery never clears missing creates, missing updates or still-existing cancellations", async () => {
+  for (const action of ["create", "update", "cancel"] as const) {
+    const id = `zoom-recovery-unknown-${action}`;
+    const { input, saved } = await uncertainZoom(id, action);
+    const meetingId = input.meetingId ?? saved.meetingId!;
+    const event = nativeZoomEvents.get(meetingId);
+    const writes = nativeZoomCalls.length;
+    if (action === "cancel") {
+      // An existing meeting is not proof that the saved DELETE succeeded.
+      nativeZoomEvents.set(meetingId, {
+        meetingId,
+        joinUrl: `https://zoom.us/j/${meetingId}`,
+        hostZoomId: saved.hostZoomId,
+        topic: "Interview",
+        startTime: proposedAt.toISOString(),
+        durationMinutes: 30,
+        agenda: `Lexy operation: ${saved.operationId}`,
+      });
+    } else {
+      // Absence cannot clear a lost POST/PATCH or authorize a replacement.
+      nativeZoomEvents.delete(meetingId);
+    }
+    try {
+      assert.equal((await nativeZoomApi(id, "meeting-recovery-review", "POST", input)).status, 409);
+      const [held] = await database
+        .select()
+        .from(schema.interviewZoomMeetingsTable)
+        .where(eq(schema.interviewZoomMeetingsTable.scheduleId, id));
+      assert.equal(held.status, "uncertain");
+      assert.equal(nativeZoomCalls.length, writes);
+      assert.equal(
+        ((await (await zoomCandidate(id)).json()) as { status: string }).status,
+        "unavailable",
+      );
+    } finally {
+      if (event) nativeZoomEvents.set(meetingId, event);
+      else nativeZoomEvents.delete(meetingId);
+    }
+  }
+});
+test("Zoom recovery preserves uncertainty when provider reads fail after review", async () => {
+  for (const action of ["create", "update", "cancel"] as const) {
+    const id = `zoom-recovery-read-failure-${action}`;
+    const { input } = await uncertainZoom(id, action);
+    const approval = await recoveryApproval(id, input);
+    const writes = nativeZoomCalls.length;
+    nativeZoomInspectError = true;
+    try {
+      assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 503);
+      const [held] = await database
+        .select()
+        .from(schema.interviewZoomMeetingsTable)
+        .where(eq(schema.interviewZoomMeetingsTable.scheduleId, id));
+      assert.equal(held.status, "uncertain");
+      assert.equal(nativeZoomCalls.length, writes);
+    } finally {
+      nativeZoomInspectError = false;
+    }
+  }
+});
+test("Zoom recovery rejects changed original hosts, account revisions and operation identities", async () => {
+  for (const change of ["host", "revision", "operation"] as const) {
+    const id = `zoom-recovery-identity-${change}`;
+    const { input } = await uncertainZoom(id);
+    const approval = await recoveryApproval(id, input);
+    const reads = nativeZoomReads;
+    const writes = nativeZoomCalls.length;
+    if (change === "operation") {
+      await database
+        .update(schema.interviewZoomMeetingsTable)
+        .set({ operationId: randomUUID() })
+        .where(eq(schema.interviewZoomMeetingsTable.scheduleId, id));
+    } else {
+      await database
+        .update(schema.staffZoomAccountsTable)
+        .set(change === "host" ? { zoomUserId: "changed-host" } : { revision: randomUUID() })
+        .where(eq(schema.staffZoomAccountsTable.userId, "admin"));
+    }
+    assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 409);
+    assert.equal(nativeZoomReads, reads);
+    assert.equal(nativeZoomCalls.length, writes);
+  }
+});
+test("Zoom cancellation recovery binds current candidate identity and checks compliance before provider reads", async () => {
+  const id = "zoom-recovery-cancel-current";
+  const { input, saved } = await uncertainZoom(id, "cancel");
+  const approval = await recoveryApproval(id, input);
+  const reads = nativeZoomReads;
+  await database
+    .update(schema.candidatesTable)
+    .set({ doNotContact: true })
+    .where(eq(schema.candidatesTable.id, saved.candidateId));
+  try {
+    assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 404);
+    assert.equal(nativeZoomReads, reads);
+  } finally {
+    await database
+      .update(schema.candidatesTable)
+      .set({ doNotContact: false })
+      .where(eq(schema.candidatesTable.id, saved.candidateId));
+  }
+  // Contact changes do not change scheduleVersion; they must still invalidate
+  // the approval even for a cancellation with documented provider absence.
+  const [candidate] = await database
+    .select()
+    .from(schema.candidatesTable)
+    .where(eq(schema.candidatesTable.id, saved.candidateId));
+  try {
+    await database
+      .update(schema.candidatesTable)
+      .set({ email: "changed@example.invalid" })
+      .where(eq(schema.candidatesTable.id, saved.candidateId));
+    assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 409);
+    const refreshed = await recoveryApproval(id, input);
+    assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", refreshed)).status, 200);
+  } finally {
+    await database
+      .update(schema.candidatesTable)
+      .set({ email: candidate.email })
+      .where(eq(schema.candidatesTable.id, saved.candidateId));
+  }
+});
+test("Zoom recovery checks erasure and lost interviewer assignment before reading Zoom", async () => {
+  for (const change of ["erased", "interviewer"] as const) {
+    const id = `zoom-recovery-authority-${change}`;
+    const { input, saved } = await uncertainZoom(id);
+    const approval = await recoveryApproval(id, input);
+    const reads = nativeZoomReads;
+    const writes = nativeZoomCalls.length;
+    if (change === "erased") {
+      await database
+        .update(schema.candidatesTable)
+        .set({ dataErasedAt: new Date() })
+        .where(eq(schema.candidatesTable.id, saved.candidateId));
+    } else {
+      await database
+        .update(schema.interviewSchedulesTable)
+        .set({ interviewerId: "employer-admin" })
+        .where(eq(schema.interviewSchedulesTable.id, id));
+    }
+    try {
+      assert.equal((await nativeZoomApi(id, "meeting-recovery", "POST", approval)).status, 404);
+      assert.equal(nativeZoomReads, reads);
+      assert.equal(nativeZoomCalls.length, writes);
+      const [held] = await database
+        .select()
+        .from(schema.interviewZoomMeetingsTable)
+        .where(eq(schema.interviewZoomMeetingsTable.scheduleId, id));
+      assert.equal(held.status, "uncertain");
+    } finally {
+      if (change === "erased") {
+        await database
+          .update(schema.candidatesTable)
+          .set({ dataErasedAt: null })
+          .where(eq(schema.candidatesTable.id, saved.candidateId));
+      }
+    }
+  }
 });
 test("Native Zoom approvals create once, preserve the meeting on reschedule, cancel it and isolate candidate links", async () => {
   const id = "zoom-native-lifecycle";

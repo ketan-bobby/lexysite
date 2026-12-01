@@ -46,6 +46,8 @@ export interface EvalVerification {
 }
 
 export interface EvaluationContent {
+  claimEvidenceReview?: import("./claim-evidence").ClaimEvidenceReview;
+  assessmentQualityWarnings?: string[];
   headline: string;
   executiveSummary: string;
   roleAlignment: string;

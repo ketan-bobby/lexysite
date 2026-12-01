@@ -11,7 +11,7 @@ import {
   usersTable,
 } from "@workspace/db";
 import { storage, type PanelCaller } from "./calendar-panel-access";
-import { lockCurrent, requireAttemptStorage } from "../routes/outlook-candidate-invitations";
+import { requireAttemptStorage } from "../routes/outlook-candidate-invitations";
 import { scheduleVersion } from "./coordinator-schedule-version";
 import { zoomSnapshot, zoomChanged, zoomLinkReason } from "./staff-zoom-link";
 import { zoomStaffAccountService } from "./zoom-staff-account";
@@ -21,7 +21,12 @@ import {
   zoomProviderError,
   zoomOperationMarker,
 } from "./zoom-provider";
-import { authorizeZoomSchedule, verifyZoomReview, zoomMeetingState } from "./zoom-meeting-service";
+import {
+  authorizeZoomSchedule,
+  verifyZoomReview,
+  zoomMeetingState,
+  lockZoomCurrent,
+} from "./zoom-meeting-service";
 
 export const zoomRecoveryReview = z.strictObject({
   expectedVersion: z.string().regex(/^v1_[a-f0-9]{64}$/),
@@ -53,7 +58,8 @@ export function zoomMeetingRecovery(
   async function inspect(caller: PanelCaller, id: string, input: Review) {
     // Read authorization and resolve original-host ownership BEFORE refreshing
     // credentials or asking Zoom about a caller-supplied meeting identifier.
-    const row = await authorizeZoomSchedule(caller, id, true);
+    const row = await authorizeZoomSchedule(caller, id);
+    await database.transaction((tx) => storage(tx, "interview_zoom_meetings"));
     const [saved] = await database
       .select()
       .from(meetings)
@@ -87,6 +93,7 @@ export function zoomMeetingRecovery(
     } else {
       if (
         !evidence ||
+        evidence.meetingId !== meetingId ||
         evidence.hostZoomId !== saved.hostZoomId ||
         evidence.agenda !== zoomOperationMarker(saved.operationId) ||
         evidence.topic !== `Interview — ${row.job.title}` ||
@@ -119,6 +126,7 @@ export function zoomMeetingRecovery(
           input.expectedOperationId,
           input.meetingId ?? null,
           proof.saved.snapshotHash,
+          zoomSnapshot(proof.row),
           proof.saved.action,
           proof.saved.hostZoomId,
           proof.meetingId,
@@ -140,9 +148,9 @@ export function zoomMeetingRecovery(
         resolution: proof.resolution,
         meetingId: proof.meetingId,
         hostZoomId: proof.saved.hostZoomId,
-        providerStartAt: proof.evidence?.startTime ?? null,
+        providerStartAt: proof.evidence ? new Date(proof.evidence.startTime) : null,
         providerDurationMinutes: proof.evidence?.durationMinutes ?? null,
-        expiresAt,
+        expiresAt: new Date(expiresAt),
         approvalToken: signed(caller, id, input, proof, expiresAt),
       };
     },
@@ -175,8 +183,18 @@ export function zoomMeetingRecovery(
           .from(usersTable)
           .where(eq(usersTable.id, caller.id))
           .for("share");
-        await authorizeZoomSchedule(caller, id, proof.resolution === "cancelled");
-        const locked = await lockCurrent(tx, caller, proof.row, proof.resolution === "cancelled");
+        await authorizeZoomSchedule(caller, id);
+        const locked = await lockZoomCurrent(
+          tx,
+          caller,
+          proof.row,
+          proof.resolution === "cancelled",
+        );
+        verifyZoomReview(
+          input.approvalToken,
+          signed(caller, id, input, proof, input.expiresAt),
+          input.expiresAt,
+        );
         const [latest] = await tx
           .select()
           .from(meetings)

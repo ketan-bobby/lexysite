@@ -49,6 +49,9 @@ async function fixture(t: TestContext, count = 1) {
     subject: "Private subject",
     body: "Private content",
   }));
+  // The review helper targets records[0] on the first id-ordered page. Random
+  // insertion order can otherwise put that record on page two of a 51-row fixture.
+  records.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   await dbAdmin.insert(communicationEventsTable).values(records);
   const rows = () => listMailHolds(undefined, candidateId);
   const input = async () => ({

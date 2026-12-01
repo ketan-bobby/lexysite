@@ -14,8 +14,8 @@ const JOIN_TIMEOUT_MS = 20_000;
 
 /**
  * Candidate Join control for a confirmed native schedule. Shows a stored
- * provider acceptance plus a read-only check of the original Google event:
- * not an availability, delivery or RSVP guarantee.
+ * provider acceptance matching the current local booking. This does not read
+ * Google or guarantee availability, delivery, RSVP or external event freshness.
  * Renders nothing unless a fresh, exactly matching, strictly safe link exists.
  */
 export function CandidateGoogleMeet({

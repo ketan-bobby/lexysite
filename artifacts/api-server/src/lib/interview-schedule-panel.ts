@@ -3,6 +3,7 @@ import {
   applicationsTable,
   candidatesTable,
   jobsTable,
+  jobRecruitersTable,
   interviewSchedulesTable,
   interviewSchedulePanelsTable as panels,
   usersTable,
@@ -62,6 +63,14 @@ export async function lockPanelSchedule(tx: PanelTx, id: string): Promise<PanelS
     .where(eq(applicationsTable.id, first.application.id))
     .for("share");
   await tx.select().from(jobsTable).where(eq(jobsTable.id, first.job.id)).for("share");
+  // A removed multi-recruiter assignment must not remain authority during
+  // a provider read. Re-resolve scope only after acquiring these locks.
+  await tx
+    .select()
+    .from(jobRecruitersTable)
+    .where(eq(jobRecruitersTable.jobId, first.job.id))
+    .orderBy(jobRecruitersTable.id)
+    .for("share");
   await tx
     .select()
     .from(candidatesTable)
@@ -118,7 +127,7 @@ export async function checkPanelSlot(
   const options = { start, end, durationMinutes, bufferMinutes };
   commonPanelSlots([[]], options, Date.parse(start) - 15 * 60000);
   const availability = await panelCalendars(tx, panel, start, end, bufferMinutes);
-  for (const p of panel) if (!(await memberAllowed(p.member, row))) throw unavailable();
+  for (const p of panel) if (!(await memberAllowed(p.member, row, tx))) throw unavailable();
   const slots = commonPanelSlots(
     availability.calendars,
     options,
@@ -162,7 +171,7 @@ export async function assertSavedPanel(
   // reviving after an attach/remove cycle. Missing state is never an empty panel.
   if (!parsed.data.length) return;
   await tx.select().from(usersTable).where(eq(usersTable.id, saved.coordinatorId)).for("share");
-  const caller = await calendarStaff(saved.coordinatorId);
+  const caller = await calendarStaff(saved.coordinatorId, tx);
   await assertPanelCoordinator(caller, row, tx);
   if (savedPanelProvider(parsed.data) === "google") {
     const { googlePanelRepository } = await import("./google-panel-store");

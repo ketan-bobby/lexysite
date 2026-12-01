@@ -110,6 +110,20 @@ test("provider status failures remain explicit and do not expose private respons
     );
   }
 });
+test("invitation review resolves only the connected mailbox's bounded identity fields", async () => {
+  state.response = new Response('{"id":"fixture-mailbox","mail":"staff@example.invalid"}');
+  const request = await outlookCalendarRequest("fixture-user");
+  const identity = await request<{ id: string; mail: string }>(
+    "/me?$select=id,mail,userPrincipalName",
+  );
+  assert.equal(identity.mail, "staff@example.invalid");
+  assert.equal(
+    state.calls[0].url,
+    "https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName",
+  );
+  await assert.rejects(request("/me?$select=id,mail,userPrincipalName&$expand=manager"));
+  assert.equal(state.calls.length, 1);
+});
 test("lost write responses and malformed success bodies are uncertain, never success", async () => {
   for (const mode of ["lost", "malformed"] as const) {
     state = fresh();

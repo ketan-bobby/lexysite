@@ -66,6 +66,10 @@ export function EvidenceForm({
   return (
     <div className="space-y-2 border-t border-border pt-2" data-testid={`evidence-form-${wf.id}`}>
       <p className="text-sm font-medium">Record manual evidence: {step.label}</p>
+      <p className="text-xs text-muted-foreground">
+        Manual completion records an observation, not a verified assessment. Select a current saved
+        source to bind your review; its limitations remain in the saved review note.
+      </p>
       {step.key === "verification" && (
         <p className="text-xs text-muted-foreground" data-testid={`verification-note-${wf.id}`}>
           AI advice and manual notes do not verify identity. Completion requires a saved verified

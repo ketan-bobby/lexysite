@@ -78,6 +78,13 @@ export const scenarios = [
         el.click();
       });
       await waitDisabled(f.page, confirm);
+      await f.page.waitForFunction(() =>
+        document
+          .querySelector('[data-testid="button-confirm-send-panel-invitation"]')
+          ?.textContent.includes("Waiting for Outlook"),
+      );
+      // The response is deliberately held: neither click may cause a retry.
+      await f.waitForSend();
       assert.equal(f.posts.length, 1);
       assert.deepEqual(f.posts[0], {
         confirm: true,
@@ -103,14 +110,18 @@ export const scenarios = [
     name: "409 and 503 reads discard cached approval and block sending",
     async run(f) {
       await openStatus(f.page);
-      await waitDisabled(f.page, review, false);
       for (const status of [409, 503]) {
+        await openReview(f.page);
         f.failNextRead(status);
-        await f.page.click(reload);
+        await backgroundReload(f.page);
         await f.page.waitForSelector(error);
+        await waitAbsent(f.page, reviewed);
         await waitAbsent(f.page, details);
         await waitDisabled(f.page, review);
         assert.equal(f.posts.length, 0);
+        await f.page.click(reload);
+        await waitDisabled(f.page, review, false);
+        await waitAbsent(f.page, reviewed);
       }
     },
   },
@@ -130,7 +141,7 @@ export const scenarios = [
       assert.equal(f.posts.length, 0);
     },
   },
-  ...["token", "recipient"].map((kind) => ({
+  ...["token", "panel recipient", "candidate recipient"].map((kind) => ({
     name: `changed GET ${kind} cancels open approval and requires review of new details`,
     options: { allowSend: true },
     async run(f) {
@@ -138,7 +149,11 @@ export const scenarios = [
       await openReview(f.page);
       const changed = clone(initialStatus);
       if (kind === "token") changed.approvalToken = "c".repeat(64);
+      else if (kind === "candidate recipient") changed.recipientEmail = "changed@example.invalid";
       else changed.panelRecipients[0].email = "changed@example.invalid";
+      // Retain the obsolete control to prove it cannot authorize a write even
+      // after React removes the old review dialog.
+      const obsoleteConfirm = await f.page.$(confirm);
       f.snapshot(changed);
       const held = f.holdNextRead();
       await backgroundReload(f.page);
@@ -148,8 +163,11 @@ export const scenarios = [
       held.release();
       await waitDisabled(f.page, review, false);
       await waitAbsent(f.page, reviewed);
+      await obsoleteConfirm.evaluate((el) => el.click());
+      await obsoleteConfirm.dispose();
+      assert.equal(f.posts.length, 0, "An obsolete confirmation must never send");
       await openReview(f.page);
-      if (kind === "recipient")
+      if (kind !== "token")
         assert.ok((await text(f.page, reviewed)).includes("changed@example.invalid"));
       await f.page.click(confirm);
       await f.page.waitForSelector(accepted);
@@ -157,7 +175,14 @@ export const scenarios = [
       assert.equal(f.posts[0].expectedApprovalToken, changed.approvalToken);
     },
   })),
-  ...["ambiguous", "token_mismatch", "roster_mismatch"].map((outcome) => ({
+  ...[
+    "ambiguous",
+    "token_mismatch",
+    "roster_mismatch",
+    "recipient_mismatch",
+    "organizer_mismatch",
+    "version_mismatch",
+  ].map((outcome) => ({
     name: `${outcome} response cannot show success or trigger retry; read-only recovery works`,
     options: { allowSend: true, outcome },
     async run(f) {
@@ -218,6 +243,23 @@ export const scenarios = [
         () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
       );
       assert.match(await text(f.page, details), /other-organizer@example.invalid/);
+      assert.equal(f.posts.length, 0);
+    },
+  },
+  {
+    name: "changing staff while approval is open discards the approval and organizer",
+    async run(f) {
+      await openStatus(f.page);
+      await openReview(f.page);
+      await f.switchActor({ ...actor, id: "panel-ui-fixture-other-staff" });
+      await waitAbsent(f.page, reviewed);
+      await waitAbsent(f.page, details);
+      f.snapshot({ ...initialStatus, organizerEmail: "other-organizer@example.invalid" });
+      await openStatus(f.page);
+      await waitDisabled(f.page, review, false);
+      await waitAbsent(f.page, reviewed);
+      await openReview(f.page);
+      assert.match(await text(f.page, reviewed), /other-organizer@example.invalid/);
       assert.equal(f.posts.length, 0);
     },
   },

@@ -187,6 +187,11 @@ export async function verifyOfferSessionFixture(
   scenario: "suspension" | "role-change",
 ) {
   const actors = await dbAdmin.select().from(usersTable).where(eq(usersTable.tenantId, f.tenantId));
+  assert.deepEqual(
+    actors.map((actor) => actor.id).sort(),
+    [...f.staffIds].sort(),
+    "Only the two exact isolated staff accounts may be present.",
+  );
   assert.equal(
     actors.find((a) => a.id === f.actors.revoked.id)?.status,
     scenario === "suspension" ? "suspended" : "active",
@@ -196,6 +201,7 @@ export async function verifyOfferSessionFixture(
     scenario === "suspension" ? "tenant_admin" : "interviewer",
   );
   assert.equal(actors.find((a) => a.id === f.actors.retained.id)?.status, "active");
+  assert.equal(actors.find((a) => a.id === f.actors.retained.id)?.role, "tenant_admin");
   const rows = await dbAdmin.select().from(workflows).where(eq(workflows.tenantId, f.tenantId));
   assert.equal(rows.length, 26);
   assert.ok(rows.every((row) => !row.steps.some((step) => step.controlledOffer)));

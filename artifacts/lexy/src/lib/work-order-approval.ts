@@ -8,7 +8,7 @@
  * artifacts/api-server/src/routes/jobs.ts:
  *   - HM-created jobs → tenant_admin / platform_admin / recruiter_admin approve
  *   - Recruiter-created jobs → the assigned HM, or any of the admin roles
- *   - Self-approval is additionally blocked SERVER-side (createdById === caller)
+ *   - Only tenant_admin may self-approve; tenant scope is enforced SERVER-side
  */
 
 export interface ApprovalJob {
@@ -47,7 +47,8 @@ export function canApproveWorkOrder(
   job: ApprovalJob | null | undefined,
   user: ApprovalUser | null | undefined,
 ): boolean {
-  if (!job || !user?.id || job.createdById === user.id) return false;
+  if (!job || !user?.id) return false;
+  if (job.createdById === user.id && user.role !== "tenant_admin") return false;
   if (job.status !== "pending_approval") return false;
   if (isHmCreated(job)) return ADMIN_APPROVER_ROLES.includes(user?.role ?? "");
   return (

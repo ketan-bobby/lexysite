@@ -30,8 +30,8 @@ export function handoffSchemaInspection() {
 }
 
 export async function checkZohoHandoffSchema(client) {
-  await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await client.query("SET LOCAL search_path = pg_catalog, public");
     await client.query("SET LOCAL statement_timeout = '10s'");
     await client.query("SET LOCAL lock_timeout = '2s'");
@@ -64,15 +64,10 @@ export async function checkZohoHandoffSchema(client) {
 export async function runZohoHandoffAudit({
   args = process.argv.slice(2),
   env = process.env,
-  createClient = () => {
+  createClient = (options) => {
     const require = createRequire(new URL("../lib/db/package.json", import.meta.url));
     const { Client } = require("pg");
-    return new Client({
-      connectionString: env.DATABASE_URL,
-      connectionTimeoutMillis: 5000,
-      statement_timeout: 10000,
-      application_name: "lexy-zoho-handoff-readonly",
-    });
+    return new Client(options);
   },
   output = (message) => console.log(message),
   error = (message) => console.error(message),
@@ -88,7 +83,15 @@ export async function runZohoHandoffAudit({
   let client;
   let code = 2;
   try {
-    client = createClient();
+    client = createClient({
+      connectionString: env.DATABASE_URL,
+      connectionTimeoutMillis: 5000,
+      statement_timeout: 10000,
+      // Bound driver waits as well as server execution, including ROLLBACK.
+      query_timeout: 12000,
+      idle_in_transaction_session_timeout: 15000,
+      application_name: "lexy-zoho-handoff-readonly",
+    });
     await client.connect();
     const report = await checkZohoHandoffSchema(client);
     output(JSON.stringify(report, null, 2));

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { interviewEvaluationWarning } from "./interview-turn-policy";
+import { isValidInterviewScore } from "./interview-turn-policy";
+import { savedInterviewReliability } from "./workflow-assessment-reliability";
 import { and, eq, inArray, or } from "drizzle-orm";
 import {
   db,
@@ -14,6 +16,12 @@ import {
   applicationsTable,
   recruitingWorkflowsTable,
 } from "@workspace/db";
+
+import {
+  claimReviewSummary,
+  reviewAssessmentClaims,
+  interviewClaimFields,
+} from "./assessment-claim-evidence";
 
 type Workflow = typeof recruitingWorkflowsTable.$inferSelect;
 type Handle = Pick<typeof db, "select">;
@@ -41,16 +49,19 @@ const date = (value: Date | string | null | undefined) =>
 /** Surface unresolved checks without treating a pending record as verification evidence. */
 export function verificationActivity(
   status: string,
+  identityVerified = false,
 ): Pick<Observation, "summary" | "attentionRequired" | "qualifies"> | null {
   if (!["verified", "review", "flagged", "rejected", "failed", "pending"].includes(status))
     return null;
   return {
     summary:
-      status === "pending"
-        ? "Candidate identity verification is pending or awaiting human resolution; it is not completed verification evidence."
-        : `Candidate identity check: ${status}. This is not a job-fit assessment.`,
-    attentionRequired: status !== "verified",
-    qualifies: status !== "pending",
+      status === "verified" && !identityVerified
+        ? "Identity is labelled verified but has no independent identity corroboration flag. Human resolution is required; this is not verified identity evidence."
+        : status === "pending"
+          ? "Candidate identity verification is pending or awaiting human resolution; it is not completed verification evidence."
+          : `Candidate identity check: ${status}. This is not a job-fit assessment.`,
+    attentionRequired: status !== "verified" || !identityVerified,
+    qualifies: status !== "pending" && (status !== "verified" || identityVerified),
   };
 }
 
@@ -287,12 +298,12 @@ export async function readRuntimeObservations(
       "resume_screen",
       s.id,
       s.createdAt,
-      `Job-specific résumé screen recorded · score ${s.screeningScore}/100.`,
-      false,
-      Number.isFinite(s.screeningScore),
+      `Job-specific résumé screen recorded · score ${s.screeningScore}/100. Original assessor input snapshot is not retained here; independently review source support.`,
+      true,
+      isValidInterviewScore(s.screeningScore) && !!s.recruiterSummary?.trim(),
       s.createdAt,
       "job",
-      String(s.screeningScore),
+      JSON.stringify(s),
     );
   }
   for (const s of sourced) {
@@ -306,7 +317,7 @@ export async function readRuntimeObservations(
       typeof binding?.recordedAt !== "string" ||
       !Number.isFinite(Date.parse(binding.recordedAt)) ||
       !raw.screeningResult ||
-      !Number.isFinite(raw.screeningResult.score)
+      !isValidInterviewScore(raw.screeningResult.score)
     )
       continue;
     add(
@@ -315,17 +326,17 @@ export async function readRuntimeObservations(
       "agent_screen",
       s.id,
       binding.recordedAt,
-      `Job-specific agent screen recorded · score ${raw.screeningResult.score}/100 · ${raw.screeningResult.recommendation}.`,
-      raw.screeningResult.recommendation !== "advance",
+      `Job-specific agent screen recorded · score ${raw.screeningResult.score}/100 · ${raw.screeningResult.recommendation}. Saved result is advice, not independent verification of supplied profile claims. Original assessor input snapshot is not retained here; independently review source support.`,
       true,
+      ["advance", "hold", "reject"].includes(raw.screeningResult.recommendation),
       binding.recordedAt,
       "job",
-      JSON.stringify(raw.screeningResult),
+      JSON.stringify([binding, raw.screeningResult, raw]),
     );
   }
   for (const v of verifications) {
     if (v.tenantId !== owners.get(v.candidateId)) continue;
-    const activity = verificationActivity(v.status);
+    const activity = verificationActivity(v.status, v.identityVerified === true);
     if (!activity) continue;
     add(
       v.candidateId,
@@ -367,38 +378,51 @@ export async function readRuntimeObservations(
     );
   }
   for (const { session: s, assessment: a } of interviews) {
-    if (s.status !== "completed" || !s.completedAt || !a) continue;
-    const evaluationWarning = interviewEvaluationWarning(
-      a.overallScore,
-      a.recommendation,
-      (s.answers ?? []) as { score?: unknown; answer?: unknown }[],
-      s.totalQuestions,
+    if (s.status !== "completed" || !s.completedAt) continue;
+    const reliability = savedInterviewReliability(a, s.answers);
+    const answers = Array.isArray(s.answers)
+      ? s.answers.filter((answer) => answer && typeof answer === "object")
+      : [];
+    const evaluationWarning = a
+      ? interviewEvaluationWarning(
+          a.overallScore,
+          a.recommendation,
+          answers as { score?: unknown; answer?: unknown }[],
+          s.totalQuestions,
+        )
+      : null;
+    const warning = [reliability.warning, evaluationWarning].filter(Boolean).join(" ");
+    const claimReview = reviewAssessmentClaims(interviewClaimFields(a ?? {}), s.answers, s.id);
+    const narrativeWarning = claimReviewSummary(claimReview);
+    const narrativeAttention = claimReview.claims.some(
+      (claim) => claim.status !== "candidate_statement",
     );
+    const version = JSON.stringify([s.id, s.status, a, s.answers, s.totalQuestions, claimReview]);
     add(
       s.candidateId,
       "ai_interview",
       "interview_assessment",
-      a.id,
+      a?.id ?? s.id,
       s.completedAt,
-      `Job interview completed and assessed · score ${a.overallScore}/100 · recommendation ${a.recommendation}. Human review required.${evaluationWarning ? ` ${evaluationWarning}` : ""}`,
-      a.recommendation !== "yes" || !!evaluationWarning,
-      true,
+      `Job interview completed · ${a ? `saved score ${a.overallScore}/100 · AI recommendation ${a.recommendation}` : "no saved assessment"}. Completion is not assessment approval. Human review required. ${narrativeWarning}${warning ? ` ${warning}` : ""}`,
+      a?.recommendation !== "yes" || !!warning || narrativeAttention,
+      reliability.qualifies,
       s.createdAt,
       "job",
-      JSON.stringify([s.id, a.overallScore, a.recommendation, s.answers, s.totalQuestions]),
+      version,
     );
     add(
       s.candidateId,
       "evaluation_review",
       "interview_assessment",
-      a.id,
+      a?.id ?? s.id,
       s.completedAt,
-      `Saved job-interview evaluation available for human review.${evaluationWarning ? ` ${evaluationWarning}` : ""}`,
-      !!evaluationWarning,
-      true,
+      `Job-interview evidence for human review; not a hiring endorsement. ${narrativeWarning}${warning ? ` ${warning}` : ""}`,
+      !!warning || narrativeAttention,
+      reliability.qualifies,
       s.createdAt,
       "job",
-      JSON.stringify([s.id, a.overallScore, a.recommendation]),
+      version,
     );
   }
   for (const { schedule: s, candidateId } of human) {

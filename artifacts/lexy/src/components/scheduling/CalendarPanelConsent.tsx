@@ -72,7 +72,8 @@ function CalendarPanelConsentInner({ userId }: { userId: string }) {
           If you opt in, authorised coordinators within your organisation's work-order scope can
           check <strong>common suggested times</strong> that include you. They cannot see your
           events or busy details, and candidates never see calendars. You can withdraw at any time
-          without disconnecting your mail or calendar.
+          without disconnecting your mail or calendar. Your private working-hour preferences below
+          are separate: saving them never enables sharing, and stopping sharing does not erase them.
         </p>
         {query.isError || (query.data !== undefined && !valid) ? (
           <div role="alert" className="text-sm text-destructive space-y-2">

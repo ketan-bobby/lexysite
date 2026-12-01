@@ -1,18 +1,8 @@
 import { Router, type IRouter } from "express";
-import {
-  db,
-  dbAdmin,
-  interviewSchedulesTable,
-  applicationsTable,
-  jobsTable,
-  candidatesTable,
-} from "@workspace/db";
-import { and, eq } from "drizzle-orm";
+import { db, dbAdmin, interviewSchedulesTable } from "@workspace/db";
 import { z } from "zod/v4";
 import { getAuthUserId } from "../lib/auth-token";
 import { calendarStaff } from "../lib/calendar-staff";
-import { getDataScopeTenantIds } from "../lib/tenantUtils";
-import { recruiterOwnsResource } from "../lib/ownership";
 import { isJobApproved } from "../lib/job-approval-gate";
 import { outlookCalendarRequest } from "../lib/outlook-calendar";
 import {
@@ -25,14 +15,27 @@ import {
   utcInstant,
 } from "../lib/outlook-calendar-core";
 import { logger } from "../lib/logger";
-import { compliantCandidatePredicate } from "../lib/compliance-scope";
-import { calendarScheduleVisible } from "../lib/outlook-calendar-core";
+import { visibleSchedule } from "../lib/outlook-calendar-access";
+export { visibleSchedule } from "../lib/outlook-calendar-access";
 import {
   applyCalendarAction,
   assertCalendarScheduleCurrent,
 } from "../lib/outlook-calendar-operation";
 import { scheduleVersion, scheduleSnapshotPredicate } from "../lib/coordinator-schedule-version";
 import { assertSavedPanel } from "../lib/interview-schedule-panel";
+import {
+  withCalendarSyncLock,
+  calendarSyncStatus,
+  enrollCalendarSchedule,
+  setCalendarSync,
+  pollCalendarUser,
+  resetCalendarSyncMailbox,
+} from "../lib/outlook-calendar-sync";
+import {
+  GetOutlookBackgroundSyncResponse,
+  SetOutlookBackgroundSyncBody,
+  SetOutlookScheduleSyncBody,
+} from "@workspace/api-zod";
 
 const router: IRouter = Router();
 const windowInput = z.object({
@@ -48,6 +51,21 @@ const actionInput = z
       .string()
       .regex(/^v1_[0-9a-f]{64}$/)
       .optional(),
+  })
+  .strict();
+// Generated contracts use Zod 3 and do not preserve all strictness/approval rules.
+// Validate this boundary separately; never compose Zod 4 nodes into those schemas.
+const syncControlInput = z
+  .object({
+    action: z.enum(["enable", "pause", "check", "reset"]),
+    confirm: z.literal(true),
+  })
+  .strict();
+const syncScheduleInput = z
+  .object({
+    enabled: z.boolean(),
+    expectedVersion: z.string().regex(/^v1_[0-9a-f]{64}$/),
+    confirm: z.literal(true),
   })
   .strict();
 
@@ -79,52 +97,56 @@ router.get("/outlook-calendar/availability", async (req, res, next) => {
   }
 });
 
-export async function visibleSchedule(
-  caller: Awaited<ReturnType<typeof calendarStaff>>,
-  scheduleId: string,
-  cleanup = false,
-) {
-  const [row] = await db
-    .select({
-      schedule: interviewSchedulesTable,
-      application: applicationsTable,
-      job: jobsTable,
-      candidate: candidatesTable,
-    })
-    .from(interviewSchedulesTable)
-    .innerJoin(applicationsTable, eq(applicationsTable.id, interviewSchedulesTable.applicationId))
-    .innerJoin(jobsTable, eq(jobsTable.id, applicationsTable.jobId))
-    .innerJoin(candidatesTable, eq(candidatesTable.id, applicationsTable.candidateId))
-    .where(
-      and(
-        eq(interviewSchedulesTable.id, scheduleId),
-        eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
-        cleanup ? undefined : compliantCandidatePredicate(),
+router.get("/outlook-calendar/sync", async (_req, res, next) => {
+  try {
+    res.json(
+      GetOutlookBackgroundSyncResponse.parse(
+        await calendarSyncStatus(res.locals.calendarCaller.id),
       ),
-    )
-    .limit(1);
-  if (!row) throw new CalendarError(404, "schedule_not_found", "Schedule not found.");
-  const allowed = await getDataScopeTenantIds(caller);
-  if (
-    !calendarScheduleVisible({
-      callerId: caller.id,
-      role: caller.role,
-      allowedTenantIds: allowed,
-      ownsJob: await recruiterOwnsResource(caller, { kind: "jobId", value: row.job.id }),
-      jobTenantId: row.job.tenantId,
-      applicationTenantId: row.application.tenantId,
-      scheduleTenantId: row.schedule.tenantId,
-      interviewerId: row.schedule.interviewerId,
-    })
-  ) {
-    throw new CalendarError(
-      404,
-      "schedule_not_found",
-      "Schedule not found or assigned to a different interviewer.",
     );
+  } catch (error) {
+    next(error);
   }
-  return row;
-}
+});
+
+router.post("/outlook-calendar/sync", async (req, res, next) => {
+  try {
+    const parsed = SetOutlookBackgroundSyncBody.safeParse(req.body);
+    if (!parsed.success)
+      throw new CalendarError(400, "invalid_input", "Invalid synchronization input.");
+    const input = syncControlInput.parse(req.body);
+    if (input.confirm !== true)
+      throw new CalendarError(400, "confirmation_required", "Confirm the synchronization change.");
+    const userId = res.locals.calendarCaller.id;
+    if (input.action === "check") await pollCalendarUser(userId);
+    else if (input.action === "reset") await resetCalendarSyncMailbox(userId);
+    else await setCalendarSync(userId, input.action === "enable");
+    res.json(GetOutlookBackgroundSyncResponse.parse(await calendarSyncStatus(userId)));
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/outlook-calendar/schedules/:scheduleId/sync", async (req, res, next) => {
+  try {
+    const parsed = SetOutlookScheduleSyncBody.safeParse(req.body);
+    if (!parsed.success)
+      throw new CalendarError(400, "invalid_input", "Invalid synchronization input.");
+    const input = syncScheduleInput.parse(req.body);
+    if (input.confirm !== true)
+      throw new CalendarError(400, "confirmation_required", "Confirm the synchronization change.");
+    const userId = res.locals.calendarCaller.id;
+    await enrollCalendarSchedule(
+      userId,
+      String(req.params.scheduleId),
+      input.expectedVersion,
+      input.enabled,
+    );
+    res.json(GetOutlookBackgroundSyncResponse.parse(await calendarSyncStatus(userId)));
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.get("/outlook-calendar/schedules/:scheduleId", async (req, res, next) => {
   try {
@@ -145,48 +167,56 @@ router.post("/outlook-calendar/schedules/:scheduleId", async (req, res, next) =>
   try {
     const input = actionInput.parse(req.body);
     const caller = res.locals.calendarCaller as Awaited<ReturnType<typeof calendarStaff>>;
-    const { schedule, job } = await visibleSchedule(
+    const { schedule } = await visibleSchedule(
       caller,
       req.params.scheduleId,
       input.action === "cancel",
     );
     // Reject stale views before resolving tokens or making any Graph request.
     assertCalendarScheduleCurrent(input, schedule);
-    const request = await outlookCalendarRequest(caller.id);
-    const receipt = await applyCalendarAction(
-      input,
-      {
-        callerId: caller.id,
-        schedule,
-        jobTitle: job.title,
-        jobApproved: isJobApproved(job.status),
-      },
-      request,
-      async (changes) => {
-        if (schedule.panelRevision && changes.scheduledAt) {
-          return dbAdmin.transaction(async (tx) => {
-            await assertSavedPanel(
-              tx,
-              schedule,
-              changes.scheduledAt!.toISOString(),
-              changes.durationMinutes ?? schedule.durationMinutes,
-            );
-            const [updated] = await tx
-              .update(interviewSchedulesTable)
-              .set({ ...changes, status: "pending" })
-              .where(scheduleSnapshotPredicate(schedule))
-              .returning({ id: interviewSchedulesTable.id });
-            return Boolean(updated);
-          });
-        }
-        const [updated] = await db
-          .update(interviewSchedulesTable)
-          .set(changes)
-          .where(scheduleSnapshotPredicate(schedule))
-          .returning({ id: interviewSchedulesTable.id });
-        return Boolean(updated);
-      },
-    );
+    const receipt = await withCalendarSyncLock(caller.id, async () => {
+      const { schedule, job } = await visibleSchedule(
+        await calendarStaff(caller.id),
+        String(req.params.scheduleId),
+        input.action === "cancel",
+      );
+      assertCalendarScheduleCurrent(input, schedule);
+      const request = await outlookCalendarRequest(caller.id);
+      return applyCalendarAction(
+        input,
+        {
+          callerId: caller.id,
+          schedule,
+          jobTitle: job.title,
+          jobApproved: isJobApproved(job.status),
+        },
+        request,
+        async (changes) => {
+          if (schedule.panelRevision && changes.scheduledAt) {
+            return dbAdmin.transaction(async (tx) => {
+              await assertSavedPanel(
+                tx,
+                schedule,
+                changes.scheduledAt!.toISOString(),
+                changes.durationMinutes ?? schedule.durationMinutes,
+              );
+              const [updated] = await tx
+                .update(interviewSchedulesTable)
+                .set({ ...changes, status: "pending" })
+                .where(scheduleSnapshotPredicate(schedule))
+                .returning({ id: interviewSchedulesTable.id });
+              return Boolean(updated);
+            });
+          }
+          const [updated] = await db
+            .update(interviewSchedulesTable)
+            .set(changes)
+            .where(scheduleSnapshotPredicate(schedule))
+            .returning({ id: interviewSchedulesTable.id });
+          return Boolean(updated);
+        },
+      );
+    });
     logger.info(
       {
         userId: caller.id,

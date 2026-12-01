@@ -14,6 +14,7 @@ export function createOperationApi(schedule, ttlMs = 600_000) {
     provider: "google",
     scheduleId: schedule.id,
     version: schedule.version,
+    connectionRevision: "fixture-google-grant",
     kind,
     status: "ready",
     recipientEmail: "candidate@example.invalid",

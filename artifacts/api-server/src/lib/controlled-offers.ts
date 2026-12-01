@@ -27,6 +27,7 @@ import { offerView } from "./controlled-offer-view";
 import { sendEmail, type SendEmailInput, type SendEmailResult } from "./email";
 import { vendorUsageScope } from "./vendor-usage";
 import { offerAuthority } from "./offer-routing";
+import { reconcileOfferDelivery } from "./offer-delivery-reconciliation";
 
 type Tx = Parameters<Parameters<typeof dbAdmin.transaction>[0]>[0];
 type Handle = Tx | typeof dbAdmin;
@@ -109,6 +110,48 @@ export async function eligibility(
   return null;
 }
 
+function deliveryConflict(row: typeof workflows.$inferSelect) {
+  return row.steps.some((step) =>
+    [step.controlledOffer, ...(step.controlledOfferHistory ?? [])].some(
+      (offer) => offer?.conflictingDeliveryReceiptIds?.length,
+    ),
+  );
+}
+
+async function acceptanceMessages(
+  handle: Handle,
+  scope: WorkflowScope,
+  row: typeof workflows.$inferSelect,
+  offer: ControlledOfferRecord,
+) {
+  const receipts = await handle
+    .select({ metadata: auditLogsTable.metadata })
+    .from(auditLogsTable)
+    .where(
+      and(
+        eq(auditLogsTable.tenantId, scope.tenantId),
+        eq(auditLogsTable.subjectId, row.candidateId),
+        eq(auditLogsTable.subjectType, "candidate"),
+        eq(auditLogsTable.actorType, "system"),
+        eq(auditLogsTable.channel, "email"),
+        eq(auditLogsTable.direction, "outbound"),
+        eq(auditLogsTable.action, "offer.delivery"),
+        sql`${auditLogsTable.metadata}->>'workflowId' = ${row.id}`,
+        sql`${auditLogsTable.metadata}->>'offerId' = ${offer.id}`,
+        sql`${auditLogsTable.metadata}->>'version' = ${String(offer.version)}`,
+        sql`${auditLogsTable.metadata}->>'deliveryAttemptId' = ${offer.deliveryAttemptId}`,
+        sql`${auditLogsTable.metadata}->>'to' = ${offer.recipientEmail}`,
+        sql`${auditLogsTable.metadata}->>'messageId' IS NOT NULL`,
+      ),
+    );
+  return receipts
+    .map((r) => (r.metadata as { messageId?: unknown })?.messageId)
+    .filter(
+      (id): id is string =>
+        typeof id === "string" && id.trim().length > 0 && !/^(sim-|demo-)/.test(id),
+    );
+}
+
 export async function readControlledOffer(
   scope: WorkflowScope,
   workflowId: string,
@@ -120,6 +163,7 @@ export async function readControlledOffer(
   const step = finalStep(row);
   const reason = await eligibility(dbAdmin, scope, row);
   const authority = await offerAuthority(dbAdmin, scope, row);
+  const held = deliveryConflict(row);
   const ownershipReason = !authority.config
     ? "The employer must explicitly assign offer ownership before preparing an offer."
     : authority.config.mode === "external"
@@ -128,13 +172,19 @@ export async function readControlledOffer(
   return {
     offer: step?.controlledOffer ? offerView(step.controlledOffer) : null,
     history: (step?.controlledOfferHistory ?? []).map(offerView),
-    canEdit: authority.canManageTerms,
-    canApprove: authority.canApprove,
-    canSend: authority.canSend,
-    canWithdraw: authority.canWithdraw,
-    canReconcile: authority.canManageTerms || authority.canSend,
-    eligible: reason === null && ownershipReason === null,
-    reason: ownershipReason ?? reason,
+    canEdit: authority.canManageTerms && !held,
+    canApprove: authority.canApprove && !held,
+    canSend: authority.canSend && !held,
+    canWithdraw:
+      authority.canWithdraw &&
+      !held &&
+      !step?.controlledOffer?.conflictingDeliveryReceiptIds?.length &&
+      !["sending", "send_uncertain"].includes(step?.controlledOffer?.status ?? ""),
+    canReconcile: authority.canReconcile && !held,
+    eligible: reason === null && ownershipReason === null && !held,
+    reason: held
+      ? "Conflicting delivery evidence remains held for investigation, including closed offer history."
+      : (ownershipReason ?? reason),
     workflowRevision: row.revision,
   };
 }
@@ -186,7 +236,7 @@ export async function controlControlledOffer(
       input.action === "approve"
         ? authority.canApprove
         : input.action === "reconcile_delivery"
-          ? authority.canManageTerms || authority.canSend
+          ? authority.canReconcile
           : input.action === "send"
             ? authority.canSend
             : input.action === "withdraw"
@@ -198,6 +248,10 @@ export async function controlControlledOffer(
       conflict("Workflow changed. Refresh before applying this action.");
     const step = finalStep(row);
     if (!step) conflict("Not found", 404);
+    if (deliveryConflict(row))
+      conflict(
+        "Conflicting delivery evidence remains held for investigation. Replacement, withdrawal and new sends cannot bypass the original claim.",
+      );
     const blocked = await eligibility(tx, scope, row);
     if (blocked && !["withdraw", "reconcile_delivery"].includes(input.action)) conflict(blocked);
     const previous = step.controlledOffer;
@@ -271,112 +325,37 @@ export async function controlControlledOffer(
         offer.tokenHash = digest(token);
         plan = { offer, token, candidateId: row.candidateId };
       } else if (input.action === "reconcile_delivery") {
-        if (offerView(offer).status !== "send_uncertain")
-          conflict("Only an uncertain delivery may be reconciled. Wait for an active send.");
+        if (!["sending", "send_uncertain"].includes(offer.status))
+          conflict("Only an in-flight or uncertain original delivery may be reconciled.");
         if (!offer.deliveryAttemptId || input.deliveryAttemptId !== offer.deliveryAttemptId)
           conflict("The original attempt cannot be identified, or changed. Do not resend.");
-        if (!input.deliveryResolution) conflict("Choose a delivery review action.", 400);
         // Only server-written, tenant/candidate/workflow/version/attempt-bound acceptance
         // receipts count. An error or absent row is NEVER proof of no delivery.
-        const receipts = await tx
-          .select({ metadata: auditLogsTable.metadata })
-          .from(auditLogsTable)
-          .where(
-            and(
-              eq(auditLogsTable.tenantId, scope.tenantId),
-              eq(auditLogsTable.subjectId, row.candidateId),
-              eq(auditLogsTable.subjectType, "candidate"),
-              eq(auditLogsTable.actorType, "system"),
-              eq(auditLogsTable.channel, "email"),
-              eq(auditLogsTable.direction, "outbound"),
-              eq(auditLogsTable.action, "offer.delivery"),
-              sql`${auditLogsTable.metadata}->>'workflowId' = ${row.id}`,
-              sql`${auditLogsTable.metadata}->>'offerId' = ${offer.id}`,
-              sql`${auditLogsTable.metadata}->>'version' = ${String(offer.version)}`,
-              sql`${auditLogsTable.metadata}->>'deliveryAttemptId' = ${offer.deliveryAttemptId}`,
-              sql`${auditLogsTable.metadata}->>'to' = ${offer.recipientEmail}`,
-              sql`${auditLogsTable.metadata}->>'messageId' IS NOT NULL`,
-            ),
-          );
-        const ids = [
-          ...new Set(
-            [
-              ...receipts.map((r) => (r.metadata as { messageId?: unknown })?.messageId),
-              offer.deliveryReceiptId,
-              ...(offer.providerDelivery?.deliveryAttemptId === offer.deliveryAttemptId
-                ? [offer.providerDelivery.messageId]
-                : []),
-            ].filter(
-              (id): id is string =>
-                typeof id === "string" && id.length > 0 && !/^(sim-|demo-)/.test(id),
-            ),
-          ),
-        ];
-        if (ids.length > 1)
-          conflict("Conflicting provider receipts require investigation. No retry permitted.");
-        const receipt = ids[0];
-        if (input.deliveryResolution === "confirmed_not_sent") {
-          if (previous.status === "sending")
-            conflict(
-              "The send has not settled. Investigate the original request before declaring no effect.",
-            );
-          if (receipt || offer.deliveryReceiptId || offer.sentAt || offer.respondedAt)
-            conflict("Delivery evidence exists. This attempt cannot be cleared for retry.");
-          if (
-            input.acknowledgeNoDelivery !== true ||
-            (input.reason?.trim().length ?? 0) < 10 ||
-            (input.evidenceReference?.trim().length ?? 0) < 10
-          )
-            conflict(
-              "Confirm provider-verified non-delivery with a written reason and evidence reference.",
-              400,
-            );
-          offer.status = "draft";
-          delete offer.approvedBy;
-          delete offer.approvedAt;
-          delete offer.tokenHash;
-          offer.deliveryReconciliation = {
-            outcome: "confirmed_not_sent",
-            checkedAt: now,
-            checkedBy: scope.actorId,
-            reason: input.reason!.trim(),
-            evidenceReference: input.evidenceReference!.trim(),
-          };
-        } else {
-          offer.status = receipt && offer.tokenHash ? "sent" : previous.status;
-          if (offer.status === "sent") {
-            offer.sentAt = now;
-            offer.deliveryReceiptId = receipt;
-          }
-          offer.deliveryReconciliation = {
-            outcome: offer.status === "sent" ? "provider_accepted" : "uncertain",
-            checkedAt: now,
-            checkedBy: scope.actorId,
-            reason:
-              receipt && !offer.tokenHash
-                ? "Provider acceptance exists but the original response capability is missing. Investigate; do not resend."
-                : receipt
-                  ? offer.providerDelivery?.status === "delivered"
-                    ? "The provider accepted the original attempt and reported receiving-mail-server delivery. Candidate reading is not confirmed."
-                    : "The provider accepted the original attempt. Inbox delivery is not independently confirmed."
-                  : "No conclusive attempt-bound acceptance receipt. Errors and missing logs do not prove non-delivery.",
-          };
-        }
+        offer = reconcileOfferDelivery(
+          offer,
+          input,
+          await acceptanceMessages(tx, scope, row, offer),
+          scope.actorId,
+          now,
+        );
       } else if (input.action === "withdraw") {
+        if (offer.conflictingDeliveryReceiptIds?.length)
+          conflict(
+            "Conflicting delivery evidence requires investigation. The original claim remains held.",
+          );
         if (["accepted", "declined", "withdrawn"].includes(offer.status))
           conflict("A responded or withdrawn offer cannot be withdrawn.");
-        if (offer.status === "sending" && offerView(offer).status !== "send_uncertain")
-          conflict("Delivery is in progress. Wait for its result before withdrawing.");
+        if (["sending", "send_uncertain"].includes(offer.status))
+          conflict(
+            "Reconcile the original delivery before withdrawing. Unknown delivery cannot release its claim.",
+          );
         offer.status = "withdrawn";
         offer.responseReason = input.reason!.trim();
         delete offer.tokenHash;
       }
     }
     const history =
-      (input.action === "save_draft" ||
-        (input.action === "reconcile_delivery" &&
-          input.deliveryResolution === "confirmed_not_sent")) &&
-      previous
+      (input.action === "save_draft" || input.action === "reconcile_delivery") && previous
         ? [...(step.controlledOfferHistory ?? []), previous]
         : (step.controlledOfferHistory ?? []);
     await tx
@@ -400,7 +379,7 @@ export async function controlControlledOffer(
     return {
       id: row.id,
       workflowId: row.id,
-      note: `${offer.testOnly ? "[TEST ONLY] " : ""}Offer ${offer.id} v${offer.version}: ${input.action}. ${input.reason?.trim() ?? ""}${input.action === "reconcile_delivery" ? ` ${offer.deliveryReconciliation?.outcome}: ${offer.deliveryReconciliation?.reason} Evidence: ${offer.deliveryReconciliation?.evidenceReference ?? offer.deliveryReceiptId ?? "none"}. Attempt: ${offer.deliveryAttemptId}.` : ""}`,
+      note: `${offer.testOnly ? "[TEST ONLY] " : ""}Offer ${offer.id} v${offer.version}: ${input.action}. ${input.reason?.trim() ?? ""} Attempt: ${offer.deliveryAttemptId ?? "none"}.${input.action === "reconcile_delivery" ? ` ${offer.deliveryReconciliation?.outcome}. Evidence: ${offer.deliveryReconciliation?.receiptIds?.join(", ") || "none"}. Original claim retained; no send, employment or fee action.` : ""}`,
     };
   });
   if (plan) {
@@ -461,17 +440,69 @@ export async function controlControlledOffer(
         if (
           !step?.controlledOffer ||
           step.controlledOffer.id !== sendPlan.offer.id ||
-          step.controlledOffer.deliveryAttemptId !== sendPlan.offer.deliveryAttemptId ||
-          step.controlledOffer.status !== "sending"
+          step.controlledOffer.deliveryAttemptId !== sendPlan.offer.deliveryAttemptId
         )
           conflict("Offer delivery state changed.");
+        // A corroborated human review (or subsequent recipient response) may win
+        // the job lock before the original transport returns. Never overwrite it.
+        if (step.controlledOffer.status !== "sending") {
+          if (
+            result.ok &&
+            !result.simulated &&
+            !result.suppressed &&
+            result.messageId &&
+            step.controlledOffer.deliveryReceiptId &&
+            result.messageId !== step.controlledOffer.deliveryReceiptId
+          ) {
+            const current = step.controlledOffer;
+            const held: ControlledOfferRecord = {
+              ...current,
+              ...(current.status === "sent" ? { status: "send_uncertain" as const } : {}),
+              conflictingDeliveryReceiptIds: [
+                ...new Set([...(current.conflictingDeliveryReceiptIds ?? []), result.messageId]),
+              ]
+                .sort()
+                .slice(0, 16),
+            };
+            await tx
+              .update(workflows)
+              .set({
+                steps: row.steps.map((s) =>
+                  s.key === step.key ? { ...s, controlledOffer: held } : s,
+                ),
+                revision: row.revision + 1,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(workflows.id, row.id),
+                  eq(workflows.tenantId, scope.tenantId),
+                  eq(workflows.jobId, scope.jobId),
+                ),
+              );
+          }
+          return {
+            id: row.id,
+            workflowId: row.id,
+            note: `Original delivery result retained for offer ${sendPlan.offer.id} attempt ${sendPlan.offer.deliveryAttemptId}: ${result.ok ? "provider returned success" : "uncertain"}; message ${result.messageId ?? "unknown"}; current ${step.controlledOffer.status} state unchanged. No resend.`,
+          };
+        }
         const offer = { ...step.controlledOffer };
+        const contradictsNoEffect =
+          (result.simulated || result.suppressed) &&
+          Boolean(
+            offer.providerDelivery ||
+            offer.deliveryReceiptId ||
+            (await acceptanceMessages(tx, scope, row, offer)).length,
+          );
         offer.status =
-          result.ok && !result.simulated && !result.suppressed
-            ? "sent"
-            : result.simulated || result.suppressed
-              ? "approved"
-              : "send_uncertain";
+          offer.conflictingDeliveryReceiptIds?.length || contradictsNoEffect
+            ? "send_uncertain"
+            : result.ok && !result.simulated && !result.suppressed
+              ? "sent"
+              : result.simulated || result.suppressed
+                ? "approved"
+                : "send_uncertain";
         if (offer.status === "sent") {
           offer.sentAt = new Date().toISOString();
           offer.deliveryReceiptId = result.messageId;
@@ -500,7 +531,7 @@ export async function controlControlledOffer(
         return {
           id: row.id,
           workflowId: row.id,
-          note: `Offer ${offer.id} delivery: ${offer.status}. ${result.simulated ? "No real email was sent." : "No automatic resend permitted."}`,
+          note: `Offer ${offer.id} delivery: ${offer.status}. ${contradictsNoEffect ? "Transport no-effect report conflicts with provider evidence. Original claim and capability retained." : result.simulated ? "No real email was sent." : "No automatic resend permitted."}`,
         };
       },
     );
@@ -513,7 +544,7 @@ export async function controlControlledOffer(
     );
   if (input.action === "send" && state.offer?.status === "send_uncertain")
     conflict(
-      "Delivery is uncertain. Do not resend this offer. Investigate the delivery result or explicitly withdraw it.",
+      "Delivery is uncertain. Do not resend this offer. Reconcile the original delivery evidence; its claim remains held.",
       503,
     );
   return state;
@@ -533,6 +564,7 @@ export async function lookupPublicOffer(token: string) {
     !row ||
     !offer ||
     offer.tokenHash !== hash ||
+    (offer.status === "sent" && deliveryConflict(row)) ||
     !["sent", "accepted", "declined"].includes(offer.status)
   )
     conflict("Offer unavailable.", 404);
@@ -553,7 +585,7 @@ export function publicOfferView(offer: ControlledOfferRecord): PublicControlledO
     status: status as PublicControlledOffer["status"],
     terms: offer.terms,
     testOnly: offer.testOnly,
-    canRespond: status === "sent",
+    canRespond: status === "sent" && !offer.conflictingDeliveryReceiptIds?.length,
     ...(offer.respondedAt ? { respondedAt: offer.respondedAt } : {}),
     ...(offer.responseReason ? { responseReason: offer.responseReason } : {}),
   };
@@ -589,6 +621,10 @@ export async function respondControlledOffer(
       const offer = step.controlledOffer!;
       if (offer.id !== originalOffer.id || offer.tokenHash !== digest(token))
         conflict("Offer unavailable.", 404);
+      if (deliveryConflict(row))
+        conflict(
+          "Conflicting delivery evidence requires investigation. No response can be recorded.",
+        );
       if (offer.status !== "sent") conflict("This offer already has a response.");
       if (Date.parse(offer.terms.expiresAt) <= Date.now()) conflict("This offer has expired.", 410);
       const updated: ControlledOfferRecord = {

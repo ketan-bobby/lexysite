@@ -25,6 +25,7 @@ const STAFF_ROLES = [
   "interviewer",
 ];
 const DAY = 86_400_000;
+const RESULT_MAX_AGE = 60_000;
 
 function safeGoogleAuthUrl(raw: string): string | null {
   try {
@@ -57,8 +58,18 @@ const RESULT_LABEL = {
 function Inner({ actorId, tenantId }: { actorId: string; tenantId: string }) {
   const qc = useQueryClient();
   const queryKey = [...getGetMyGoogleCalendarQueryKey(), actorId, tenantId];
-  const statusQ = useQuery({ queryKey, queryFn: ({ signal }) => getMyGoogleCalendar({ signal }) });
-  const status = statusQ.data;
+  const statusQ = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => getMyGoogleCalendar({ signal }),
+    retry: false,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: 60_000, // Local authority only; never queries Google's calendars.
+  });
+  // Cached private account details are not authority after a failed read.
+  // A retry stays hidden until this query actually succeeds again.
+  const status = statusQ.isError || statusQ.failureReason ? undefined : statusQ.data;
   const revision = status?.revision ?? null;
 
   const [consent, setConsent] = useState(false);
@@ -95,6 +106,17 @@ function Inner({ actorId, tenantId }: { actorId: string; tenantId: string }) {
     setConfirmDisconnect(false);
   }, [revision, status?.state]);
   useEffect(() => {
+    if (!result) return;
+    const expiresAt = Math.min(
+      new Date(result.checkedAt).getTime() + RESULT_MAX_AGE,
+      new Date(result.startAt).getTime(),
+    );
+    const timer = window.setInterval(() => {
+      if (Date.now() >= expiresAt) clearRef.current();
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [result]);
+  useEffect(() => {
     const onFocus = () => clearRef.current();
     window.addEventListener("focus", onFocus);
     alive.current = true;
@@ -103,7 +125,7 @@ function Inner({ actorId, tenantId }: { actorId: string; tenantId: string }) {
       window.removeEventListener("focus", onFocus);
       checkCtl.current?.abort();
       actionCtl.current?.abort();
-      // Query key is not user-scoped: drop it so another actor never sees it.
+      // Drop this actor's private cache when leaving or changing identity.
       qc.removeQueries({ queryKey });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -207,12 +229,17 @@ function Inner({ actorId, tenantId }: { actorId: string; tenantId: string }) {
       );
       if (ctl.signal.aborted) return;
       const wantStart = startMs,
-        wantEnd = startMs + mins * 60_000;
+        wantEnd = startMs + mins * 60_000,
+        checkedAt = new Date(r.checkedAt).getTime();
       if (
         r.revision !== forRevision ||
         !Object.prototype.hasOwnProperty.call(RESULT_LABEL, r.status) ||
         new Date(r.startAt).getTime() !== wantStart ||
         new Date(r.endAt).getTime() !== wantEnd ||
+        !Number.isFinite(checkedAt) ||
+        checkedAt > Date.now() + 5_000 ||
+        Date.now() - checkedAt >= RESULT_MAX_AGE ||
+        wantStart <= Date.now() ||
         r.reserved !== false ||
         r.invitationsEnabled !== false
       )
@@ -375,6 +402,19 @@ function Inner({ actorId, tenantId }: { actorId: string; tenantId: string }) {
                         ? "Cancel this pending authorization?"
                         : "Disconnect your Google Calendar? Availability checks will stop until you reconnect."}
                     </p>
+                    <p className="text-muted-foreground">
+                      This removes Lexy’s saved access and invalidates pending authorization. To
+                      revoke Google’s account-level permission too, remove Lexy in{" "}
+                      <a
+                        href="https://myaccount.google.com/connections"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline"
+                      >
+                        your Google account connections
+                      </a>
+                      . Your working hours are kept; reconnecting does not restore panel sharing.
+                    </p>
                     <div className="flex gap-2">
                       <Button
                         variant="destructive"
@@ -460,7 +500,8 @@ function Inner({ actorId, tenantId }: { actorId: string; tenantId: string }) {
                     <p className="text-muted-foreground">
                       {new Date(result.startAt).toLocaleString()} –{" "}
                       {new Date(result.endAt).toLocaleTimeString()}. Not reserved. Not an
-                      invitation. Event details are never shown.
+                      invitation. Event details are never shown. This check expires within one
+                      minute; check again before relying on it.
                     </p>
                   </div>
                 )}
@@ -471,14 +512,6 @@ function Inner({ actorId, tenantId }: { actorId: string; tenantId: string }) {
         {actionError && (
           <p role="alert" className="text-sm text-destructive">
             {actionError}
-          </p>
-        )}
-        {statusQ.isError && status && (
-          <p role="alert" className="text-sm text-destructive">
-            Status refresh failed; showing the last known state.{" "}
-            <button className="underline" onClick={() => void statusQ.refetch()}>
-              Retry
-            </button>
           </p>
         )}
       </CardContent>

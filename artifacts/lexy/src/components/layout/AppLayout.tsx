@@ -23,7 +23,7 @@ import {
   Building2, Bell, Zap, Ghost, Video, UserCheck, ShieldOff,
   Database, Bot, ClipboardCheck, FileUp, HelpCircle, Sparkles, RotateCcw,
   AlertTriangle, Send, ScrollText, Scale, Handshake, MessageCircleQuestion,
-  Receipt, X, MailWarning,
+  Receipt, X, MailWarning, Workflow,
 } from "lucide-react";
 import { FileCheck2 as OfferInboxIcon } from "lucide-react";
 import { useTour } from "@/lib/tour/TourProvider";
@@ -535,8 +535,17 @@ export function AppLayout({ children, style }: { children: React.ReactNode; styl
     : navWithApprovals;
 
   /* Inject the LINX queue link for confirmed LINX-tenant admins only. */
-  const effectiveNav = isLinxAdmin
+  /* QOR operations — tenant_admin only (server gate remains authoritative). */
+  const roleNav = user?.role === "tenant_admin"
     ? baseNav.map((group, i) =>
+        i === 0
+          ? { ...group, items: [...group.items, { title: "QOR Operations", href: "/qor", icon: Workflow }] }
+          : group,
+      )
+    : baseNav;
+
+  const effectiveNav = isLinxAdmin
+    ? roleNav.map((group, i) =>
         i === 0
           ? {
               ...group,
@@ -547,7 +556,7 @@ export function AppLayout({ children, style }: { children: React.ReactNode; styl
             }
           : group,
       )
-    : baseNav;
+    : roleNav;
 
   /* Show a full-screen spinner while the auth context is still loading. */
   if (!user) {

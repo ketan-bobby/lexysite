@@ -12,23 +12,16 @@ import {
 import type { CandidateSession } from "./portal-auth";
 import { compliantCandidatePredicate } from "./compliance-scope";
 import { requireAttemptStorage } from "../routes/outlook-candidate-invitations";
-import type { CandidateMeetRecord } from "./candidate-google-meet";
+import { projectCandidateGoogleMeet, type CandidateMeetRecord } from "./candidate-google-meet";
 import { googleStaffConfig, googleStaffFailure } from "./google-staff-config";
 import { readGoogleInvitationPanel } from "./google-invitation-panel";
 import { memberAllowed } from "./calendar-panel-access";
-import {
-  readVerifiedCandidateGoogleMeet,
-  verifyCandidateGoogleEvent,
-} from "./candidate-google-meet-verification";
-import { googleStaffProvider } from "./google-staff-provider";
-import { openGoogleCredential, sealGoogleCredential } from "./google-staff-service";
-import { googleStaffStore } from "./google-staff-store";
 
 /** Private receipt reads are joined through canonical self ownership, not tenant
  * membership. No decrypted token or private receipt leaves this module.
  */
-async function readRecord(
-  self: CandidateSession,
+export async function readCandidateMeetRecord(
+  self: Pick<CandidateSession, "candidateId" | "userId">,
   scheduleId: string,
 ): Promise<CandidateMeetRecord | null> {
   return dbAdmin.transaction(async (tx) => {
@@ -105,42 +98,10 @@ async function readRecord(
   });
 }
 
-async function verify(record: CandidateMeetRecord) {
-  const config = googleStaffConfig();
-  const c = record.connection;
-  if (!config || !c?.refreshTokenEnc || c.clientFingerprint !== config.fingerprint) return false;
-  const actor = { id: c.userId, tenantId: c.tenantId };
-  const token = await googleStaffProvider(config).refresh(
-    openGoogleCredential(actor, "refresh", c.refreshTokenEnc),
-    true,
-  );
-  // Persist a provider rotation independently of later verification failures.
-  if (
-    token.refreshToken &&
-    !(await dbAdmin.transaction((tx) =>
-      googleStaffStore(tx).rotate(
-        actor,
-        c.revision,
-        c.refreshTokenEnc!,
-        sealGoogleCredential(actor, "refresh", token.refreshToken!),
-      ),
-    ))
-  )
-    return false;
-  return verifyCandidateGoogleEvent(record, token.accessToken);
-}
-
-export async function candidateGoogleMeet(
-  self: CandidateSession,
-  scheduleId: string,
-  verifyEvent: (record: CandidateMeetRecord) => Promise<boolean> = verify,
-) {
-  return readVerifiedCandidateGoogleMeet(
-    {
-      read: () => readRecord(self, scheduleId),
-      verify: verifyEvent,
-      fingerprint: () => googleStaffConfig()?.fingerprint,
-    },
-    self,
-  );
+/** Local evidence only. Staff status refresh may publish a newly ready Meet
+ * receipt; candidate polling must never refresh credentials or contact Google.
+ */
+export async function candidateGoogleMeet(self: CandidateSession, scheduleId: string) {
+  const record = await readCandidateMeetRecord(self, scheduleId);
+  return record ? projectCandidateGoogleMeet(record, self, googleStaffConfig()?.fingerprint) : null;
 }

@@ -162,6 +162,7 @@ export function WorkflowAtsImportRefresh({
         </p>
       )}
       <WorkflowAtsProfileImport
+        disabled={disabled || busy}
         jobId={jobId}
         workflowId={workflowId}
         recordId={record.id}

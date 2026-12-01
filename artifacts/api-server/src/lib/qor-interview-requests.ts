@@ -15,6 +15,7 @@ import {
 } from "@workspace/db";
 import type { QorInterviewRequestInput, QorInterviewStatus } from "@workspace/api-zod";
 import { interviewMintLockKey } from "./interview-mint-lock";
+import { setupQorDrafts } from "./qor-draft-setup";
 import { compliantCandidatePredicate } from "./compliance-scope";
 import {
   qorApplicationMarker,
@@ -57,7 +58,18 @@ export async function qorCredential(
   await activeEmployer(tx, auth.tenantId);
   if (!(action === "create" ? auth.canCreate : auth.canRead))
     throw new QorError(403, "forbidden", "The credential does not have the required permission.");
+  await qorOperationsReady(tx);
   return auth.tenantId;
+}
+
+async function qorOperationsReady(tx: QorTransaction) {
+  const result = await tx.execute(sql`SELECT EXISTS (
+    SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass('public.qor_interview_requests')
+      AND tgname='qor_draft_candidate_erasure_barrier' AND tgenabled IN ('O','A')
+      AND tgfoid=to_regprocedure('public.lexy_qor_draft_candidate_barrier()')
+  ) AS ready`);
+  if (result.rows[0]?.ready !== true)
+    throw new QorError(503, "schema_required", "QOR operations setup is incomplete.");
 }
 
 async function activeEmployer(tx: QorTransaction, tenantId: string) {
@@ -94,6 +106,7 @@ export async function qorReviewer(tx: QorTransaction, userId: string) {
       "An active administrator of the exact employer is required.",
     );
   await activeEmployer(tx, user.tenantId);
+  await qorOperationsReady(tx);
   return user.tenantId;
 }
 
@@ -118,6 +131,7 @@ export async function submitQorRequest(
   tenantId: string,
   input: QorInterviewRequestInput,
   key: string,
+  canCreateDraft?: (tenantId: string) => Promise<boolean>,
 ) {
   const contactHash = qorContactHash(input.candidate.email);
   const idempotencyHash = qorDigest(key);
@@ -150,12 +164,18 @@ export async function submitQorRequest(
     })
     .onConflictDoNothing()
     .returning({ id: requests.id });
-  if (created)
+  if (created) {
+    const setup = await setupQorDrafts(tx, tenantId, input, canCreateDraft);
+    await tx
+      .update(requests)
+      .set({ draftJobId: setup.jobId, draftCandidateId: setup.candidateId })
+      .where(scoped(tenantId, created.id));
     return {
       requestId: created.id,
       externalApplicationId: input.externalApplicationId,
       replayed: false,
     };
+  }
   const matches = await tx
     .select()
     .from(requests)
@@ -180,6 +200,13 @@ export async function submitQorRequest(
     );
   const prior = matches[0];
   if (prior.erasedAt) throw missingQorRequest();
+  if (!prior.sessionId && !prior.draftJobId && !prior.draftCandidateId) {
+    const setup = await setupQorDrafts(tx, tenantId, input, canCreateDraft);
+    await tx
+      .update(requests)
+      .set({ draftJobId: setup.jobId, draftCandidateId: setup.candidateId })
+      .where(scoped(tenantId, prior.id));
+  }
   return {
     requestId: prior.id,
     externalApplicationId: input.externalApplicationId,
@@ -328,6 +355,7 @@ export async function prepareQorInterview(
         eq(requests.tenantId, r.tenantId),
         eq(requests.jobId, binding.jobId),
         eq(requests.candidateId, binding.candidateId),
+        sql`${requests.id} <> ${r.id}`,
       ),
     )
     .limit(1);
@@ -380,7 +408,10 @@ export async function prepareQorInterview(
 }
 
 export async function qorBoundContext(tx: QorTransaction, initial: Row, forWrite = false) {
-  if (!initial.candidateId || !initial.jobId || !initial.sessionId) return null;
+  if (!initial.candidateId || !initial.jobId || !initial.sessionId) {
+    if (initial.draftCandidateId) await eligibleCandidate(tx, initial, initial.draftCandidateId);
+    return null;
+  }
   const candidate = await eligibleCandidate(tx, initial, initial.candidateId);
   const row = await qorRequest(tx, initial.tenantId, initial.id, forWrite ? "update" : "share");
   if (!row.jobId || !row.sessionId || row.candidateId !== candidate.id) throw missingQorRequest();
@@ -423,6 +454,7 @@ export async function qorInvitationReview(tx: QorTransaction, bound: Bound) {
     }),
     recipient: candidate.email,
     planTitle: plan.title,
+    durationMinutes: plan.estimatedDurationMinutes,
   };
 }
 
@@ -580,13 +612,19 @@ export async function qorStatus(
     requestId: row.id,
     externalApplicationId: row.externalApplicationId!,
     invitation: {
-      status: row.invitationReportedAt
-        ? "staff_reported_sent"
-        : row.invitationReleasedAt &&
-            bound?.session?.status === "scheduled" &&
-            jobReadyForQor(bound.job, row)
-          ? "ready_to_share"
-          : "not_sent",
+      status: row.invitationAttemptId
+        ? row.invitationDispatchState === "provider_accepted"
+          ? "provider_accepted"
+          : row.invitationDispatchState === "simulated"
+            ? "simulated"
+            : "review_required"
+        : row.invitationReportedAt
+          ? "staff_reported_sent"
+          : row.invitationReleasedAt &&
+              bound?.session?.status === "scheduled" &&
+              jobReadyForQor(bound.job, row)
+            ? "ready_to_share"
+            : "not_sent",
       reportedAt: row.invitationReportedAt,
     },
     interview: { status: interview, completedAt: session?.completedAt ?? null },

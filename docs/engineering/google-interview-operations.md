@@ -1,12 +1,15 @@
 # Controlled Google rescheduling and cancellation
 
-Implemented 2026-10-25, extending the candidate-and-organizer-only invitation
-flow. It does not enable Google panels, change candidate consent or automate
-staff approval.
+Implemented 2026-10-25; extended on 2026-11-28 for time-only rescheduling of
+unchanged, currently consented Google panels. Panel cancellation and guest-list
+changes remain unsupported. Candidate consent and explicit staff approval remain
+required; this is not live-provider or production acceptance.
 
 ## Staff flow
 
 1. Save the new interview time or cancellation **in Lexy first**.
+   Both confirmed and natively rescheduled upcoming interviews can be reviewed;
+   a cancelled native solo interview permits only cancellation.
 2. On the coordinator record, choose **Update Google** or **Cancel in Google**.
    These controls remain present for non-AI cancelled records.
 3. Explicitly load and review the guest, organizer, old time, exact new time
@@ -19,6 +22,10 @@ the native revision, operation kind, current verified Google event/ETag,
 account/connection, recipient, previous operation and exact source/target.
 Fresh reads can rotate proofs; the client compares immutable details and
 submits the original reviewed, still-valid proof.
+The review response includes the current Google connection revision, so a
+reconnection invalidates the displayed approval even if the email is unchanged.
+An accepted response retains the reviewed source ETag to correlate the receipt;
+it is historical evidence, not a claim about the event's current ETag.
 
 Reconnecting the same verified Google subject requires a fresh review bound
 to the new connection; it does not transfer the event to a different subject
@@ -34,11 +41,19 @@ or rewrite the original send evidence.
   `sendUpdates=all`. Received empty successful responses are recorded as
   Google's acceptance, never email delivery or guest acknowledgement.
 - Recurring events, foreign guests, changed owners, hostile entity tags,
-  uncertain initial sends and unsupported panels are rejected.
-- Rescheduling checks personal working hours and current interval conflicts.
+  uncertain initial sends and changed panel bindings are rejected.
+  Panel cancellations remain unsupported.
+- Rescheduling checks every current panel member's working hours and calendar,
+  including the organizer and saved buffer, both before the durable intent and
+  again before PATCH. Credentials are refreshed and rotations committed before
+  taking the shared ordered account/consent locks. Missing preparation never
+  falls back to organizer-only checks.
   Free/busy cannot safely subtract an existing meeting while detecting another
   overlapping one, so this path inspects a bounded, primary-calendar event
-  interval and excludes only the verified original ID. All-day, malformed or
+  interval. Only one verified original event copy may be excluded per calendar:
+  the organizer copy must match the observed event/version; member copies need
+  matching iCalendar identity, organizer, original times, exact guests and self
+  evidence. A duplicate or second overlapping booking still blocks. All-day, malformed or
   incomplete results fail closed; calendar contents never reach candidates or
   the staff response.
 - An accepted cancellation cannot be used to recreate the original event,

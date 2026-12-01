@@ -1,5 +1,14 @@
 # Lexy code handover — current scope
 
+**Latest release check — November 25:** the
+[development release report](../qa/release-check-2026-11-25.md)
+records **68/69 passing consolidated checks**, followed by an unchanged passing
+rerun of the sole Google panel scenario that timed out during fixture setup.
+The original full run remains failed. No product code, production setting,
+credential, live invitation or financial offer changed during verification.
+Use this report for the latest automated evidence, while keeping connected
+acceptance and Greenhouse activation separate.
+
 **Development billing alerts and interrupted Zoho responses:** development
 restarts now retain the billing sentinel's log/in-app warnings without emailing
 real staff. Production email policy is preserved for `NODE_ENV=production`;

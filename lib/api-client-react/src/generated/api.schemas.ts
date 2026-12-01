@@ -5,6 +5,186 @@
  * Lexy AI Hiring Platform API
  * OpenAPI spec version: 0.1.0
  */
+export type QorInterviewStatusInvitationStatus =
+  (typeof QorInterviewStatusInvitationStatus)[keyof typeof QorInterviewStatusInvitationStatus];
+
+export const QorInterviewStatusInvitationStatus = {
+  not_sent: "not_sent",
+  ready_to_share: "ready_to_share",
+  staff_reported_sent: "staff_reported_sent",
+  provider_accepted: "provider_accepted",
+  review_required: "review_required",
+  simulated: "simulated",
+} as const;
+
+export type QorInterviewStatusInterviewStatus =
+  (typeof QorInterviewStatusInterviewStatus)[keyof typeof QorInterviewStatusInterviewStatus];
+
+export const QorInterviewStatusInterviewStatus = {
+  awaiting_review: "awaiting_review",
+  prepared: "prepared",
+  in_progress: "in_progress",
+  completed: "completed",
+  expired: "expired",
+  abandoned: "abandoned",
+  needs_attention: "needs_attention",
+} as const;
+
+export type QorInterviewStatusReportStatus =
+  (typeof QorInterviewStatusReportStatus)[keyof typeof QorInterviewStatusReportStatus];
+
+export const QorInterviewStatusReportStatus = {
+  not_ready: "not_ready",
+  processing: "processing",
+  awaiting_review: "awaiting_review",
+  approved: "approved",
+  withdrawn: "withdrawn",
+  needs_attention: "needs_attention",
+} as const;
+
+export type QorApprovedEvidenceCompetenciesItem = {
+  name: string;
+  evidence: string;
+};
+
+export interface QorApprovedEvidence {
+  /** @minimum 1 */
+  version: number;
+  approvedAt: string;
+  summary: string;
+  competencies: QorApprovedEvidenceCompetenciesItem[];
+  limitations: string[];
+}
+
+export type QorInterviewStatusInvitation = {
+  status: QorInterviewStatusInvitationStatus;
+  /** @nullable */
+  reportedAt: string | null;
+};
+
+export type QorInterviewStatusInterview = {
+  status: QorInterviewStatusInterviewStatus;
+  /** @nullable */
+  completedAt: string | null;
+};
+
+export interface QorInterviewStatus {
+  requestId: string;
+  externalApplicationId: string;
+  invitation: QorInterviewStatusInvitation;
+  interview: QorInterviewStatusInterview;
+  reportStatus: QorInterviewStatusReportStatus;
+  report: QorApprovedEvidence | null;
+}
+
+export interface QorOperationSummary {
+  id: string;
+  externalApplicationId: string;
+  jobTitle: string;
+  /** @nullable */
+  jobId: string | null;
+  /** @nullable */
+  candidateId: string | null;
+  /** @nullable */
+  jobStatus: string | null;
+  /** @nullable */
+  candidateName: string | null;
+  status: QorInterviewStatus;
+}
+
+export interface QorOperationsPage {
+  items: QorOperationSummary[];
+  /** @nullable */
+  nextCursor: string | null;
+}
+
+export type QorOperationRequestJob = {
+  externalId: string;
+  title: string;
+  brief: string;
+  revision: string;
+  approvalRef: string;
+};
+
+export type QorOperationRequest = {
+  id: string;
+  externalApplicationId: string;
+  externalCandidateId: string;
+  selectionRef: string;
+  job: QorOperationRequestJob;
+};
+
+export type QorOperationSetupPlansItem = {
+  id: string;
+  title: string;
+};
+
+export type QorOperationSetup = {
+  /** @nullable */
+  jobId: string | null;
+  /** @nullable */
+  candidateId: string | null;
+  /** @nullable */
+  jobStatus: string | null;
+  /** @nullable */
+  candidateName: string | null;
+  plans: QorOperationSetupPlansItem[];
+};
+
+export type QorOperationPreparation = null | {
+  reviewHash: string;
+  planTitle: string;
+  language: string;
+  questions: { [key: string]: unknown }[];
+};
+
+export type QorOperationInvitation = null | {
+  reviewHash: string;
+  recipient: string;
+  [key: string]: unknown;
+};
+
+export type QorOperationReportReviewReport = null | { [key: string]: unknown };
+
+export type QorOperationReportReview = {
+  expectedVersion: number;
+  /** @nullable */
+  reviewHash?: string | null;
+  report?: QorOperationReportReviewReport;
+};
+
+export interface QorOperation {
+  request: QorOperationRequest;
+  setup: QorOperationSetup;
+  status: QorInterviewStatus;
+  preparation: QorOperationPreparation;
+  invitation: QorOperationInvitation;
+  reportReview: QorOperationReportReview;
+}
+
+export type QorOperationInputAction =
+  (typeof QorOperationInputAction)[keyof typeof QorOperationInputAction];
+
+export const QorOperationInputAction = {
+  prepare: "prepare",
+  release_invitation: "release_invitation",
+  record_invitation_sent: "record_invitation_sent",
+  approve_report: "approve_report",
+  withdraw_report: "withdraw_report",
+  send_invitation: "send_invitation",
+} as const;
+
+export interface QorOperationInput {
+  action: QorOperationInputAction;
+  confirm: true;
+  jobId?: string;
+  candidateId?: string;
+  planId?: string;
+  reviewHash?: string;
+  /** @minimum 0 */
+  expectedVersion?: number;
+}
+
 export type QorInterviewRequestInputJob = {
   /**
    * @minLength 1
@@ -72,75 +252,6 @@ export interface QorInterviewReceipt {
   requestId: string;
   externalApplicationId: string;
   replayed: boolean;
-}
-
-export type QorInterviewStatusInvitationStatus =
-  (typeof QorInterviewStatusInvitationStatus)[keyof typeof QorInterviewStatusInvitationStatus];
-
-export const QorInterviewStatusInvitationStatus = {
-  not_sent: "not_sent",
-  ready_to_share: "ready_to_share",
-  staff_reported_sent: "staff_reported_sent",
-} as const;
-
-export type QorInterviewStatusInvitation = {
-  status: QorInterviewStatusInvitationStatus;
-  /** @nullable */
-  reportedAt: string | null;
-};
-
-export type QorInterviewStatusInterviewStatus =
-  (typeof QorInterviewStatusInterviewStatus)[keyof typeof QorInterviewStatusInterviewStatus];
-
-export const QorInterviewStatusInterviewStatus = {
-  awaiting_review: "awaiting_review",
-  prepared: "prepared",
-  in_progress: "in_progress",
-  completed: "completed",
-  expired: "expired",
-  abandoned: "abandoned",
-  needs_attention: "needs_attention",
-} as const;
-
-export type QorInterviewStatusInterview = {
-  status: QorInterviewStatusInterviewStatus;
-  /** @nullable */
-  completedAt: string | null;
-};
-
-export type QorInterviewStatusReportStatus =
-  (typeof QorInterviewStatusReportStatus)[keyof typeof QorInterviewStatusReportStatus];
-
-export const QorInterviewStatusReportStatus = {
-  not_ready: "not_ready",
-  processing: "processing",
-  awaiting_review: "awaiting_review",
-  approved: "approved",
-  withdrawn: "withdrawn",
-  needs_attention: "needs_attention",
-} as const;
-
-export type QorApprovedEvidenceCompetenciesItem = {
-  name: string;
-  evidence: string;
-};
-
-export interface QorApprovedEvidence {
-  /** @minimum 1 */
-  version: number;
-  approvedAt: string;
-  summary: string;
-  competencies: QorApprovedEvidenceCompetenciesItem[];
-  limitations: string[];
-}
-
-export interface QorInterviewStatus {
-  requestId: string;
-  externalApplicationId: string;
-  invitation: QorInterviewStatusInvitation;
-  interview: QorInterviewStatusInterview;
-  reportStatus: QorInterviewStatusReportStatus;
-  report: QorApprovedEvidence | null;
 }
 
 export interface QorApiError {
@@ -1460,6 +1571,20 @@ export const ZohoCampaignDeliveryEvidenceAcceptance = {
   simulated: "simulated",
 } as const;
 
+/**
+ * Audit acceptance requires an exact tenant, candidate, campaign, recipient, job and verified session match. It never releases the invitation hold.
+ */
+export type ZohoCampaignDeliveryEvidenceAcceptanceSource =
+  (typeof ZohoCampaignDeliveryEvidenceAcceptanceSource)[keyof typeof ZohoCampaignDeliveryEvidenceAcceptanceSource];
+
+export const ZohoCampaignDeliveryEvidenceAcceptanceSource = {
+  recipient: "recipient",
+  audit: "audit",
+  unknown: "unknown",
+  simulated: "simulated",
+  conflicting: "conflicting",
+} as const;
+
 export type ZohoCampaignDeliveryEvidenceDelivery =
   (typeof ZohoCampaignDeliveryEvidenceDelivery)[keyof typeof ZohoCampaignDeliveryEvidenceDelivery];
 
@@ -1467,13 +1592,44 @@ export const ZohoCampaignDeliveryEvidenceDelivery = {
   unverified: "unverified",
 } as const;
 
+/**
+ * A durable claim is not proof that the email provider was reached.
+ */
+export type ZohoCampaignDeliveryEvidenceAttempt =
+  (typeof ZohoCampaignDeliveryEvidenceAttempt)[keyof typeof ZohoCampaignDeliveryEvidenceAttempt];
+
+export const ZohoCampaignDeliveryEvidenceAttempt = {
+  claimed: "claimed",
+  unknown: "unknown",
+} as const;
+
+export type ZohoCampaignDeliveryEvidenceSessionEvidence =
+  (typeof ZohoCampaignDeliveryEvidenceSessionEvidence)[keyof typeof ZohoCampaignDeliveryEvidenceSessionEvidence];
+
+export const ZohoCampaignDeliveryEvidenceSessionEvidence = {
+  recorded: "recorded",
+  unknown: "unknown",
+} as const;
+
 export interface ZohoCampaignDeliveryEvidence {
   acceptance: ZohoCampaignDeliveryEvidenceAcceptance;
+  /** Audit acceptance requires an exact tenant, candidate, campaign, recipient, job and verified session match. It never releases the invitation hold. */
+  acceptanceSource: ZohoCampaignDeliveryEvidenceAcceptanceSource;
   /** @nullable */
   providerMessageId: string | null;
   lastStateChangeAt: string;
   needsReview: boolean;
   delivery: ZohoCampaignDeliveryEvidenceDelivery;
+  /** A durable claim is not proof that the email provider was reached. */
+  attempt: ZohoCampaignDeliveryEvidenceAttempt;
+  sessionEvidence: ZohoCampaignDeliveryEvidenceSessionEvidence;
+  /**
+   * Timestamp recorded on the verified campaign session; not proof of inbox delivery.
+   * @nullable
+   */
+  inviteSentAt: string | null;
+  /** @nullable */
+  holdReason: string | null;
 }
 
 export interface ZohoCampaignRecipient {
@@ -1926,6 +2082,9 @@ export type ZoomMeetingReviewView = ZoomMeetingView & {
   accountRevision: string;
   expiresAt: string;
   approvalToken: string;
+  candidateName: string;
+  candidateEmail: string;
+  attendeeNames: string[];
 };
 
 export type StaffZoomLinkViewState =
@@ -2180,14 +2339,19 @@ export const GoogleInvitationOperationViewStatus = {
   needs_review: "needs_review",
 } as const;
 
+/**
+ * Candidate-and-organizer-only operations on the original Google event. Panels are unsupported.
+ */
 export interface GoogleInvitationOperationView {
   provider: GoogleInvitationOperationViewProvider;
   scheduleId: string;
   version: string;
+  /** @nullable */
+  connectionRevision: string | null;
   kind: GoogleInvitationOperationViewKind;
   status: GoogleInvitationOperationViewStatus;
   recipientEmail: string;
-  /** @maxItems 5 */
+  /** @maxItems 0 */
   panelRecipientEmails?: string[];
   organizerEmail: string | null;
   previousStart: string | null;
@@ -2367,7 +2531,20 @@ export interface CalendarWorkingHoursWindow {
   end: string;
 }
 
+export type CalendarWorkingHoursPreferenceStatus =
+  (typeof CalendarWorkingHoursPreferenceStatus)[keyof typeof CalendarWorkingHoursPreferenceStatus];
+
+export const CalendarWorkingHoursPreferenceStatus = {
+  unknown: "unknown",
+  no_preference: "no_preference",
+  configured: "configured",
+} as const;
+
+/**
+ * Owner-only preferences. Unknown means not configured, not explicit permission to work any time. Unknown and no_preference add no restriction to calendar-only suggestions; unreadable settings fail closed.
+ */
 export interface CalendarWorkingHours {
+  preferenceStatus: CalendarWorkingHoursPreferenceStatus;
   /** @nullable */
   version: string | null;
   /**
@@ -2504,6 +2681,12 @@ export const OutlookInvitationChangeViewStatus = {
   needs_review: "needs_review",
 } as const;
 
+export interface OutlookPanelInvitationRecipient {
+  userId: string;
+  name: string;
+  email: string;
+}
+
 export interface OutlookInvitationChangeView {
   scheduleId: string;
   version: string;
@@ -2519,6 +2702,7 @@ export interface OutlookInvitationChangeView {
   previousScheduledAt: string | null;
   /** @nullable */
   previousEndAt: string | null;
+  panelRecipients: OutlookPanelInvitationRecipient[];
 }
 
 export interface OutlookPanelInvitationInput {
@@ -2527,12 +2711,6 @@ export interface OutlookPanelInvitationInput {
   expectedVersion: string;
   /** @pattern ^[0-9a-f]{64}$ */
   expectedApprovalToken: string;
-}
-
-export interface OutlookPanelInvitationRecipient {
-  userId: string;
-  name: string;
-  email: string;
 }
 
 export type OutlookPanelInvitationStatusStatus =
@@ -2691,6 +2869,8 @@ export interface TimeChangeRequestInput {
   confirm: boolean;
   /** @pattern ^v1_[a-f0-9]{64}$ */
   expectedVersion: string;
+  /** @maxLength 1000 */
+  availabilityNotes?: string;
 }
 
 export interface TimeChangeReviewInput {
@@ -2746,6 +2926,11 @@ export type InterviewTimeChangeViewRequest = {
   /** @nullable */
   withdrawnAt: string | null;
   currentProposal: boolean;
+  /**
+   * @maxLength 1000
+   * @nullable
+   */
+  availabilityNotes: string | null;
 } | null;
 
 export interface InterviewTimeChangeView {
@@ -2873,6 +3058,49 @@ export interface OutlookScheduleReceipt {
   event: OutlookCalendarEvent | null;
   nativeChanged?: boolean;
   remoteChanged?: boolean;
+}
+
+export type OutlookBackgroundSyncInputAction =
+  (typeof OutlookBackgroundSyncInputAction)[keyof typeof OutlookBackgroundSyncInputAction];
+
+export const OutlookBackgroundSyncInputAction = {
+  enable: "enable",
+  pause: "pause",
+  check: "check",
+  reset: "reset",
+} as const;
+
+export interface OutlookBackgroundSyncInput {
+  action: OutlookBackgroundSyncInputAction;
+  confirm: boolean;
+}
+
+export interface OutlookScheduleSyncInput {
+  enabled: boolean;
+  confirm: boolean;
+  /** @pattern ^v1_[0-9a-f]{64}$ */
+  expectedVersion: string;
+}
+
+export interface OutlookBackgroundSyncLink {
+  scheduleId: string;
+  state: string;
+  /** @nullable */
+  errorCode: string | null;
+  /** @nullable */
+  checkedAt: string | null;
+}
+
+export interface OutlookBackgroundSync {
+  enabled: boolean;
+  state: string;
+  /** @nullable */
+  errorCode: string | null;
+  /** @nullable */
+  checkedAt: string | null;
+  /** @nullable */
+  nextAttemptAt: string | null;
+  links: OutlookBackgroundSyncLink[];
 }
 
 export type OutlookScheduleActionInputAction =
@@ -3029,6 +3257,10 @@ export interface OfferDeliveryReconciliation {
   checkedBy: string;
   reason: string;
   evidenceReference?: string;
+  deliveryAttemptId?: string;
+  offerId?: string;
+  version?: number;
+  receiptIds?: string[];
 }
 
 export interface ControlledOffer {
@@ -3046,6 +3278,7 @@ export interface ControlledOffer {
   deliveryStartedAt?: string;
   deliveryReceiptId?: string;
   deliveryAttemptId?: string;
+  conflictingDeliveryReceiptIds?: string[];
   providerDelivery?: OfferProviderDelivery;
   deliveryReconciliation?: OfferDeliveryReconciliation;
   respondedAt?: string;
@@ -3349,6 +3582,30 @@ export const AtsStageOwnershipStateStatus = {
   external: "external",
 } as const;
 
+export type AtsStageObservationState =
+  (typeof AtsStageObservationState)[keyof typeof AtsStageObservationState];
+
+export const AtsStageObservationState = {
+  current: "current",
+  stale: "stale",
+  missing: "missing",
+  revoked: "revoked",
+  scope_required: "scope_required",
+  unknown: "unknown",
+} as const;
+
+export interface AtsStageObservation {
+  state: AtsStageObservationState;
+  /** @nullable */
+  provider: string | null;
+  /** @nullable */
+  stageLabel: string | null;
+  /** @nullable */
+  observedAt: string | null;
+  /** @nullable */
+  checkedAt: string | null;
+}
+
 export interface AtsStageOwnershipState {
   status: AtsStageOwnershipStateStatus;
   ownershipRevision: number;
@@ -3361,6 +3618,7 @@ export interface AtsStageOwnershipState {
   declaredAt: string | null;
   canClaim: boolean;
   canRelease: boolean;
+  stageObservation?: AtsStageObservation;
 }
 
 export type AtsScheduleInputAction =
@@ -3839,6 +4097,15 @@ export interface AtsCandidateProfileInput {
   existingCandidateId?: string;
 }
 
+/**
+ * Durable employer-local provenance. Empty fields means an existing profile was linked without overwriting it. The saved request fingerprint binds actor, selection and authorization revisions.
+ */
+export interface AtsCandidateProfileReceipt {
+  id: string;
+  fields: string[];
+  importedBy: string;
+}
+
 export interface AtsCandidateProfileState {
   workflowRevision: number;
   bindingRevision: number;
@@ -3848,6 +4115,7 @@ export interface AtsCandidateProfileState {
   candidateId: string | null;
   /** @nullable */
   importedAt: string | null;
+  receipt?: AtsCandidateProfileReceipt | null;
 }
 
 export interface AtsCandidateProfileMatch {
@@ -4420,6 +4688,14 @@ export interface ControlledOfferInput {
    * @maxLength 128
    */
   deliveryAttemptId?: string;
+  /**
+   * @minLength 1
+   * @maxLength 128
+   */
+  offerId?: string;
+  /** @minimum 1 */
+  expectedVersion?: number;
+  acknowledgeReconciliation?: boolean;
   /**
    * @minLength 10
    * @maxLength 1000
@@ -5297,6 +5573,9 @@ export const WorkflowLivePilotInputStepKey = {
   ai_interview: "ai_interview",
 } as const;
 
+/**
+ * Explicit single-step isolated internal permit, not sourcing-meter authority. Verification requires unchanged human-reviewed saved screening evidence and a current active staff inbox, even when candidate-login test permission exists. Identity advice stays pending for human resolution; no job-fit scoring or outreach is authorized.
+ */
 export interface WorkflowLivePilotInput {
   /**
    * @minLength 8
@@ -6406,6 +6685,31 @@ export interface UpdateCandidateRequest {
   skills?: string[];
 }
 
+/**
+ * Saved employer declaration, not evidence of a live ATS stage or synchronization
+ */
+export type JobPipelineStageRecordStageAuthority =
+  (typeof JobPipelineStageRecordStageAuthority)[keyof typeof JobPipelineStageRecordStageAuthority];
+
+export const JobPipelineStageRecordStageAuthority = {
+  native: "native",
+  external: "external",
+} as const;
+
+export interface JobPipelineStageRecord {
+  stage: string;
+  /** Saved employer declaration, not evidence of a live ATS stage or synchronization */
+  stageAuthority: JobPipelineStageRecordStageAuthority;
+  [key: string]: unknown;
+}
+
+export type JobPipelineStagesStages = { [key: string]: JobPipelineStageRecord[] };
+
+export interface JobPipelineStages {
+  total: number;
+  stages: JobPipelineStagesStages;
+}
+
 export type ApplicationStage = (typeof ApplicationStage)[keyof typeof ApplicationStage];
 
 export const ApplicationStage = {
@@ -6578,6 +6882,37 @@ export interface InterviewCompletionReceipt {
   sessionId: string;
 }
 
+export interface ClaimAnswerReference {
+  sessionId: string;
+  answerId: string;
+  /** @nullable */
+  questionId: string | null;
+  answer: string;
+}
+
+export type ClaimEvidenceStatus = (typeof ClaimEvidenceStatus)[keyof typeof ClaimEvidenceStatus];
+
+export const ClaimEvidenceStatus = {
+  candidate_statement: "candidate_statement",
+  unreviewed: "unreviewed",
+  unsupported: "unsupported",
+  possible_contradiction: "possible_contradiction",
+} as const;
+
+export interface ClaimEvidence {
+  claimId: string;
+  field: string;
+  claim: string;
+  status: ClaimEvidenceStatus;
+  explanation: string;
+  answers: ClaimAnswerReference[];
+}
+
+export interface ClaimEvidenceReview {
+  notice: string;
+  claims: ClaimEvidence[];
+}
+
 export type InterviewSummaryRecommendation =
   (typeof InterviewSummaryRecommendation)[keyof typeof InterviewSummaryRecommendation];
 
@@ -6605,6 +6940,7 @@ export interface InterviewSummary {
   redFlags: string[];
   recommendation: InterviewSummaryRecommendation;
   recruiterSummary: string;
+  claimEvidenceReview?: ClaimEvidenceReview;
   transcript: TranscriptEntry[];
   createdAt: string;
 }
@@ -7567,6 +7903,22 @@ export interface LearningAchievements {
   recentActivity: LearningAchievementsRecentActivityItem[];
   milestones: LearningAchievementsMilestonesItem[];
 }
+
+export type ListQorOperationsParams = {
+  after?: string;
+};
+
+export type GetQorOperationParams = {
+  jobId?: string;
+  candidateId?: string;
+  planId?: string;
+};
+
+export type ControlQorOperation200 = {
+  status: string;
+  roomUrl?: string;
+  recipient?: string;
+};
 
 export type ConnectZohoRecruitAccount200 = {
   authorizationUrl: string;

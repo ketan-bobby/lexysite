@@ -84,6 +84,56 @@ export function localWorkWindow(day: string, start: string, end: string): Calend
   return { start: a.toISOString(), end: b.toISOString() };
 }
 
+/** Panel search boundaries must name real, unambiguous instants.
+ * Earlier end clocks mean the following local date, not an invalid same-day range.
+ * Suggestions within a fold still retain both distinct UTC instants.
+ */
+export function localPanelWindow(day: string, start: string, end: string): CalendarPeriod {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(start) ||
+    !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(end) ||
+    start === end
+  )
+    throw new Error("Choose valid search hours; equal start and end times are not a full day.");
+  const first = new Date(`${day}T${start}:00`);
+  if (
+    !Number.isFinite(first.getTime()) ||
+    localScheduleFields(first.toISOString()).date !== day ||
+    localScheduleFields(first.toISOString()).time !== start
+  )
+    throw new Error("The search start does not exist in your browser time zone.");
+  // Increment the calendar date before resolving the end clock: resolving it
+  // on the start date first could normalize a DST gap on the wrong day.
+  const nextDay = new Date(`${day}T12:00:00Z`);
+  nextDay.setUTCDate(nextDay.getUTCDate() + (end < start ? 1 : 0));
+  const endDay = nextDay.toISOString().slice(0, 10);
+  const last = new Date(`${endDay}T${end}:00`);
+  if (
+    !Number.isFinite(last.getTime()) ||
+    localScheduleFields(last.toISOString()).date !== endDay ||
+    localScheduleFields(last.toISOString()).time !== end
+  )
+    throw new Error("The search end does not exist in your browser time zone.");
+  for (const boundary of [first, last]) {
+    const fields = localScheduleFields(boundary.toISOString());
+    // Search real instants around the boundary, including non-hour DST folds.
+    for (let delta = -1440; delta <= 1440; delta++) {
+      if (delta === 0) continue;
+      const other = localScheduleFields(
+        new Date(boundary.getTime() + delta * minute).toISOString(),
+      );
+      if (other.date === fields.date && other.time === fields.time)
+        throw new Error(
+          "A search boundary occurs twice during a clock change. Choose boundaries outside the repeated hour; results show each time with its UTC offset.",
+        );
+    }
+  }
+  if (last <= first || last.getTime() - first.getTime() > 25 * 60 * minute)
+    throw new Error("Choose a search window of up to 25 hours.");
+  return { start: first.toISOString(), end: last.toISOString() };
+}
+
 export function availableInterviewSlots(
   raw: unknown,
   options: CalendarPeriod & { durationMinutes: number; bufferMinutes: number; now: number },

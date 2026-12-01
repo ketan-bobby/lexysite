@@ -96,6 +96,7 @@ test("ATS inspection is catalog-only with bound schema, effective grants and exa
   assert.match(query, /has_function_privilege/);
   assert.match(query, /owner_role\.rolbypassrls/);
   assert.match(query, /t\.tgattr/);
+  assert.match(query, /t\.tgattr=''::pg_catalog\.int2vector/);
   assert.match(query, /t\.tgenabled IN \('O','A'\)/);
   assert.doesNotMatch(query, /(?:FROM|JOIN)\s+public\.(?:candidates|applications|users)\b/i);
   assert.ok(contract.ats_functions.every((fn) => fn.body.length > 50));

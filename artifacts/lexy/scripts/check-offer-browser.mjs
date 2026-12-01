@@ -3,6 +3,7 @@ import { initialFor, scenarios } from "./offer-browser/scenarios.mjs";
 import { reconciliationScenarios } from "./offer-browser/reconciliation-scenarios.mjs";
 import { eligibilityScenarios } from "./offer-browser/eligibility-scenarios.mjs";
 import { decisionScenarios } from "./offer-browser/decision-scenarios.mjs";
+import { routingScenarios } from "./offer-browser/routing-scenarios.mjs";
 
 // Standalone local browser runner, not a live pilot: no credentials, database,
 // provider requests or outbound delivery. The real editor/API client is rendered.
@@ -14,6 +15,7 @@ const allScenarios = [
   ...reconciliationScenarios,
   ...eligibilityScenarios,
   ...decisionScenarios,
+  ...routingScenarios,
 ];
 const selected = filter
   ? allScenarios.filter((scenario) => scenario.name.includes(filter))

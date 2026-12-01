@@ -1,4 +1,5 @@
 import { isValidInterviewScore } from "./interview-turn-policy.js";
+export { reviewAssessmentClaims, interviewClaimFields } from "./assessment-claim-evidence.js";
 
 /** Normalize generated evidence without manufacturing a successful assessment. */
 export interface InterviewSummaryResult {

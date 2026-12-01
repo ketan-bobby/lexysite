@@ -1,3 +1,5 @@
+import type { OutlookPanelInvitationRecipient } from "@workspace/api-client-react";
+
 export type InvitationChange = {
   scheduleId: string;
   version: string;
@@ -9,6 +11,7 @@ export type InvitationChange = {
   organizerEmail: string | null;
   previousScheduledAt: string | null;
   previousEndAt: string | null;
+  panelRecipients: OutlookPanelInvitationRecipient[];
 };
 const validDate = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v));
 export function readInvitationChange(value: unknown, id: string): InvitationChange {
@@ -32,6 +35,17 @@ export function readInvitationChange(value: unknown, id: string): InvitationChan
     ) ||
     !(v.previousScheduledAt === null || validDate(v.previousScheduledAt)) ||
     !(v.previousEndAt === null || validDate(v.previousEndAt)) ||
+    !Array.isArray(v.panelRecipients) ||
+    v.panelRecipients.length > 5 ||
+    !v.panelRecipients.every(
+      (p) =>
+        p &&
+        typeof p.userId === "string" &&
+        typeof p.name === "string" &&
+        typeof p.email === "string" &&
+        p.email.includes("@"),
+    ) ||
+    new Set(v.panelRecipients.map((p) => p.userId)).size !== v.panelRecipients.length ||
     (v.status === "ready" &&
       (!v.approvalVersion || !v.organizerEmail || !v.previousScheduledAt || !v.previousEndAt))
   )
@@ -50,6 +64,7 @@ export function sameChange(a: InvitationChange | null, b: InvitationChange | nul
     a.organizerEmail === b.organizerEmail &&
     a.approvalVersion === b.approvalVersion &&
     a.previousScheduledAt === b.previousScheduledAt &&
-    a.previousEndAt === b.previousEndAt
+    a.previousEndAt === b.previousEndAt &&
+    JSON.stringify(a.panelRecipients) === JSON.stringify(b.panelRecipients)
   );
 }

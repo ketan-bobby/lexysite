@@ -46,6 +46,9 @@ try {
     for (const scenario of scenarios) {
       controller.signal.throwIfAborted();
       const fixture = newOfferSessionFixture();
+      console.log(
+        `SCENARIO ${scenario}: separate isolated employer and two fresh cookie sessions.`,
+      );
       const store = new OfferSessionJournalStore();
       const { name, journal } = await store.create(fixture, fingerprint!);
       fixture.ownershipProof = offerSessionOwnership(journal);
@@ -71,7 +74,7 @@ try {
           await driver!.checkOfferSessionAccess(fixture, { scenario, signal: controller.signal });
           await verifyOfferSessionFixture(fixture, scenario);
           console.log(
-            `PASS: ${scenario}; native denial, cached privacy, authorized peer and no offers/outcomes/fees.`,
+            `PASS: ${scenario}; native list/cursor/detail denial without payload, cached privacy without reload, authorized peer and no offers/outcomes/fees.`,
           );
         }
       } finally {

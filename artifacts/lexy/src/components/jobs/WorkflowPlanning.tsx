@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearch } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useGetJobWorkflowState,
@@ -13,6 +14,7 @@ import { EnrollForm } from "./WorkflowEnrollForm";
 import { WorkflowRow } from "./WorkflowRow";
 import { WorkflowShadow } from "./WorkflowShadow";
 import { SourcingControls } from "./SourcingControls";
+import { WorkflowDeepLinkTarget } from "./WorkflowNavigation";
 
 export function WorkflowPlanningCard({
   jobId,
@@ -34,6 +36,8 @@ export function WorkflowPlanningCard({
   const draft = useDraftJobWorkflowJourney({});
   const [draftError, setDraftError] = useState<string | null>(null);
   const state = query.data;
+  const selectedWorkflow = new URLSearchParams(useSearch()).get("workflow");
+  const hasSelected = !!state?.workflows.some((w) => w.id === selectedWorkflow);
 
   const createDraft = () => {
     if (!state) return;
@@ -148,8 +152,16 @@ export function WorkflowPlanningCard({
               </p>
             ) : (
               state.workflows.map((w) => (
-                <WorkflowRow key={w.id} wf={w} state={state} jobId={jobId} />
+                <WorkflowDeepLinkTarget key={w.id} selected={w.id === selectedWorkflow}>
+                  <WorkflowRow wf={w} state={state} jobId={jobId} />
+                </WorkflowDeepLinkTarget>
               ))
+            )}
+            {selectedWorkflow && !hasSelected && (
+              <p role="status" className="text-sm text-muted-foreground">
+                The linked candidate workflow is unavailable in your current work-order access.
+                Return to the offer inbox and refresh your assignments.
+              </p>
             )}
           </section>
           <section className="space-y-1">

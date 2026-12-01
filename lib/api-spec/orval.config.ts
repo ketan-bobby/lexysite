@@ -52,6 +52,13 @@ export default defineConfig({
       clean: true,
       prettier: true,
       override: {
+        // This operation has both path and query parameters. Orval otherwise
+        // emits a path validator and a query TS type with the same exported
+        // name. The route already validates requestId with z.uuid(); retain
+        // generated query/response schemas without that duplicate path export.
+        operations: {
+          getQorOperation: { zod: { generate: { param: false } } },
+        },
         zod: {
           coerce: {
             query: ['boolean', 'number', 'string'],

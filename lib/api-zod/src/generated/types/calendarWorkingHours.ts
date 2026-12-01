@@ -5,9 +5,14 @@
  * Lexy AI Hiring Platform API
  * OpenAPI spec version: 0.1.0
  */
+import type { CalendarWorkingHoursPreferenceStatus } from "./calendarWorkingHoursPreferenceStatus";
 import type { CalendarWorkingHoursWindow } from "./calendarWorkingHoursWindow";
 
+/**
+ * Owner-only preferences. Unknown means not configured, not explicit permission to work any time. Unknown and no_preference add no restriction to calendar-only suggestions; unreadable settings fail closed.
+ */
 export interface CalendarWorkingHours {
+  preferenceStatus: CalendarWorkingHoursPreferenceStatus;
   /** @nullable */
   version: string | null;
   /**

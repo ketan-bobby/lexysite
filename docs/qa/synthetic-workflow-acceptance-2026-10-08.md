@@ -1,3 +1,130 @@
+# Staff-authorized real screening accepted — 27 November 2026
+
+The new isolated work order **WO-2026-LINX-MAIN-0014** has now completed
+exactly one real native profile screen. This supersedes the pending-preparation
+state recorded below; it does not complete the recruiting journey.
+
+## Authorization and execution
+
+- The existing tenant administrator saved work-order approval, approved the
+  current version-1 journey, enrolled the new fictional candidate and explicitly
+  activated the one-hour screening permit through the normal staff controls.
+- The permit was activated at 19:33:19 UTC and expires at 20:33:19 UTC.
+  Activation required the native unknown-cost acknowledgement. No verified
+  dollar cap or invoice amount is asserted.
+- At the owner's subsequent request, the isolated execution driver called the
+  **native orchestrator service** under that saved staff authority. It used the
+  same workflow readiness, current actor/scope, candidate-eligibility, pilot and
+  durable-claim checks used by the execution route. It did not manufacture a
+  login or claim to have made an authenticated HTTP/browser execution request.
+- Exactly one screening invocation was made. The action was claimed at
+  19:35:31 UTC and succeeded at 19:35:33 UTC. No retry or replay was requested.
+- No older Linx work order was reused, no real LinkedIn reference was fetched,
+  and no configured model, prompt or provider-routing code was changed.
+
+## Meaningful native output and persistence
+
+The saved fictional profile was assessed at **85/100**, recommendation
+**advance**, confidence **medium**. The result identified the supplied SQL,
+PostgreSQL, API-design and automated-testing skills, while explicitly noting
+missing location, company and years-of-experience information. This is a real
+provider assessment of fictional supplied fields, not proof of a person's
+qualifications, independent identity verification or résumé ingestion.
+
+Read-only inspection confirmed:
+
+- One job-correlated source row with the complete native screening result and
+  matching candidate/job evidence pointers.
+- Matching canonical score and both source/application stage **screening**,
+  with exactly one stage-change event.
+- One durable natural-action claim and one matching successful outcome.
+- One attributable successful `openai_proxy` / existing `gpt-4o` usage record:
+  HTTP 200, 597 input tokens, 181 output tokens and one observed API request.
+  Returned model: `gpt-4o-2024-08-06`. Cost remains **unknown**.
+- Native runtime evidence projected as job-specific and **ready for review**.
+  All six workflow steps remain **pending** with human-review authority.
+  The screening recommendation did not approve advancement or later actions.
+- Canonical identity remains pending; the permanent synthetic reporting
+  exclusion marker remains intact.
+- Zero outreach messages, interview plans, interview sessions or candidate
+  notifications. No screening-time staff notification was created. An earlier
+  work-order-approval in-app notice belongs only to the approved internal owner.
+
+The pilot remains reviewable at
+`/jobs/staff_screening_20261125_a_job#workflow-controls`.
+Do not request screening again: the durable claim is already consumed.
+
+## Evidence and checks
+
+- Native output: `docs/qa/staff-screening-live-2026-11-27.json`.
+- Persisted inspection: `docs/qa/staff-screening-persistence-2026-11-27.json`.
+- Execution driver: `artifacts/api-server/scripts/run-staff-screening-pilot.ts`
+  (read-only by default; `--execute` was used exactly once).
+- Read-only inspector:
+  `artifacts/api-server/scripts/inspect-staff-screening-pilot.ts`.
+- Twenty-five focused provider-routing, profile-readiness and runtime-evidence
+  checks passed under the provider-denying regression guard. This confirms
+  regression behavior, not additional live-provider calls.
+- The duplicate-application screening-stage check passed. The other isolated
+  screening-stage regression could not pass because its private database
+  fixture rejects the existing `public.ats_stage_is_external` ownership-helper
+  query. The initial run also lacked Node's module-mocking flag; supplying it
+  exposed this fixture limitation. The real pilot's synchronized application
+  and source state were independently inspected; no paid action was repeated
+  to work around the regression-fixture issue.
+- Existing assisted sourcing code and configuration remain unchanged.
+  The previously verified tenant-admin self-approval policy change was explicitly
+  requested by the owner and grants neither journey nor provider authority.
+- Completion synchronization initially encountered stale generated API/library
+  types and a reporting fixture that cloned every exported table, including
+  unrelated calendar tables awaiting rollout. Regenerating the existing API
+  contract and rebuilding declarations restored frontend typechecking without
+  application changes. The synthetic-reporting fixture now names its reporting
+  dependencies explicitly and still denies public-data fallback. Its ten
+  reporting, training-reader and synthetic-marker checks passed; no calendar
+  migration or pilot-provider replay was used.
+
+# Historical staff-owned screening preparation — 25 November 2026
+
+The following records the preparation state before the live acceptance above.
+
+A new confidential work order, `WO-2026-LINX-MAIN-0014`, was prepared at
+`/jobs/staff_screening_20261125_a_job`. It does not reuse the earlier pilots.
+Its new fictional candidate uses the owner-selected existing active staff inbox;
+no staff account, password, session or authentication token was created.
+The candidate has a server-owned synthetic reporting-exclusion marker, fictional
+SQL/backend qualifications, no LinkedIn URL, no résumé, no screening score and
+pending identity status.
+
+The preparation script is
+`artifacts/api-server/scripts/prepare-staff-screening-pilot.ts`. It checks the
+selected existing tenant administrator before writing and rechecks that account
+inside the preparation transaction. It defaults to read-only; `--execute`
+creates configuration only. It never imports the agent or authentication issuer.
+Work-order creation follows the existing tenant-admin active-job convention;
+it is not journey approval or execution authority. The draft is prepared on
+behalf of the owner, not evidence of a signed-in staff action.
+
+**Not accepted as a live screening run:** journey version 1 remains draft with
+no approver; no candidate workflow, execution claim or permit has been created.
+The signed-in staff owner must use **Approve plan**, select the fictional
+candidate and **Create planned workflow**, then explicitly activate the
+screening pilot with the controlled inbox and unknown-cost acknowledgement.
+Do not interpret inbox selection or preparation as authentication. Provider
+costs remain unknown; the one-hour permit is not a USD cap.
+
+Persisted preparation checks confirmed `autoRun=false`, recommendations off,
+zero outreach messages and zero interview plans. The existing workflow-bound
+profile-screening path skips native screening notifications. No provider call,
+outreach or invitation was requested by preparation. Existing work orders,
+configured models, prompts, routing and assisted sourcing code were not changed.
+
+The API restarted through its existing build/security checks and health returned
+200. Fourteen focused sourcing-provider and assisted-job regression checks
+passed; their controlled provider outputs are regression evidence only, not
+live-provider acceptance. The preview reached the real sign-in screen; the
+staff-only page was not inspected in an authenticated browser.
+
 # Scoped live-screening activation — additional milestone
 
 Admin controls now permit an expiring internal profile-screening pilot on a

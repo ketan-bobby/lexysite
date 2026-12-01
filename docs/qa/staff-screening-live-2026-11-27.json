@@ -1,0 +1,35 @@
+{
+  "jobId": "staff_screening_20261125_a_job",
+  "candidateId": "staff_screening_20261125_a_candidate",
+  "workflowId": "3b58263b-b268-4d25-b72d-f4d91cd77da9",
+  "journeyId": "85f05c65-bafb-4fa0-914e-74964eb05caf",
+  "journeyVersion": 1,
+  "authorization": "Genuine staff-approved journey and expiring screening permit.",
+  "invocation": "Owner-delegated native orchestrator, not an impersonated HTTP session.",
+  "runId": "c3c6ac69-9f41-491a-a0ab-70cb83e5e7de",
+  "status": "completed",
+  "output": {
+    "screened": 1,
+    "passed": 1,
+    "passedCandidateIds": ["staff_screening_20261125_a_candidate"],
+    "screeningResults": [
+      {
+        "candidateId": "staff_screening_20261125_a_candidate",
+        "name": "Synthetic Screening Pilot",
+        "score": 85,
+        "extractedSkills": ["SQL", "PostgreSQL", "API design", "automated testing"],
+        "missingSkills": [],
+        "strengthAreas": ["SQL", "PostgreSQL", "API design", "automated testing"],
+        "gapAreas": [
+          "Location and current company information are missing",
+          "Years of experience not stated"
+        ],
+        "recruiterSummary": "The candidate possesses all the required skills for the role, including SQL, PostgreSQL, and API design. Additionally, they have experience in automated testing, which is a preferred skill. However, there is missing information regarding their location, current company, and years of experience. Despite these gaps, the candidate shows a strong fit for the role based on their skill set.",
+        "recommendation": "advance",
+        "confidence": "medium"
+      }
+    ]
+  },
+  "recordedAt": "2026-11-27T19:35:33.480Z",
+  "humanApproval": false
+}

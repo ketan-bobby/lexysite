@@ -32,15 +32,23 @@ const context: StageAuthorityContext = {
   configFingerprint: "synthetic-config",
 };
 
-const cases = [
+export const stageAuthorityRaceCases = [
   ["acting admin suspended", "UPDATE users SET status='suspended' WHERE id='admin'"],
+  ["acting admin demoted", "UPDATE users SET role='candidate' WHERE id='admin'"],
+  ["acting admin erased", "UPDATE users SET account_erased_at=now() WHERE id='admin'"],
   ["connection owner suspended", "UPDATE users SET status='suspended' WHERE id='owner'"],
+  ["connection owner demoted", "UPDATE users SET role='candidate' WHERE id='owner'"],
+  ["connection owner erased", "UPDATE users SET account_erased_at=now() WHERE id='owner'"],
   ["candidate DNC", "UPDATE candidates SET do_not_contact=true"],
   // platform-pool-write-exempt: negative fixture in ownership-verified disposable cluster only; never app data.
   ["candidate pool changed", "UPDATE candidates SET pool='platform'"],
   [
     "canonical erasure",
     "UPDATE candidates SET data_erased_at=now(); INSERT INTO candidate_erasure_tombstones VALUES ('candidate')",
+  ],
+  [
+    "canonical tombstone without tuple change",
+    "SELECT id FROM candidates WHERE id='candidate' FOR UPDATE; INSERT INTO candidate_erasure_tombstones VALUES ('candidate')",
   ],
   [
     "ATS alias erasure with candidate lock",
@@ -53,9 +61,25 @@ const cases = [
     "UPDATE zoho_recruit_accounts SET refresh_token_enc='replacement'",
   ],
   ["employer approval revoked", "UPDATE zoho_recruit_accounts SET approved_at=NULL"],
+  ["connection revision changed", "UPDATE zoho_recruit_accounts SET revision='replacement'"],
+  [
+    "connection configuration changed",
+    "UPDATE zoho_recruit_accounts SET fingerprint='replacement'",
+  ],
+  ["connection owner missing", "UPDATE zoho_recruit_accounts SET user_id='missing-owner'"],
   ["mapping replaced", "UPDATE zoho_stage_mappings SET revision='replacement'"],
   ["campaign source replaced", "UPDATE zoho_interview_campaigns SET revision='replacement'"],
   ["plan moved to another job", "UPDATE interview_plans SET job_id='other-job'"],
+  ["job tenant changed", "UPDATE jobs SET tenant_id='other-tenant'"],
+  [
+    "recipient application changed",
+    "UPDATE zoho_campaign_recipients SET external_application_id='301'",
+  ],
+  [
+    "recipient candidate changed",
+    "UPDATE zoho_campaign_recipients SET external_candidate_id='201'",
+  ],
+  ["recipient job changed", "UPDATE zoho_campaign_recipients SET external_job_id='101'"],
 ] as const;
 
 export async function runStageAuthorityRaces(pool: Pool) {
@@ -122,7 +146,7 @@ export async function runStageAuthorityRaces(pool: Pool) {
       }
       assert.fail(`Expected PostgreSQL lock dependency ${waiter} -> ${blocker}`);
     };
-    for (const [name, mutation] of cases) {
+    for (const [name, mutation] of stageAuthorityRaceCases) {
       await reset();
       // Revocation takes its lock first. The authority query must wait and
       // reject the newly committed state rather than pass its old snapshot.
@@ -172,11 +196,16 @@ export async function runStageAuthorityRaces(pool: Pool) {
       await fence.query("ROLLBACK");
       checks++;
     }
-    return { cases: cases.length, checks, actualRequestRole: false, liveProvider: false };
+    return {
+      cases: stageAuthorityRaceCases.length,
+      checks,
+      actualRequestRole: false,
+      liveProvider: false,
+    };
   } finally {
     await Promise.all([fence.query("ROLLBACK"), revoker.query("ROLLBACK")]);
-    fence.release();
-    revoker.release();
-    observer.release();
+    fence.release(true);
+    revoker.release(true);
+    observer.release(true);
   }
 }

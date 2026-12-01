@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { offerInboxPages, refreshOfferInboxPages } from "./offer-inbox-pages";
+import { QueryClient } from "@tanstack/react-query";
+import {
+  offerInboxPageKey,
+  offerInboxPages,
+  refreshOfferInboxPages,
+  retainOfferInboxDenial,
+} from "./offer-inbox-pages";
+
+test("real refetch error reset cannot restore cached private pages or details", () => {
+  const denied = offerInboxPages({ ...page("private"), failureReason: { status: 403 } }, [
+    page("later"),
+  ]);
+  const previous = retainOfferInboxDenial(null, denied, {
+    dataUpdatedAt: 10,
+    isError: false,
+    isFetching: true,
+  });
+  assert.ok(previous);
+  const cleared = offerInboxPages(page("private"), [page("later")]);
+  assert.equal(cleared.accessDenied, false); // TanStack clears both error channels on refetch.
+  for (const first of [
+    { dataUpdatedAt: 10, isError: false, isFetching: true },
+    { dataUpdatedAt: 10, isError: false, isFetching: false }, // cancellation
+    { dataUpdatedAt: 10, isError: true, isFetching: false },
+    { dataUpdatedAt: 11, isError: false, isFetching: true },
+  ])
+    assert.equal(retainOfferInboxDenial(previous, cleared, first), previous);
+  const fresh = { dataUpdatedAt: 11, isError: false, isFetching: false };
+  assert.equal(retainOfferInboxDenial(previous, denied, fresh), previous);
+  assert.equal(retainOfferInboxDenial(previous, cleared, fresh), null);
+});
 
 const entry = (workflowId: string) => ({ workflowId, candidateName: `PRIVATE_${workflowId}` });
 const page = (...ids: string[]) => ({
@@ -258,4 +288,179 @@ test("a late old-boundary response cannot replace the currently linked page", ()
   const current = offerInboxPages(first, [cursorPage(["current"], null)], ["new-boundary"]);
   assert.deepEqual(ids(current), ["new", "current"]);
   assert.equal(current.paginationChanged, false);
+});
+
+// Synthetic update-time keyset pagination, including the route's limit + 1
+// lookahead. No server bootstrap, database, provider or send operations.
+function syntheticInbox() {
+  let rows = ["a", "b", "c", "d", "e", "f"].map((id, i) => ({
+    ...entry(id),
+    order: 60 - i * 10,
+  }));
+  let requests = 0;
+  return {
+    move(id: string, order: number) {
+      rows = rows.map((row) => (row.workflowId === id ? { ...row, order } : row));
+    },
+    remove(id: string) {
+      rows = rows.filter((row) => row.workflowId !== id);
+    },
+    restore(id: string, order: number) {
+      rows.push({ ...entry(id), order });
+    },
+    get requests() {
+      return requests;
+    },
+    read(cursor?: string) {
+      requests++;
+      const sorted = [...rows]
+        .sort((a, b) => b.order - a.order || b.workflowId.localeCompare(a.workflowId))
+        .filter((row) => {
+          if (!cursor) return true;
+          const [order, id] = JSON.parse(cursor) as [number, string];
+          return row.order < order || (row.order === order && row.workflowId < id);
+        })
+        .slice(0, 3);
+      const items = sorted.slice(0, 2);
+      const last = items.at(-1);
+      return {
+        isError: false,
+        data: {
+          items,
+          nextCursor:
+            sorted.length > 2 && last ? JSON.stringify([last.order, last.workflowId]) : null,
+        },
+      };
+    },
+  };
+}
+
+test("an offer moves from page one to page two and back with bounded suffix reloads", () => {
+  const inbox = syntheticInbox();
+  let first = inbox.read();
+  const originalCursor = first.data.nextCursor!;
+  const second = inbox.read(originalCursor);
+  assert.deepEqual(ids(offerInboxPages(first, [second], [originalCursor])), ["a", "b", "c", "d"]);
+
+  inbox.move("a", 35); // b, c | a, d | e, f
+  first = inbox.read();
+  let view = offerInboxPages(first, [second], [originalCursor]);
+  assert.deepEqual(ids(view), ["b", "c"]);
+  assert.equal(view.paginationChanged, true);
+  assert.equal(view.complete, false);
+  assert.equal(view.canShowDetail, true); // selection is not tied to visible rows
+  const newCursor = view.nextCursor!;
+  view = offerInboxPages(first, [inbox.read(newCursor)], [newCursor]);
+  assert.deepEqual(ids(view), ["b", "c", "a", "d"]);
+
+  inbox.move("a", 70); // a, b | c, d | e, f
+  first = inbox.read();
+  view = offerInboxPages(first, [inbox.read(newCursor)], [newCursor]);
+  assert.deepEqual(ids(view), ["a", "b"]);
+  assert.equal(view.paginationChanged, true);
+  assert.equal(view.nextCursor, originalCursor);
+  view = offerInboxPages(first, [inbox.read(view.nextCursor!)], [originalCursor]);
+  assert.deepEqual(ids(view), ["a", "b", "c", "d"]);
+  assert.equal(new Set(ids(view)).size, view.rows.length);
+  assert.equal(view.complete, false); // never scanned e/f
+  assert.equal(inbox.requests, 7);
+});
+
+test("independent page polling suppresses a promoted offer's stale duplicate", () => {
+  const inbox = syntheticInbox();
+  const first = inbox.read();
+  const boundary = first.data.nextCursor!;
+  const second = inbox.read(boundary);
+  inbox.move("c", 70);
+  // A response may overlap while the first page still has its previous data.
+  const overlap = offerInboxPages(inbox.read(), [second]);
+  assert.deepEqual(ids(overlap), ["c", "a", "d"]);
+  assert.equal(overlap.rows.filter((row) => row.workflowId === "c").length, 1);
+  const reconciled = offerInboxPages(inbox.read(), [second], [boundary]);
+  assert.deepEqual(ids(reconciled), ["c", "a"]);
+  assert.equal(reconciled.paginationChanged, true);
+});
+
+test("disappearing and reappearing offers return only from freshly loaded pages, not old cache", async () => {
+  const inbox = syntheticInbox();
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  try {
+    const first = inbox.read();
+    const cursor = first.data.nextCursor!;
+    const baseKey = ["/api/offer-inbox", { limit: 2, cursor }];
+    const oldKey = offerInboxPageKey(baseKey, "synthetic-session", 1);
+    const old = await cache.fetchQuery({
+      queryKey: oldKey,
+      queryFn: async () => inbox.read(cursor),
+    });
+    assert.deepEqual(
+      old.data.items.map((row) => row.workflowId),
+      ["c", "d"],
+    );
+
+    inbox.remove("c");
+    // Explicit refresh clears loaded pages only on new first-page success.
+    let reset = false;
+    await refreshOfferInboxPages(
+      async () => ({ isError: false, isFetching: false, dataUpdatedAt: 2 }),
+      () => {
+        reset = true;
+      },
+      1,
+    );
+    assert.equal(reset, true);
+    const refreshed = inbox.read();
+    assert.deepEqual(ids(offerInboxPages(refreshed, [], [])), ["a", "b"]);
+    const newKey = offerInboxPageKey(baseKey, "synthetic-session", 2);
+    assert.equal(cache.getQueryData(newKey), undefined);
+    const fresh = await cache.fetchQuery({
+      queryKey: newKey,
+      queryFn: async () => inbox.read(cursor),
+    });
+    assert.deepEqual(ids(offerInboxPages(refreshed, [fresh], [cursor])), ["a", "b", "d", "e"]);
+
+    inbox.restore("c", 40);
+    const nextKey = offerInboxPageKey(baseKey, "synthetic-session", 3);
+    assert.equal(cache.getQueryData(nextKey), undefined);
+    const returned = await cache.fetchQuery({
+      queryKey: nextKey,
+      queryFn: async () => inbox.read(cursor),
+    });
+    assert.deepEqual(ids(offerInboxPages(inbox.read(), [returned], [cursor])), [
+      "a",
+      "b",
+      "c",
+      "d",
+    ]);
+    assert.notDeepEqual(offerInboxPageKey(baseKey, "another-mount", 1), oldKey);
+  } finally {
+    cache.clear();
+  }
+});
+
+test("a pending failed-page retry hides cached rows and cannot claim completion", () => {
+  const first = cursorPage(["a"], "a");
+  const failing = { ...cursorPage(["private-stale"], "b"), failureReason: { status: 500 } };
+  const view = offerInboxPages(
+    first,
+    [failing, cursorPage(["unconfirmed-tail"], null)],
+    ["a", "b"],
+  );
+  assert.deepEqual(ids(view), ["a"]);
+  assert.equal(view.paginationChanged, false);
+  assert.equal(view.nextCursor, null);
+  assert.equal(view.complete, false);
+  assert.equal(view.canShowDetail, true);
+  const recovered = offerInboxPages(first, [cursorPage(["fresh"], null)], ["a"]);
+  assert.deepEqual(ids(recovered), ["a", "fresh"]);
+  assert.equal(recovered.complete, true);
+});
+
+test("a reset to an empty first page is not complete until the stale suffix is discarded", () => {
+  const empty = cursorPage([], null);
+  const resetting = offerInboxPages(empty, [cursorPage(["removed"], null)], ["old"]);
+  assert.equal(resetting.paginationChanged, true);
+  assert.equal(resetting.complete, false);
+  assert.deepEqual(resetting.rows, []);
+  assert.equal(offerInboxPages(empty, [], []).complete, true);
 });

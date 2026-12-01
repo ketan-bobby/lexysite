@@ -201,7 +201,8 @@ export function SourcingHolds({
                                 : result.provider === "enrichlayer"
                                   ? "EnrichLayer"
                                   : "SerpAPI"}{" "}
-                              · Request status: {result.status ?? "succeeded"} · Provider cost:
+                              · {result.provider === "enrichlayer" ? "Enrichment" : "Discovery"} ·
+                              Request status: {result.status ?? "succeeded"} · Provider cost:
                               unknown. Discovery saves profile references; adding one to Sourced
                               requires a separate confirmation below. Discovery does not assess or
                               contact candidates. Executed requests are never automatically resent.

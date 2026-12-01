@@ -8,6 +8,7 @@ import {
 import { encryptSecret, decryptSecret } from "./crypto-secrets";
 import { calendarStaff } from "./calendar-staff";
 import { zoomAppConfig, zoomProvider, zoomProviderError } from "./zoom-provider";
+import { storage } from "./calendar-panel-access";
 
 export type ZoomActor = { id: string; tenantId: string };
 const digest = (input: string) => createHash("sha256").update(input).digest("hex");
@@ -55,7 +56,10 @@ export function zoomStaffAccountService(
     if (current.tenantId !== actor.tenantId) throw zoomProviderError("zoom_account_changed", 403);
   }
   async function get(actor: ZoomActor) {
-    return (await database.select().from(accounts).where(owned(actor)).limit(1))[0];
+    return database.transaction(async (tx) => {
+      await storage(tx, "staff_zoom_accounts");
+      return (await tx.select().from(accounts).where(owned(actor)).limit(1))[0];
+    });
   }
   async function status(actor: ZoomActor) {
     const row = await get(actor);
@@ -80,6 +84,7 @@ export function zoomStaffAccountService(
     async begin(actor: ZoomActor) {
       const cfg = configured();
       await revalidate(actor);
+      await get(actor);
       const state = opaque(),
         browser = opaque(),
         revision = randomUUID();
@@ -112,6 +117,7 @@ export function zoomStaffAccountService(
       if (!/^[A-Za-z0-9_-]{43}$/.test(input.state) || !/^[A-Za-z0-9_-]{43}$/.test(input.browser))
         throw zoomProviderError("zoom_authorization_expired", 409);
       await revalidate(actor);
+      await get(actor);
       // A single UPDATE RETURNING consumes this flow before any token exchange.
       const [flow] = await database
         .update(accounts)

@@ -172,11 +172,29 @@ export function applyOfferProviderEvent(
     !event.recipients.includes(offer.recipientEmail.trim().toLowerCase()) ||
     !["sending", "send_uncertain", "sent", "accepted", "declined", "expired", "withdrawn"].includes(
       offer.status,
-    ) ||
-    (offer.deliveryReceiptId && offer.deliveryReceiptId !== event.messageId)
+    )
   )
     return null;
   const previous = offer.providerDelivery;
+  if (
+    (offer.deliveryReceiptId && offer.deliveryReceiptId !== event.messageId) ||
+    (previous && previous.messageId !== event.messageId)
+  ) {
+    // Signed contradictory evidence is not a foreign event to silently drop.
+    // Preserve the original receipt and response, but prevent reconciliation/recovery.
+    const conflicts = [
+      ...new Set([...(offer.conflictingDeliveryReceiptIds ?? []), event.messageId]),
+    ]
+      .sort()
+      .slice(0, 16);
+    if (JSON.stringify(conflicts) === JSON.stringify(offer.conflictingDeliveryReceiptIds))
+      return null;
+    return {
+      ...offer,
+      ...(offer.status === "sent" ? { status: "send_uncertain" as const } : {}),
+      conflictingDeliveryReceiptIds: conflicts,
+    };
+  }
   if (
     previous &&
     (previous.messageId !== event.messageId ||

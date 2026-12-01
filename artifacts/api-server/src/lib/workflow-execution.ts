@@ -22,7 +22,11 @@ import {
   WorkflowConflict,
   type WorkflowScope,
 } from "./recruiting-workflows";
-import { getDataScopeTenantIds, recruiterIsAssignedToJob } from "./tenantUtils";
+import {
+  getAllowedTenantIds,
+  getDataScopeTenantIds,
+  recruiterIsAssignedToJob,
+} from "./tenantUtils";
 import { workflowScreeningReadiness } from "./workflow-profile-screening";
 import { assertWorkflowPilotAllowed } from "./workflow-live-pilot";
 import { workflowActionKey, WorkflowPreEffectError } from "./workflow-action-recovery";
@@ -147,6 +151,12 @@ export async function assertWorkflowActionReadyInTransaction(
     !(await candidateAllowed(tx, wf.candidateId))
   )
     fail("Not found", 404);
+  if (input.stepKey === "verification") {
+    // Discovery visibility is not write authority over canonical identity.
+    const owners = await getAllowedTenantIds(actor);
+    if (!candidate.tenantId || (owners !== null && !owners.includes(candidate.tenantId)))
+      fail("Not found", 404);
+  }
   const expected = journeySteps(wf.interviewPath);
   if (
     wf.steps.map((s) => s.key).join("|") !== expected.map((s) => s.key).join("|") ||

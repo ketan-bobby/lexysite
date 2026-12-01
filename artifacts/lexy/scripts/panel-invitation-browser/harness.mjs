@@ -55,6 +55,7 @@ export async function startHarness({
   googleStaff = false,
   googleInvite = false,
   googleOperation = false,
+  candidateOnly = false,
 } = {}) {
   const root = path.resolve(import.meta.dirname, "../..");
   const cacheDir = mkdtempSync(path.join(tmpdir(), "lexy-panel-invitation-browser-"));
@@ -85,7 +86,7 @@ export async function startHarness({
       <style>*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}</style>
       </head><body><div id="root"></div><script type="module">
       import { mountPanelInvitationFixture } from "/src/test-fixtures/panel-invitation-browser.tsx";
-      window.mountFixture = (host, schedule) => mountPanelInvitationFixture(host, schedule, ${googleOnly}, ${googleStaff}, ${googleInvite}, ${googleOperation});
+      window.mountFixture = (host, schedule) => mountPanelInvitationFixture(host, schedule, ${googleOnly}, ${googleStaff}, ${googleInvite}, ${googleOperation}, ${candidateOnly});
       </script></body></html>`,
     );
     let executablePath = puppeteer.executablePath();
@@ -128,6 +129,7 @@ export async function startHarness({
         let readFailure = null;
         let nextReadGate = null;
         let sendGate = null;
+        const sendObserved = deferred();
         const gates = [];
         const posts = [],
           reads = [],
@@ -226,7 +228,7 @@ export async function startHarness({
                 }
                 assert.equal(
                   url.pathname,
-                  `/api/outlook-calendar/schedules/${current.scheduleId}/panel-invitation`,
+                  `/api/outlook-calendar/schedules/${current.scheduleId}/${candidateOnly ? "invitation" : "panel-invitation"}`,
                   "Unexpected API request",
                 );
                 if (request.method() === "GET") {
@@ -253,11 +255,14 @@ export async function startHarness({
                   {
                     confirm: true,
                     expectedVersion: current.version,
-                    expectedApprovalToken: current.approvalToken,
+                    ...(candidateOnly
+                      ? { expectedRecipientEmail: current.recipientEmail }
+                      : { expectedApprovalToken: current.approvalToken }),
                   },
                   "Send must use exactly the newly reviewed approval",
                 );
                 posts.push(clone(body));
+                sendObserved.resolve();
                 assert.equal(posts.length, 1, "Duplicate send blocked");
                 current = {
                   ...current,
@@ -271,6 +276,12 @@ export async function startHarness({
                   return await reply({ ...current, approvalToken: "e".repeat(64) });
                 if (outcome === "roster_mismatch")
                   return await reply({ ...current, panelRecipients: [] });
+                if (outcome === "recipient_mismatch")
+                  return await reply({ ...current, recipientEmail: "unexpected@example.invalid" });
+                if (outcome === "organizer_mismatch")
+                  return await reply({ ...current, organizerEmail: "unexpected@example.invalid" });
+                if (outcome === "version_mismatch")
+                  return await reply({ ...current, version: `v1_${"f".repeat(64)}` });
                 if (outcome === "not_accepted") {
                   current = { ...current, status: "needs_review", acceptedAt: null };
                 }
@@ -355,6 +366,9 @@ export async function startHarness({
             const gate = hold();
             sendGate = gate;
             return gate.resolve;
+          },
+          waitForSend() {
+            return sendObserved.promise;
           },
           async switchActor(next) {
             currentActor = clone(next);

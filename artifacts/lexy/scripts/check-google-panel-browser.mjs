@@ -7,6 +7,7 @@ import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import puppeteer from "puppeteer";
+import { nativePanelScenarios } from "./panel-invitation-browser/native-panel-scenarios.mjs";
 
 // Real components + AuthProvider + generated client against intercepted synthetic responses.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -118,7 +119,18 @@ const browser = await puppeteer.launch({
   args: ["--no-sandbox", "--disable-setuid-sandbox"],
 });
 
-async function open({ width = 1100, user = staff, consent, mem, find, saved, put, outlook } = {}) {
+async function open({
+  width = 1100,
+  user = staff,
+  consent,
+  mem,
+  find,
+  saved,
+  put,
+  outlook,
+  hours,
+  reschedule,
+} = {}) {
   const ctx = await browser.createBrowserContext();
   const page = await ctx.newPage();
   await page.setViewport({ width, height: 900 });
@@ -146,6 +158,10 @@ async function open({ width = 1100, user = staff, consent, mem, find, saved, put
     current: null,
     olGets: 0,
     olWrites: [],
+    olPuts: [],
+    olCurrent: null,
+    nativeStored: { ...sched, panelRevision: REV },
+    nativeWrites: [],
     puts: [],
     savedGets: 0,
     posts: [],
@@ -156,8 +172,13 @@ async function open({ width = 1100, user = staff, consent, mem, find, saved, put
     violations: [],
     errors: [],
     gate: null,
+    hours: { version: null, timeZone: null, windows: [], preferenceStatus: "unknown" },
+    hourWrites: [],
+    outlookConsent: { enabled: false, grantedAt: null },
   };
   if (outlook) await page.evaluateOnNewDocument(() => (window.__outlook = true));
+  if (hours) await page.evaluateOnNewDocument(() => (window.__hours = true));
+  if (reschedule) await page.evaluateOnNewDocument(() => (window.__reschedule = true));
   page.on("pageerror", (e) => st.errors.push(e.message));
   await page.setRequestInterception(true);
   page.on("request", async (req) => {
@@ -173,6 +194,30 @@ async function open({ width = 1100, user = staff, consent, mem, find, saved, put
         return await req.respond({ status: 200, contentType: "text/html", body: html });
       if (url.pathname === "/api/auth/me")
         return st.user ? await json(st.user) : await json({}, 401);
+      if (hours && url.pathname === "/api/outlook-calendar/working-hours") {
+        if (req.method() === "GET") return await json(st.hours);
+        const b = JSON.parse(req.postData());
+        st.hourWrites.push(b);
+        if (st.hourFailure) return await json({ error: "reload required" }, st.hourFailure);
+        assert.equal(b.expectedVersion, st.hours.version);
+        st.hours = {
+          version: st.hours.version === REV ? CONN : REV,
+          timeZone: b.timeZone,
+          windows: b.windows,
+          preferenceStatus: b.timeZone === null ? "no_preference" : "configured",
+        };
+        return await json(st.hours);
+      }
+      if (hours && url.pathname === "/api/outlook-calendar/panel-consent") {
+        if (req.method() === "GET") return await json(st.outlookConsent);
+        const b = JSON.parse(req.postData());
+        st.posts.push(b);
+        st.outlookConsent = {
+          enabled: b.enabled,
+          grantedAt: b.enabled ? new Date().toISOString() : null,
+        };
+        return await json(st.outlookConsent);
+      }
       if (url.pathname === "/api/google-calendar/panel-consent") {
         if (req.method() === "GET") {
           st.consentGets++;
@@ -212,13 +257,32 @@ async function open({ width = 1100, user = staff, consent, mem, find, saved, put
       if (url.pathname === "/api/outlook-calendar/schedules/s1/panel") {
         if (req.method() !== "GET") {
           st.olWrites.push(req.method());
+          st.olPuts.push(JSON.parse(req.postData()));
+          if (st.putGate) await st.putGate;
+          if (st.panelPut) {
+            const r = st.panelPut(st.olPuts.at(-1));
+            return await json(r.body, r.status ?? 200);
+          }
           return await json({ error: "blocked" }, 409);
         }
         st.olGets++;
-        return await json(st.saved(1).body);
+        return await json(st.olCurrent ?? st.saved(1).body);
       }
       if (url.pathname === "/api/outlook-calendar/schedules/s1/panel-members") {
-        return await json(members());
+        st.memGets++;
+        const r = st.mem(st.memGets);
+        return await json(r.body, r.status ?? 200);
+      }
+      if (url.pathname === "/api/coordinator/schedules/s1" && req.method() === "PUT") {
+        const body = JSON.parse(req.postData());
+        st.nativeWrites.push(body);
+        const r = st.nativePut?.(body) ?? {
+          body: { ...st.nativeStored, ...body, status: "pending", version: V2 },
+        };
+        return await json(r.body, r.status ?? 200);
+      }
+      if (url.pathname === "/api/coordinator/schedules" && req.method() === "GET") {
+        return await json([st.nativeStored]);
       }
       if (url.pathname === "/api/google-calendar/schedules/s1/panel-members") {
         st.memGets++;
@@ -246,9 +310,12 @@ async function open({ width = 1100, user = staff, consent, mem, find, saved, put
   });
   await page.goto(`${origin}${entry}`);
   await page.waitForFunction(() => typeof window.mountFixture === "function");
-  await page.evaluate((p) => {
-    window.fx = window.mountFixture(document.getElementById("root"), p);
-  }, sched);
+  await page.evaluate(
+    (p) => {
+      window.fx = window.mountFixture(document.getElementById("root"), p);
+    },
+    reschedule ? st.nativeStored : sched,
+  );
   await page.waitForFunction(
     (id) => document.querySelector('[data-testid="fixture-actor"]')?.textContent === id,
     {},
@@ -279,6 +346,101 @@ async function search(f, ids = ["m1"]) {
 const overflow = (f) => f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
 const scenarios = [
+  ...nativePanelScenarios({ open, click, exists, fault, T, sched, V, V2, members, savedBody }),
+  [
+    "private working hours distinguish unknown, no preference and overnight custom hours",
+    async () => {
+      const f = await open({ hours: true, width: 390 });
+      await f.page.waitForSelector(T("text-hours-saved"));
+      assert.match(await text(f, "text-hours-saved"), /Unknown/);
+      assert.equal(await f.page.$eval(T("radio-hours-default"), (n) => n.checked), false);
+      await click(f, "radio-hours-default");
+      await click(f, "button-hours-save");
+      await f.page.waitForFunction(() =>
+        document
+          .querySelector('[data-testid="text-hours-saved"]')
+          .textContent.includes("explicitly"),
+      );
+      assert.equal(f.st.hourWrites.length, 1);
+      assert.deepEqual(f.st.hourWrites[0], { expectedVersion: null, timeZone: null, windows: [] });
+      await click(f, "radio-hours-custom");
+      await f.page.$eval(T("input-hours-zone"), (n) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+        setter.call(n, "America/New_York");
+        n.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click(f, "button-hours-add-6");
+      await f.page.select(T("select-hours-start-6-0"), "22:00");
+      await f.page.select(T("select-hours-end-6-0"), "24:00");
+      await click(f, "button-hours-add-0");
+      await f.page.select(T("select-hours-start-0-0"), "00:00");
+      await f.page.select(T("select-hours-end-0-0"), "02:00");
+      await click(f, "button-hours-save");
+      await f.page.waitForFunction(() =>
+        document
+          .querySelector('[data-testid="text-hours-saved"]')
+          .textContent.includes("America/New_York"),
+      );
+      assert.deepEqual(f.st.hourWrites[1], {
+        expectedVersion: REV,
+        timeZone: "America/New_York",
+        windows: [
+          { day: 0, start: "00:00", end: "02:00" },
+          { day: 6, start: "22:00", end: "24:00" },
+        ],
+      });
+      assert.deepEqual(f.st.posts, [], "saving preferences must never enable sharing");
+      await click(f, "button-panel-toggle");
+      await f.page.waitForFunction(() =>
+        document.querySelector('[data-testid="status-panel-consent"]').textContent.includes("on"),
+      );
+      await click(f, "button-panel-toggle");
+      await f.page.waitForFunction(() =>
+        document.querySelector('[data-testid="status-panel-consent"]').textContent.includes("off"),
+      );
+      assert.equal(f.st.hourWrites.length, 2, "withdrawal must preserve preferences");
+      assert.match(await text(f, "text-hours-saved"), /America\/New_York/);
+      assert.equal(await overflow(f), true);
+      fault(f);
+      return f;
+    },
+  ],
+  [
+    "private working hours preserve the draft on stale saves and isolate another staff account",
+    async () => {
+      const f = await open({ hours: true });
+      await f.page.waitForSelector(T("text-hours-saved"));
+      f.st.hourFailure = 409;
+      await click(f, "radio-hours-custom");
+      await click(f, "button-hours-add-1");
+      await click(f, "button-hours-save");
+      await f.page.waitForSelector(T("button-hours-reload"));
+      assert.equal(f.st.hourWrites.length, 1);
+      assert.equal(await exists(f, "select-hours-start-1-0"), true);
+      assert.equal(await f.page.$eval(T("button-hours-save"), (n) => n.disabled), true);
+      f.st.hourFailure = null;
+      await click(f, "button-hours-reload");
+      await f.page.waitForFunction(
+        () => !document.querySelector('[data-testid="button-hours-reload"]'),
+      );
+      assert.match(await text(f, "text-hours-saved"), /Unknown/);
+      f.st.hours = {
+        version: CONN,
+        timeZone: "Pacific/Auckland",
+        windows: [],
+        preferenceStatus: "configured",
+      };
+      await f.actor({ ...staff, id: "u2" });
+      await f.page.waitForFunction(() =>
+        document
+          .querySelector('[data-testid="text-hours-saved"]')
+          ?.textContent.includes("Pacific/Auckland"),
+      );
+      assert.equal(await exists(f, "select-hours-start-1-0"), false);
+      fault(f);
+      return f;
+    },
+  ],
   [
     "consent grant requires acknowledgment and confirmShare",
     async () => {
@@ -902,8 +1064,9 @@ const scenarios = [
   ],
 ];
 
-const only = process.argv[2];
+const only = process.argv.slice(2).find((arg) => arg !== "--");
 const selected = only ? scenarios.filter(([n]) => n.includes(only)) : scenarios;
+assert.ok(selected.length, "No panel browser scenarios matched the filter");
 let passed = 0,
   failed = 0;
 try {

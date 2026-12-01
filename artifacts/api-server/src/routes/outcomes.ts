@@ -39,6 +39,7 @@ import { logger } from "../lib/logger";
 import { logCandidateEvent, actorTypeFromRole } from "../lib/candidate-event-logger.js";
 import { recordOutcome } from "../lib/intelligence.js";
 import { changeCandidateStage } from "../lib/change-candidate-stage.js";
+import { atsStageOwnershipConflict } from "../lib/ats-stage-owner.js";
 import { PULSE_QUESTIONS } from "../lib/post-hire-pulse-scheduler.js";
 import { createFeeLineItemIfEligible } from "../lib/fee-ledger.js";
 
@@ -210,6 +211,8 @@ router.put("/outcomes/:applicationId/extend-offer", resolveUser, validate({ body
     logger.info({ applicationId: app.id, candidateId: app.candidateId }, "Offer extended → stage: offer_extended");
     res.json({ ok: true, stage: "offer_extended", outcome });
   } catch (err) {
+    const conflict = atsStageOwnershipConflict(err);
+    if (conflict) { res.status(409).json({ error: conflict.message, code: conflict.code }); return; }
     logger.error({ err }, "Failed to extend offer");
     res.status(500).json({ error: "Failed to extend offer" });
   }
@@ -285,6 +288,8 @@ router.put("/outcomes/:applicationId/accept-offer", resolveUser, validate({ body
     logger.info({ applicationId: app.id }, "Offer accepted → stage: offer_accepted");
     res.json({ ok: true, stage: "offer_accepted", outcome });
   } catch (err) {
+    const conflict = atsStageOwnershipConflict(err);
+    if (conflict) { res.status(409).json({ error: conflict.message, code: conflict.code }); return; }
     logger.error({ err }, "Failed to accept offer");
     res.status(500).json({ error: "Failed to accept offer" });
   }
@@ -342,6 +347,8 @@ router.put("/outcomes/:applicationId/decline-offer", resolveUser, validate({ bod
     logger.info({ applicationId: app.id }, "Offer declined → stage: offer_declined");
     res.json({ ok: true, stage: "offer_declined", outcome });
   } catch (err) {
+    const conflict = atsStageOwnershipConflict(err);
+    if (conflict) { res.status(409).json({ error: conflict.message, code: conflict.code }); return; }
     logger.error({ err }, "Failed to decline offer");
     res.status(500).json({ error: "Failed to decline offer" });
   }
@@ -404,6 +411,8 @@ router.put("/outcomes/:applicationId/hire", resolveUser, validate({ body: z.obje
     logger.info({ applicationId: app.id }, "Candidate hired → stage: hired");
     res.json({ ok: true, stage: "hired", outcome });
   } catch (err) {
+    const conflict = atsStageOwnershipConflict(err);
+    if (conflict) { res.status(409).json({ error: conflict.message, code: conflict.code }); return; }
     logger.error({ err }, "Failed to mark hired");
     res.status(500).json({ error: "Failed to mark hired" });
   }
@@ -457,6 +466,8 @@ router.put("/outcomes/:applicationId/start", resolveUser, validate({ body: z.obj
     logger.info({ applicationId: app.id }, "Candidate started → stage: started");
     res.json({ ok: true, stage: "started", outcome });
   } catch (err) {
+    const conflict = atsStageOwnershipConflict(err);
+    if (conflict) { res.status(409).json({ error: conflict.message, code: conflict.code }); return; }
     logger.error({ err }, "Failed to mark started");
     res.status(500).json({ error: "Failed to mark started" });
   }

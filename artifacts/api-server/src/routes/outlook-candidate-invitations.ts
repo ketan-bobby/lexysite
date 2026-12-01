@@ -8,8 +8,10 @@ import {
   applicationsTable,
   jobsTable,
   candidatesTable,
+  usersTable,
   interviewSchedulePanelsTable,
   interviewCalendarInvitationAttemptsTable as attempts,
+  jobRecruitersTable,
 } from "@workspace/db";
 import { getAuthUserId } from "../lib/auth-token";
 import { calendarStaff } from "../lib/calendar-staff";
@@ -24,6 +26,9 @@ import {
 } from "../lib/outlook-candidate-invitation";
 import { visibleSchedule } from "./outlook-calendar";
 import { storage as panelStorage } from "../lib/calendar-panel-access";
+import { assertPanelCandidateConsent as assertCandidateConsent } from "../lib/outlook-panel-candidate-consent";
+import { withCalendarSyncLock } from "../lib/outlook-calendar-sync";
+import { assertNoZoomMeeting } from "../lib/calendar-zoom-exclusion";
 
 type Staff = Awaited<ReturnType<typeof calendarStaff>>;
 type Visible = Awaited<ReturnType<typeof visibleSchedule>>;
@@ -39,17 +44,18 @@ const requestSchema = z.strictObject({
 function noSend(message: string, code = "invitation_needs_review") {
   return new CalendarError(409, code, message);
 }
-export function eligible(row: Visible) {
+export function eligible(row: Visible, allowRescheduled = false) {
   const { schedule, job, candidate } = row;
   if (
-    schedule.status !== "confirmed" ||
+    (schedule.status !== "confirmed" && !(allowRescheduled && schedule.status === "rescheduled")) ||
     schedule.type === "ai_interview" ||
     schedule.scheduledAt.getTime() <= Date.now() ||
     schedule.durationMinutes < 5 ||
     schedule.durationMinutes > 480 ||
     !isJobApproved(job.status) ||
     candidate.dataErasedAt ||
-    candidate.doNotContact
+    candidate.doNotContact ||
+    ["rejected", "withdrawn", "hired", "started"].includes(row.application.stage)
   )
     throw noSend(
       "This confirmed interview is no longer eligible for a candidate calendar invitation.",
@@ -135,7 +141,14 @@ export async function readAttempt(tx: Tx, scheduleId: string) {
 
 // Revalidation runs after acquiring all parent locks, including the candidate
 // privacy row. The caller's previously authorized scope is checked again.
-export async function lockCurrent(tx: Tx, caller: Staff, row: Visible, allowCancelled = false) {
+export async function lockCurrent(
+  tx: Tx,
+  caller: Staff,
+  row: Visible,
+  allowCancelled = false,
+  allowRescheduled = false,
+  checkEligibility: typeof eligible = eligible,
+) {
   const [locked] = await tx
     .select()
     .from(interviewSchedulesTable)
@@ -155,13 +168,29 @@ export async function lockCurrent(tx: Tx, caller: Staff, row: Visible, allowCanc
     .where(eq(candidatesTable.id, app.candidateId))
     .for("share");
   if (!job || !candidate) throw noSend("The interview owner changed. Reload before sending.");
-  const current = await visibleSchedule(caller, row.schedule.id);
+  // Reload authority after the schedule lock wait. Keep staff status and
+  // existing requisition assignments stable through the bounded provider write.
+  await tx
+    .select({ id: usersTable.id })
+    .from(usersTable)
+    .where(eq(usersTable.id, caller.id))
+    .for("share");
+  const fresh = await calendarStaff(caller.id, tx);
+  if (fresh.role !== caller.role || fresh.tenantId !== caller.tenantId)
+    throw noSend("Your staff permissions changed. Reload before continuing.");
+  await tx
+    .select()
+    .from(jobRecruitersTable)
+    .where(eq(jobRecruitersTable.jobId, job.id))
+    .for("share");
+  const current = await visibleSchedule(fresh, row.schedule.id, false, tx);
   // Google cancellation may follow a native cancellation; every other safety
   // check is unchanged. Existing callers retain the confirmed-only default.
-  eligible(
+  checkEligibility(
     allowCancelled && current.schedule.status === "cancelled"
       ? { ...current, schedule: { ...current.schedule, status: "confirmed" } }
       : current,
+    allowRescheduled,
   );
   if (
     scheduleVersion(current.schedule) !== scheduleVersion(row.schedule) ||
@@ -180,7 +209,12 @@ router.get("/outlook-calendar/schedules/:scheduleId/invitation", async (req, res
     const row = await visibleSchedule(caller, String(req.params.scheduleId));
     const attempt = await dbAdmin.transaction(async (tx) => {
       await requireAttemptStorage(tx);
-      return readAttempt(tx, row.schedule.id);
+      const stored = await readAttempt(tx, row.schedule.id);
+      if (!stored) {
+        const current = await lockCurrent(tx, caller, row);
+        await assertCandidateConsent(tx, current);
+      }
+      return stored;
     });
     if (
       !attempt ||
@@ -250,123 +284,133 @@ router.post("/outlook-calendar/schedules/:scheduleId/invitation", async (req, re
   try {
     const input = requestSchema.parse(req.body);
     const caller = await calendarStaff(getAuthUserId(req));
-    const row = await visibleSchedule(caller, String(req.params.scheduleId));
-    eligible(row);
-    if (row.schedule.panelRevision) {
-      await dbAdmin.transaction(async (tx) => {
-        await panelStorage(tx, "interview_schedule_panels");
-        const [panel] = await tx
-          .select()
-          .from(interviewSchedulePanelsTable)
-          .where(eq(interviewSchedulePanelsTable.scheduleId, row.schedule.id));
-        if (
-          !panel ||
-          panel.revision !== row.schedule.panelRevision ||
-          !Array.isArray(panel.members) ||
-          panel.members.length
-        )
-          throw noSend(
-            "This interview has a saved panel. Use Review panel invitation instead of the candidate-only invitation.",
-          );
-      });
-    }
-    if (
-      scheduleVersion(row.schedule) !== input.expectedVersion ||
-      row.candidate.email.trim().toLowerCase() !== input.expectedRecipientEmail.trim().toLowerCase()
-    )
-      throw noSend(
-        "The interview time or recipient changed. Reload before sending.",
-        "invitation_changed",
-      );
-    await dbAdmin.transaction((tx) => requireAttemptStorage(tx));
-    // Calendar consent and a read-only Graph preflight happen before recording
-    // the send intent. Once an intent exists, never create another automatically.
-    const graph = await outlookCalendarRequest(caller.id);
-    const binding = scheduleBinding(row.schedule.tenantId, row.schedule.id);
-    const existing = await linkedCalendarEvent(graph, binding);
-    if (existing?.attendees?.length)
-      throw noSend(
-        "An Outlook meeting already has guests. Review it before sending another invitation.",
-      );
-    const intent = await dbAdmin.transaction(async (tx) => {
-      const current = await lockCurrent(tx, caller, row);
-      const prior = await readAttempt(tx, current.schedule.id);
-      if (prior) {
-        if (prior.status === "accepted" && matches(current, prior)) return prior;
-        throw noSend("A previous Outlook invitation attempt needs review. Do not send again.");
+    // Share the organizer's hold/sync lock before taking schedule locks. A
+    // simultaneous personal-hold action must not create a second bound event.
+    await withCalendarSyncLock(caller.id, async () => {
+      const row = await visibleSchedule(caller, String(req.params.scheduleId));
+      eligible(row);
+      if (row.schedule.panelRevision) {
+        await dbAdmin.transaction(async (tx) => {
+          await panelStorage(tx, "interview_schedule_panels");
+          const [panel] = await tx
+            .select()
+            .from(interviewSchedulePanelsTable)
+            .where(eq(interviewSchedulePanelsTable.scheduleId, row.schedule.id));
+          if (
+            !panel ||
+            panel.revision !== row.schedule.panelRevision ||
+            !Array.isArray(panel.members) ||
+            panel.members.length
+          )
+            throw noSend(
+              "This interview has a saved panel. Use Review panel invitation instead of the candidate-only invitation.",
+            );
+        });
       }
-      const [saved] = await tx
-        .insert(attempts)
-        .values({
-          scheduleId: current.schedule.id,
-          applicationId: current.application.id,
-          candidateId: current.candidate.id,
-          organizerId: caller.id,
-          recipientHash: invitationRecipientHash(current.candidate.email),
-          scheduleVersion: scheduleVersion(current.schedule),
-          transactionId: randomUUID(),
-          status: "attempted",
-          attemptedAt: new Date(),
-        })
-        .returning();
-      return saved;
-    });
-    if (intent.status === "accepted") {
-      res.json(view(row, intent));
-      return;
-    }
-    // Hold the schedule and privacy rows across the bounded external request.
-    // A crash or uncertain provider response leaves the committed intent for
-    // human reconciliation; it never creates a retryable pending send.
-    const accepted = await dbAdmin.transaction(async (tx) => {
-      const current = await lockCurrent(tx, caller, row);
-      const stored = await readAttempt(tx, row.schedule.id);
       if (
-        !stored ||
-        stored.transactionId !== intent.transactionId ||
-        stored.status !== "attempted" ||
-        !matches(current, stored)
+        scheduleVersion(row.schedule) !== input.expectedVersion ||
+        row.candidate.email.trim().toLowerCase() !==
+          input.expectedRecipientEmail.trim().toLowerCase()
       )
-        throw noSend("The invitation changed before Outlook could be contacted.");
-      const remote = await linkedCalendarEvent(graph, binding);
-      const start = current.schedule.scheduledAt.toISOString();
-      const end = new Date(
-        current.schedule.scheduledAt.getTime() + current.schedule.durationMinutes * 60000,
-      ).toISOString();
-      const event = await sendCandidateCalendarInvitation(
-        graph,
-        {
-          scheduleId: current.schedule.id,
-          tenantId: current.schedule.tenantId,
-          jobTitle: current.job.title,
-          candidateEmail: current.candidate.email,
-          start,
-          end,
-          transactionId: stored.transactionId,
-        },
-        remote,
-      );
-      const [saved] = await tx
-        .update(attempts)
-        .set({
-          status: "accepted",
-          acceptedAt: new Date(),
-          eventId: event.id,
-        })
-        .where(
-          and(
-            eq(attempts.scheduleId, row.schedule.id),
-            eq(attempts.transactionId, stored.transactionId),
-          ),
-        )
-        .returning();
-      if (!saved)
         throw noSend(
-          "Outlook may have accepted the invitation. Review it before doing anything else.",
+          "The interview time or recipient changed. Reload before sending.",
+          "invitation_changed",
         );
-      return saved;
+      await dbAdmin.transaction((tx) => requireAttemptStorage(tx));
+      // Calendar consent and a read-only Graph preflight happen before recording
+      // the send intent. Once an intent exists, never create another automatically.
+      const graph = await outlookCalendarRequest(caller.id);
+      const binding = scheduleBinding(row.schedule.tenantId, row.schedule.id);
+      const existing = await linkedCalendarEvent(graph, binding);
+      if (existing)
+        throw noSend(
+          "An Outlook event already exists for this interview. Review it in Outlook first. Private holds are never converted into candidate invitations.",
+        );
+      const intent = await dbAdmin.transaction(async (tx) => {
+        const current = await lockCurrent(tx, caller, row);
+        await assertCandidateConsent(tx, current);
+        const prior = await readAttempt(tx, current.schedule.id);
+        if (prior) {
+          if (prior.status === "accepted" && matches(current, prior)) return prior;
+          throw noSend("A previous Outlook invitation attempt needs review. Do not send again.");
+        }
+        await assertNoZoomMeeting(tx, current.schedule.id);
+        const [saved] = await tx
+          .insert(attempts)
+          .values({
+            scheduleId: current.schedule.id,
+            applicationId: current.application.id,
+            candidateId: current.candidate.id,
+            organizerId: caller.id,
+            recipientHash: invitationRecipientHash(current.candidate.email),
+            scheduleVersion: scheduleVersion(current.schedule),
+            transactionId: randomUUID(),
+            status: "attempted",
+            attemptedAt: new Date(),
+          })
+          .returning();
+        return saved;
+      });
+      if (intent.status === "accepted") {
+        res.json(view(row, intent));
+        return;
+      }
+      // Hold the schedule and privacy rows across the bounded external request.
+      // A crash or uncertain provider response leaves the committed intent for
+      // human reconciliation; it never creates a retryable pending send.
+      const accepted = await dbAdmin.transaction(async (tx) => {
+        const current = await lockCurrent(tx, caller, row);
+        await assertCandidateConsent(tx, current);
+        const stored = await readAttempt(tx, row.schedule.id);
+        if (
+          !stored ||
+          stored.transactionId !== intent.transactionId ||
+          stored.status !== "attempted" ||
+          !matches(current, stored)
+        )
+          throw noSend("The invitation changed before Outlook could be contacted.");
+        // Consent may have changed since preflight; never reuse its old client.
+        const currentGraph = await outlookCalendarRequest(caller.id);
+        const remote = await linkedCalendarEvent(currentGraph, binding);
+        const start = current.schedule.scheduledAt.toISOString();
+        const end = new Date(
+          current.schedule.scheduledAt.getTime() + current.schedule.durationMinutes * 60000,
+        ).toISOString();
+        const event = await sendCandidateCalendarInvitation(
+          currentGraph,
+          {
+            scheduleId: current.schedule.id,
+            tenantId: current.schedule.tenantId,
+            jobTitle: current.job.title,
+            candidateEmail: current.candidate.email,
+            start,
+            end,
+            transactionId: stored.transactionId,
+          },
+          remote,
+        );
+        const [saved] = await tx
+          .update(attempts)
+          .set({
+            status: "accepted",
+            acceptedAt: new Date(),
+            eventId: event.id,
+          })
+          .where(
+            and(
+              eq(attempts.scheduleId, row.schedule.id),
+              eq(attempts.transactionId, stored.transactionId),
+            ),
+          )
+          .returning();
+        if (!saved)
+          throw noSend(
+            "Outlook may have accepted the invitation. Review it before doing anything else.",
+          );
+        return saved;
+      });
+      res.json(view(row, accepted));
     });
-    res.json(view(row, accepted));
   } catch (error) {
     inviteError(error, res, next);
   }

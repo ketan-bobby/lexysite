@@ -7,6 +7,7 @@ import {
   googleInvitationSnapshot,
 } from "./google-invitation-identity";
 import type { GoogleInvitationReview } from "./google-invitation-store";
+import { scheduleVersion } from "./coordinator-schedule-version";
 
 function fixture() {
   const f = operationFixture();
@@ -145,7 +146,6 @@ test("a provider-accepted current Google panel receipt can authorize its origina
 test("Panel recording authority follows an accepted reschedule and never a pending or cancelled change", async () => {
   for (const mode of ["accepted", "pending", "cancelled"]) {
     const f = operationFixture(mode === "cancelled", true);
-    f.panel();
     f.mutate((r) => {
       r.connection!.connectedAt = new Date();
     });
@@ -153,6 +153,18 @@ test("Panel recording authority follows an accepted reschedule and never a pendi
     if (mode === "pending") f.lose();
     const result = await f.service.apply(actor, "fixture-schedule", input);
     assert.equal(result.status, mode === "pending" ? "needs_review" : "accepted");
+    // Historical panel receipts remain readable, but the current operation
+    // service deliberately cannot approve or mutate panels.
+    f.panel();
+    f.mutate((r) => {
+      const op = r.attempt!.googleSnapshot!.operations!.at(-1)!;
+      op.nativeVersion = scheduleVersion(r.context.schedule);
+      op.targetSnapshotHash = googleInvitationSnapshot(r, actor);
+      r.attempt!.googleSnapshot!.candidateSnapshotHash = googleCandidateInvitationSnapshot(
+        r,
+        actor,
+      );
+    });
     if (mode === "accepted") {
       const proof = verifyNativeMeetReceipt(f.state, recordingActor, config.fingerprint);
       assert.equal(

@@ -54,8 +54,30 @@ test("submission respects supported roles, creator rule and review state", () =>
   assert.equal(canSubmitWorkOrder(job, null), false);
 });
 
-test("creator never sees self-approval even after submitting", () => {
-  for (const role of ["tenant_admin", "platform_admin", "recruiter_admin", "hiring_manager"]) {
+test("tenant admin can approve their own pending work order", () => {
+  assert.equal(
+    canApproveWorkOrder(
+      { ...pendingRecruiterJob, createdById: "admin", createdByRole: "tenant_admin" },
+      { id: "admin", role: "tenant_admin" },
+    ),
+    true,
+  );
+  for (const status of ["draft", "active", "published", "paused", "closed", "rejected"]) {
+    assert.equal(
+      canApproveWorkOrder({ status, createdById: "admin" }, { id: "admin", role: "tenant_admin" }),
+      false,
+    );
+  }
+});
+
+test("other roles still cannot approve work orders they created", () => {
+  for (const role of [
+    "platform_admin",
+    "recruiter_admin",
+    "hiring_manager",
+    "recruiter",
+    "candidate",
+  ]) {
     assert.equal(
       canApproveWorkOrder({ ...pendingRecruiterJob, createdById: "hm-1" }, { id: "hm-1", role }),
       false,

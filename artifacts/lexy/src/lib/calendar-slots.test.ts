@@ -4,6 +4,7 @@ import {
   availableInterviewSlots,
   localScheduleFields,
   localWorkWindow,
+  localPanelWindow,
   scheduleDraftInstant,
   validateAvailability,
 } from "./calendar-slots";
@@ -99,5 +100,43 @@ test("selected slot retains its exact instant, including an ambiguous daylight-s
     assert.equal(fields.time, "01:30");
     assert.throws(() => localWorkWindow("2030-03-10", "02:30", "04:00"));
     assert.throws(() => scheduleDraftInstant("2030-03-10", "02:30"));
+  }
+});
+
+test("panel windows cross midnight and month/year boundaries without changing single-calendar windows", () => {
+  const window = localPanelWindow("2030-12-31", "22:00", "02:00");
+  assert.deepEqual(localScheduleFields(window.end), { date: "2031-01-01", time: "02:00" });
+  assert.deepEqual(localScheduleFields(window.start), { date: "2030-12-31", time: "22:00" });
+  assert.throws(() => localWorkWindow("2030-12-31", "22:00", "02:00"));
+  for (const [day, a, b] of [
+    ["2030-02-30", "22:00", "02:00"],
+    ["2030-12-31", "09:00", "09:00"],
+    ["2030-12-31", "24:00", "02:00"],
+  ])
+    assert.throws(() => localPanelWindow(day, a, b));
+});
+
+test("panel boundaries reject DST gaps and folds but permit searching across transitions", () => {
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    for (const [day, a, b] of [
+      ["2027-03-14", "02:30", "04:00"],
+      ["2027-03-13", "22:00", "02:30"],
+      ["2027-11-07", "01:30", "04:00"],
+      ["2027-11-06", "22:00", "01:30"],
+    ])
+      assert.throws(() => localPanelWindow(day, a, b));
+    const spring = localPanelWindow("2027-03-13", "22:00", "04:00");
+    assert.equal(Date.parse(spring.end) - Date.parse(spring.start), 5 * 3600000);
+    const fall = localPanelWindow("2027-11-06", "22:00", "04:00");
+    assert.equal(Date.parse(fall.end) - Date.parse(fall.start), 7 * 3600000);
+    // The end clock was nonexistent on the start date, but is valid the next day.
+    assert.doesNotThrow(() => localPanelWindow("2027-03-14", "22:00", "02:30"));
+    process.env.TZ = "Australia/Lord_Howe";
+    assert.throws(() => localPanelWindow("2027-04-04", "01:45", "04:00"));
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
   }
 });

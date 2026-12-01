@@ -18,6 +18,7 @@ import {
   candidateTimeVersion,
   CandidateConfirmationError,
 } from "../lib/candidate-schedule-confirmation";
+import { claimBookingAvailability } from "../lib/interview-booking-availability";
 
 const router = Router();
 const input = z
@@ -40,7 +41,12 @@ router.post("/portal/interview-schedules/:scheduleId/confirmation", async (req, 
     const result = await dbAdmin.transaction(async (tx) => {
       // Candidate self-ownership is independent of employer tenant membership.
       const [row] = await tx
-        .select({ schedule: interviewSchedulesTable, jobStatus: jobsTable.status })
+        .select({
+          schedule: interviewSchedulesTable,
+          jobStatus: jobsTable.status,
+          jobId: jobsTable.id,
+          jobTenantId: jobsTable.tenantId,
+        })
         .from(interviewSchedulesTable)
         .innerJoin(
           applicationsTable,
@@ -67,6 +73,19 @@ router.post("/portal/interview-schedules/:scheduleId/confirmation", async (req, 
         .limit(1);
       if (!row) throw new CandidateConfirmationError(404, "Interview schedule not found.");
       assertCandidateTimeConfirmation(row.schedule, parsed.data.expectedVersion, row.jobStatus);
+      // Keep the original full snapshot across the lock wait. A private staff
+      // edit must not silently become part of a candidate's in-flight write.
+      const [locked] = await tx
+        .select({ id: interviewSchedulesTable.id })
+        .from(interviewSchedulesTable)
+        .where(scheduleSnapshotPredicate(row.schedule))
+        .for("update");
+      if (!locked)
+        throw new CandidateConfirmationError(
+          409,
+          "This schedule changed. Reload before confirming.",
+        );
+      await claimBookingAvailability(tx, row, row.schedule.scheduledAt.toISOString());
       await assertPanelConfirmation(tx, row.schedule);
       const stillOwned = tx
         .select({ id: applicationsTable.id })

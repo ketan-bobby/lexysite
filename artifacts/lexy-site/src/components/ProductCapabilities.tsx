@@ -76,7 +76,11 @@ const candidateCapabilities: Capability[] = [
   },
 ];
 
-export default function ProductCapabilities({ audience }: { audience: "employers" | "candidates" }) {
+export default function ProductCapabilities({
+  audience,
+}: {
+  audience: "employers" | "candidates";
+}) {
   const employer = audience === "employers";
   const capabilities = employer ? employerCapabilities : candidateCapabilities;
   return (
@@ -87,7 +91,9 @@ export default function ProductCapabilities({ audience }: { audience: "employers
             {employer ? "Across the hiring workflow" : "Across your career journey"}
           </p>
           <h2 className="text-3xl sm:text-4xl font-semibold mb-4">
-            {employer ? "More than sourcing. More than interviews." : "More ways to take your next step."}
+            {employer
+              ? "More than sourcing. More than interviews."
+              : "More ways to take your next step."}
           </h2>
           <p className="text-muted-foreground text-lg max-w-2xl mx-auto">
             {employer

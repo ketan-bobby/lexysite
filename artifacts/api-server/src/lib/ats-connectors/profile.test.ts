@@ -45,3 +45,35 @@ test("candidate profile fails closed on private/contact-restricted identities, m
   assert.throws(() => candidateProfile([], "21", true));
   assert.throws(() => candidateProfile([p, p], "21", true));
 });
+
+test("partial and malformed provider envelopes never become local profiles", () => {
+  for (const payload of [null, {}, { data: [p] }, [null], [p, null], ["invalid"], [{ id: 21 }]]) {
+    assert.throws(() => candidateProfile(payload, "21", false));
+  }
+  const clean = candidateProfile(
+    [
+      {
+        ...p,
+        coaching: "PRIVATE",
+        development: "PRIVATE",
+        isCurrentEmployee: true,
+        discoveryConsent: true,
+        userId: "forged",
+        pool: "platform",
+      },
+    ],
+    "21",
+    true,
+  );
+  assert.equal(JSON.stringify(clean).includes("PRIVATE"), false);
+  for (const key of [
+    "isCurrentEmployee",
+    "discoveryConsent",
+    "userId",
+    "pool",
+    "coaching",
+    "development",
+  ]) {
+    assert.equal(Object.hasOwn(clean, key), false);
+  }
+});

@@ -210,11 +210,13 @@ export function SourcingControls({ jobId, state }: { jobId: string; state: JobWo
         review. It uses existing tenant records and skill/title matching, not paid providers or AI
         assessments. No candidate is linked, contacted or advanced. The runner checks the approved
         scope, candidate limit and original runtime deadline. External sourcing is available through
-        the existing Source Candidates action. A separate native SerpAPI-only search port is now
-        connected to these holds for internal testing without a pricing prerequisite. This port
-        returns discovery references and is separate from existing sourcing and interview features.
-        Provider costs remain unknown. Planning allocations are not vendor quotes, payments or
-        guaranteed spending caps.
+        the existing Source Candidates action. Native runs use selected PDL and SerpAPI providers
+        for discovery, then selected EnrichLayer for public work-detail enrichment of saved
+        references. Each request is separately recorded, without automatic retries. Internal testing
+        needs no invoice or verified pricing. This is separate from existing assisted sourcing and
+        interview features; discovery references are not imported or scored candidates. Provider
+        costs remain unknown. Planning allocations are not vendor quotes, payments or guaranteed
+        spending caps.
       </p>
       {view?.externalDispatch && (
         <div
@@ -230,7 +232,8 @@ export function SourcingControls({ jobId, state }: { jobId: string; state: JobWo
             .map((p) => (
               <p key={p.provider} data-testid={`native-provider-${p.provider}`}>
                 {p.provider === "pdl" ? "PDL" : p.provider === "serp" ? "SerpAPI" : "EnrichLayer"}:{" "}
-                {p.available ? "available" : p.note}
+                {p.kind === "enrichment" ? "enrichment" : "discovery"} ·{" "}
+                {p.available ? `available · ${p.note}` : p.note}
               </p>
             ))}
           {view.externalDispatch.blockers.map((reason) => (

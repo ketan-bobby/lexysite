@@ -3,7 +3,7 @@
  * Every table is private to this process; the egress preload denies providers.
  * This proves review/control plumbing, not live sourcing or identity verification.
  */
-import { after, before, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
@@ -17,6 +17,7 @@ import {
   type IsolationCase,
 } from "../test-fixtures/workflow-isolation-checks";
 import type { WorkflowActionContext } from "../lib/workflow-execution";
+import { registerFollowUpAcceptance } from "../test-fixtures/workflow-follow-up-acceptance";
 
 let fixture: Awaited<ReturnType<typeof createTransactionalDb>>;
 let server: Server;
@@ -64,6 +65,8 @@ before(async () => {
     tables.outreachEnrollmentsTable,
     tables.outreachSequenceStepsTable,
     tables.outreachStepMessagesTable,
+    tables.outreachRepliesTable,
+    tables.nurturePoolTable,
     tables.interviewPlansTable,
     tables.interviewSessionsTable,
     tables.interviewSummariesTable,
@@ -1064,6 +1067,368 @@ test("identity completion: manual notes and inconsistent verified labels cannot 
   assert.equal((await complete()).status, 200);
 });
 
+async function reviewedIdentityCase() {
+  const c = await pilotCase();
+  await screen(c);
+  assert.equal((await review(c, "screening")).status, 200);
+  return c;
+}
+
+test("identity permit rejects manual screening notes, deleted or changed sources and missing review audit", async () => {
+  const manual = await pilotCase();
+  let wf = await current(manual);
+  assert.equal(
+    (
+      await post(manual, `candidate-workflows/${manual.workflowId}/evidence`, {
+        idempotencyKey: randomUUID(),
+        expectedRevision: wf.revision,
+        stepKey: "screening",
+        status: "completed",
+        evidence: "SYNTHETIC FIXTURE SETUP ONLY — not a saved screening assessment.",
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await pilotControl(manual, "activate", { stepKey: "verification" })).status, 409);
+  for (const change of ["delete", "score", "audit"] as const) {
+    const c = await reviewedIdentityCase();
+    if (change === "delete")
+      await fixture.db
+        .delete(tables.resumeScreensTable)
+        .where(eq(tables.resumeScreensTable.candidateId, c.candidateId));
+    else if (change === "score")
+      await fixture.db
+        .update(tables.resumeScreensTable)
+        .set({ screeningScore: 42 })
+        .where(eq(tables.resumeScreensTable.candidateId, c.candidateId));
+    else
+      await fixture.db
+        .delete(tables.recruitingWorkflowEventsTable)
+        .where(
+          and(
+            eq(tables.recruitingWorkflowEventsTable.workflowId, c.workflowId),
+            eq(tables.recruitingWorkflowEventsTable.action, "workflow.evidence_recorded"),
+          ),
+        );
+    assert.equal((await pilotControl(c, "activate", { stepKey: "verification" })).status, 409);
+    wf = await current(c);
+    assert.equal(wf.livePilot?.attempted, false);
+  }
+});
+
+test("identity permit rechecks source, staff, approval, recipient and controls before claiming", async () => {
+  for (const change of [
+    "source",
+    "staff",
+    "email",
+    "owner",
+    "existing",
+    "expiry",
+    "approver",
+    "brief",
+    "pause",
+    "cancel",
+    "revoke",
+  ] as const) {
+    const c = await reviewedIdentityCase();
+    assert.equal((await pilotControl(c, "activate", { stepKey: "verification" })).status, 200);
+    const context = await actionContext(c);
+    context.input.stepKey = "verification";
+    let calls = 0;
+    try {
+      await assert.rejects(
+        execution.executeWorkflowAction(context, {
+          mode: "live",
+          prepare: async () => {
+            if (change === "source")
+              await fixture.db
+                .update(tables.resumeScreensTable)
+                .set({ screeningScore: 41 })
+                .where(eq(tables.resumeScreensTable.candidateId, c.candidateId));
+            else if (change === "staff")
+              await fixture.db
+                .update(tables.usersTable)
+                .set({ status: "suspended" })
+                .where(eq(tables.usersTable.id, `pilotstaff-${c.candidateId}`));
+            else if (change === "email")
+              await fixture.db
+                .update(tables.candidatesTable)
+                .set({ email: `changed-${c.candidateId}@example.invalid` })
+                .where(eq(tables.candidatesTable.id, c.candidateId));
+            else if (change === "owner")
+              await fixture.db
+                .update(tables.candidatesTable)
+                .set({ tenantId: foreign })
+                .where(eq(tables.candidatesTable.id, c.candidateId));
+            else if (change === "existing")
+              await fixture.db.insert(tables.verificationRecordsTable).values({
+                tenantId: tenant,
+                candidateId: c.candidateId,
+                status: "flagged",
+                flags: ["Saved evidence appeared during preparation"],
+              });
+            else if (change === "approver")
+              await fixture.db
+                .update(tables.usersTable)
+                .set({ status: "suspended" })
+                .where(eq(tables.usersTable.id, "admin"));
+            else if (change === "expiry") {
+              const [grant] = await fixture.db
+                .select()
+                .from(tables.recruitingWorkflowEventsTable)
+                .where(
+                  and(
+                    eq(tables.recruitingWorkflowEventsTable.workflowId, c.workflowId),
+                    eq(
+                      tables.recruitingWorkflowEventsTable.action,
+                      "workflow.live_screening_pilot",
+                    ),
+                  ),
+                );
+              await fixture.db
+                .update(tables.recruitingWorkflowEventsTable)
+                .set({
+                  note: JSON.stringify({
+                    ...JSON.parse(grant.note!),
+                    expiresAt: new Date(0).toISOString(),
+                  }),
+                })
+                .where(eq(tables.recruitingWorkflowEventsTable.id, grant.id));
+            } else if (change === "brief")
+              await fixture.db
+                .update(tables.jobsTable)
+                .set({ description: "Changed approved brief" })
+                .where(eq(tables.jobsTable.id, c.jobId));
+            else if (change === "revoke")
+              assert.equal(
+                (await pilotControl(c, "revoke", { stepKey: "verification" })).status,
+                200,
+              );
+            else assert.equal((await control(c, change)).status, 200);
+            // Bypass no authority: use the freshest revision to exercise the actual recheck.
+            const [saved] = await fixture.db
+              .select()
+              .from(tables.recruitingWorkflowsTable)
+              .where(eq(tables.recruitingWorkflowsTable.id, c.workflowId));
+            context.input.expectedRevision = saved.revision;
+          },
+          invoke: async () => {
+            calls++;
+          },
+        }),
+      );
+      assert.equal(calls, 0, change);
+      const claims = await fixture.db
+        .select()
+        .from(tables.recruitingWorkflowEventsTable)
+        .where(
+          and(
+            eq(tables.recruitingWorkflowEventsTable.workflowId, c.workflowId),
+            eq(tables.recruitingWorkflowEventsTable.action, "workflow.execution_claimed"),
+          ),
+        );
+      assert.equal(claims.length, 0, change);
+    } finally {
+      await fixture.db
+        .update(tables.usersTable)
+        .set({ status: "active" })
+        .where(eq(tables.usersTable.id, "admin"));
+    }
+  }
+});
+
+test("identity activation preserves canonical legacy and owner-scoped verification evidence", async () => {
+  for (const existing of ["canonical", "record", "foreign_owner"] as const) {
+    const c = await reviewedIdentityCase();
+    const before = await current(c);
+    if (existing === "canonical")
+      await fixture.db
+        .update(tables.candidatesTable)
+        .set({
+          verificationStatus: "verified",
+          verificationResult: { notes: "Prior canonical evidence" },
+        })
+        .where(eq(tables.candidatesTable.id, c.candidateId));
+    else if (existing === "record")
+      await fixture.db.insert(tables.verificationRecordsTable).values({
+        tenantId: tenant,
+        candidateId: c.candidateId,
+        status: "flagged",
+        flags: ["Prior check"],
+      });
+    else
+      await fixture.db
+        .update(tables.candidatesTable)
+        .set({ tenantId: foreign })
+        .where(eq(tables.candidatesTable.id, c.candidateId));
+    if (existing === "foreign_owner") {
+      const { controlWorkflowPilot } = await import("../lib/workflow-live-pilot");
+      await assert.rejects(
+        controlWorkflowPilot(
+          { actorId: "admin", tenantId: tenant, jobId: c.jobId, canApprove: true },
+          c.workflowId,
+          {
+            idempotencyKey: randomUUID(),
+            expectedRevision: before.revision,
+            action: "activate",
+            stepKey: "verification",
+            controlledEmail: `${c.candidateId}@example.invalid`,
+            acknowledgeUnknownCosts: true,
+          },
+          async () => true,
+        ),
+        (error: unknown) => (error as { status: number }).status === 404,
+      );
+    } else {
+      assert.equal((await pilotControl(c, "activate", { stepKey: "verification" })).status, 409);
+    }
+    const claims = await fixture.db
+      .select()
+      .from(tables.recruitingWorkflowEventsTable)
+      .where(
+        and(
+          eq(tables.recruitingWorkflowEventsTable.workflowId, c.workflowId),
+          eq(tables.recruitingWorkflowEventsTable.action, "workflow.execution_claimed"),
+        ),
+      );
+    assert.equal(claims.length, 0);
+  }
+});
+
+test("candidate-login test permission cannot replace active staff binding for identity execution", async () => {
+  const c = await portalRecipientCase(await reviewedIdentityCase());
+  assert.equal((await recipientControl(c, await recipientInput(c))).status, 200);
+  assert.equal((await current(c)).livePilot?.testRecipient?.active, true);
+  assert.equal((await pilotControl(c, "activate", { stepKey: "verification" })).status, 409);
+});
+
+test("isolated native identity acceptance uses one canonical target and keeps all advice out of job-fit", async () => {
+  const { default: OpenAI } = await import("openai");
+  const { orchestrator: agent } = await import("../lib/agents/orchestrator");
+  const internal = agent as unknown as {
+    _feedIntelligence: (...args: unknown[]) => Promise<void>;
+  };
+  const feed = mock.method(internal, "_feedIntelligence", async () => {
+    assert.fail("Identity pilot must not launch legacy scoring");
+  });
+  try {
+    for (const verdict of ["clear", "review", "flag", "no_data"] as const) {
+      const c = await reviewedIdentityCase();
+      assert.equal((await pilotControl(c, "activate", { stepKey: "verification" })).status, 200);
+      const [applicationBefore] = await fixture.db
+        .select()
+        .from(tables.applicationsTable)
+        .where(eq(tables.applicationsTable.id, c.applicationId));
+      const { vendorUsageScope } = await import("../lib/vendor-usage");
+      const provider = mock.method(
+        OpenAI.Chat.Completions.prototype,
+        "create",
+        async (body: any) => {
+          assert.match(body.messages[1].content, /Run digital identity verification/);
+          assert.ok(body.messages[1].content.includes(`${c.candidateId}@example.invalid`));
+          assert.deepEqual(vendorUsageScope.getStore(), {
+            tenantId: tenant,
+            area: `workflow:${c.workflowId}:verification`,
+          });
+          return {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify(
+                    verdict === "no_data"
+                      ? {}
+                      : {
+                          linkedinMatch: "verified",
+                          resumeConsistency: "consistent",
+                          emailValidity: "valid",
+                          profileCompleteness: 100,
+                          overallScore: 100,
+                          riskFlags: verdict === "flag" ? ["Fictional mismatch"] : [],
+                          verdict,
+                          notes:
+                            "Controlled provider response only; not independent identity proof.",
+                        },
+                  ),
+                },
+              },
+            ],
+          };
+        },
+      );
+      try {
+        const input = {
+          jobId: "foreign",
+          candidateId: "foreign",
+          candidateIds: ["foreign"],
+          autoSendOutreach: true,
+        };
+        const bound = await actionContext(c);
+        bound.input.stepKey = "verification";
+        bound.input.payloadHash = fingerprint({ agentId: "verification", input });
+        const run = agent.triggerAgent("verification", input, "user", { workflow: bound });
+        if (verdict === "no_data") await assert.rejects(run, /uncertain|reconciliation/);
+        else assert.equal((await run).status, "completed");
+        // A new request key and refreshed revision still cannot spend twice.
+        bound.input.idempotencyKey = randomUUID();
+        await assert.rejects(
+          agent.triggerAgent("verification", input, "user", { workflow: bound }),
+        );
+        assert.equal(provider.mock.callCount(), 1);
+        const wf = await current(c);
+        assert.equal(wf.livePilot?.attempted, true);
+        assert.ok(wf.steps.slice(1).every((s) => s.status === "pending"));
+        const [candidate] = await fixture.db
+          .select()
+          .from(tables.candidatesTable)
+          .where(eq(tables.candidatesTable.id, c.candidateId));
+        const records = await fixture.db
+          .select()
+          .from(tables.verificationRecordsTable)
+          .where(eq(tables.verificationRecordsTable.candidateId, c.candidateId));
+        if (verdict === "no_data") assert.equal(records.length, 0);
+        else {
+          assert.equal(records.length, 1);
+          assert.equal(records[0].status, "pending");
+          assert.equal(records[0].identityVerified, false);
+          assert.equal(candidate.verificationStatus, "pending");
+          assert.equal((candidate.verificationResult as any).overallScore, null);
+          assert.equal((candidate.verificationResult as any).advisory.verdict, verdict);
+          if (verdict === "flag")
+            assert.ok(
+              Array.isArray(records[0].flags) && records[0].flags.includes("Fictional mismatch"),
+            );
+          const evidence = wf.runtimeEvidence?.find((e) => e.stepKey === "verification");
+          assert.equal(evidence?.attentionRequired, true);
+          assert.equal(evidence?.readyForReview, false);
+          assert.notEqual((await review(c, "verification")).status, 200);
+        }
+        const [applicationAfter] = await fixture.db
+          .select()
+          .from(tables.applicationsTable)
+          .where(eq(tables.applicationsTable.id, c.applicationId));
+        assert.equal(applicationAfter.stage, applicationBefore.stage);
+        for (const table of [
+          tables.outreachMessagesTable,
+          tables.interviewSessionsTable,
+          tables.aiJobsTable,
+        ])
+          assert.equal(
+            (await fixture.db.select().from(table).where(eq(table.tenantId, tenant))).filter(
+              (row: any) => row.jobId === c.jobId,
+            ).length,
+            0,
+          );
+        assert.equal((await pilotControl(c, "activate", { stepKey: "engagement" })).status, 409);
+      } finally {
+        provider.mock.restore();
+      }
+    }
+    assert.equal(feed.mock.callCount(), 0);
+  } finally {
+    feed.mock.restore();
+  }
+});
+
 test("identity pilot needs separate approval after source-backed screening and never promotes AI clear to verified", async () => {
   const c = await pilotCase();
   assert.equal((await pilotControl(c, "activate", { stepKey: "verification" })).status, 409);
@@ -1504,8 +1869,16 @@ test("fictional six-step HTTP journey respects source evidence and human authori
         planId: plan.id,
         status: "completed",
         completedAt: new Date(),
+        totalQuestions: 1,
+        answers: [{ answer: "PRIVATE_SYNTHETIC_ANSWER", score: 82 }],
       })
       .returning();
+    const missingAssessment = await current(c);
+    assert.equal(
+      missingAssessment.runtimeEvidence?.find((e) => e.stepKey === "ai_interview")?.readyForReview,
+      false,
+      "Completion without a saved assessment must remain unassessed.",
+    );
     await fixture.db.insert(tables.interviewSummariesTable).values({
       interviewSessionId: session.id,
       overallScore: 82,
@@ -1620,15 +1993,37 @@ test("structured human decisions keep synthetic outcomes isolated and preserve H
   assert.equal(held.steps.at(-1)?.humanDecision?.testOnly, true);
   assert.equal(held.steps.at(-1)?.humanDecision?.outcome, "hold");
   assert.equal(held.steps.at(-1)?.humanDecision?.actorId, "hm");
+  assert.equal(
+    (
+      await post(
+        c,
+        path,
+        {
+          ...hold,
+          idempotencyKey: randomUUID(),
+          expectedRevision: held.revision,
+          decision: "decline",
+          status: "completed",
+        },
+        "hm",
+      )
+    ).status,
+    409,
+    "A recorded Hold can only change through an audited correction",
+  );
+  const correctionPath = `candidate-workflows/${c.workflowId}/decision-correction`;
   const decline = {
-    ...hold,
     idempotencyKey: randomUUID(),
     expectedRevision: held.revision,
-    decision: "decline",
-    status: "completed",
-    evidence: "The synthetic scenario ends here; this is not a real rejection.",
+    outcome: "decline",
+    decisionReason: "The synthetic scenario ends here; this is not a real rejection.",
+    correctionReason: "Human review resolved the earlier synthetic evidence concern.",
   };
-  const responses = await Promise.all([post(c, path, decline, "hm"), post(c, path, decline, "hm")]);
+  assert.equal((await post(c, correctionPath, decline, "recruiter")).status, 403);
+  const responses = await Promise.all([
+    post(c, correctionPath, decline, "hm"),
+    post(c, correctionPath, decline, "hm"),
+  ]);
   assert.ok(responses.every((r) => r.status === 200));
   assert.equal(responses.filter((r) => r.body.replayed).length, 1);
   const final = await current(c);
@@ -1636,6 +2031,8 @@ test("structured human decisions keep synthetic outcomes isolated and preserve H
   assert.equal(final.revision, held.revision + 1);
   assert.equal(final.steps.at(-1)?.humanDecision?.outcome, "decline");
   assert.equal(final.steps.at(-1)?.humanDecision?.testOnly, true);
+  assert.equal(final.steps.at(-1)?.humanDecision?.correctionReason, decline.correctionReason);
+  assert.equal(final.steps.at(-1)?.evidence, held.steps.at(-1)?.evidence);
   assert.deepEqual(final.steps.at(-1)?.humanDecisionHistory, [held.steps.at(-1)?.humanDecision]);
   const [application] = await fixture.db
     .select()
@@ -2441,6 +2838,15 @@ async function followUpInput(c: Case, extra: Record<string, unknown> = {}) {
     ...extra,
   };
 }
+
+registerFollowUpAcceptance({
+  db: () => fixture.db,
+  tenant,
+  foreign,
+  create: followUpCase,
+  current: (c) => current(c as Case),
+  request,
+});
 
 test("follow-ups: scoped HTTP review, exact snapshots, edits revoke approval, and persisted reload", async () => {
   const c = await followUpCase();

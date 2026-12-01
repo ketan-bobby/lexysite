@@ -13,4 +13,7 @@ export type ZoomMeetingReviewView = ZoomMeetingView & {
   accountRevision: string;
   expiresAt: Date;
   approvalToken: string;
+  candidateName: string;
+  candidateEmail: string;
+  attendeeNames: string[];
 };

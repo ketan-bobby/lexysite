@@ -10,10 +10,19 @@ export type UsageScope = {
     | "interview_unclassified"
     | `workflow:${string}:${string}`
     | `activity:${import("./vendor-usage-context").UsageActivity}`;
+  /** Established only after the permanent native request claim commits. */
+  nativeSourcingClaim?: Readonly<{
+    id: string;
+    reservationId: string;
+    requestHash: string;
+    operationKey: string;
+    provider: "serp" | "pdl" | "enrichlayer";
+    attemptToken?: string;
+  }>;
 };
 export const vendorUsageScope = new AsyncLocalStorage<UsageScope>();
 
-export type Attempt = UsageScope & {
+export type Attempt = Omit<UsageScope, "nativeSourcingClaim"> & {
   id: string;
   createdAt?: Date;
   provider: string;
@@ -111,12 +120,28 @@ export async function persistUsageAttempt(
       },
     });
   } else {
+    // Identity and ownership come from the original start, never a late caller.
+    // A final receipt can add observations but cannot rebind an existing attempt.
+    const receipt = { ...attempt.units };
+    for (const key of [
+      "billing_root_id",
+      "billing_country",
+      "billing_plan",
+      "native_claim_id",
+      "native_reservation_id",
+      "native_request_hash",
+      "native_attempt_token",
+      "observed_operation_key",
+    ])
+      delete receipt[key];
     await store
       .update(vendorUsageAttemptsTable)
       .set({
-        ...attempt,
+        status: attempt.status,
+        httpStatus: attempt.httpStatus,
+        latencyMs: attempt.latencyMs,
         // Preserve the start-time dimensions on late/final receipts.
-        units: sql`${vendorUsageAttemptsTable.units} || ${JSON.stringify(attempt.units)}::jsonb`,
+        units: sql`${vendorUsageAttemptsTable.units} || ${JSON.stringify(receipt)}::jsonb`,
       })
       .where(eq(vendorUsageAttemptsTable.id, attempt.id))
       .returning({ id: vendorUsageAttemptsTable.id })
@@ -211,6 +236,27 @@ export function meteredFetch(
       tenantId: null,
       area: "unattributed",
     };
+    // Copy safe scalars before awaiting transport or persistence. Neither
+    // changing the ambient scope nor a delayed body can relabel this attempt.
+    const claim = scope.nativeSourcingClaim;
+    const nativeBinding =
+      claim &&
+      (claim.provider === "serp" ? "serpapi" : claim.provider) === provider &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(claim.id) &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(claim.reservationId) &&
+      /^[a-f0-9]{64}$/.test(claim.requestHash)
+        ? {
+            native_claim_id: claim.id,
+            native_reservation_id: claim.reservationId,
+            native_request_hash: claim.requestHash,
+            observed_operation_key: /^[a-zA-Z0-9:_-]{1,128}$/.test(claim.operationKey)
+              ? claim.operationKey
+              : null,
+            ...(claim.attemptToken && /^[a-zA-Z0-9_-]{1,128}$/.test(claim.attemptToken)
+              ? { native_attempt_token: claim.attemptToken }
+              : {}),
+          }
+        : {};
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : {}));
     const retryHeader = headers.get("x-stainless-retry-count");
     const retryIndex =
@@ -260,7 +306,8 @@ export function meteredFetch(
       // Unknown metadata is not a request failure, and is never priced as free.
     }
     const attempt: Attempt = {
-      ...scope,
+      tenantId: scope.tenantId,
+      area: scope.area,
       id: randomUUID(),
       createdAt: new Date(),
       provider,
@@ -286,6 +333,7 @@ export function meteredFetch(
         ...(observations.operationKey && /^[a-zA-Z0-9:_-]{1,128}$/.test(observations.operationKey)
           ? { observed_operation_key: observations.operationKey }
           : {}),
+        ...nativeBinding,
         ...(operation === "email" ? { observed_email_recipients: emailRecipients } : {}),
       },
       costStatus: "unknown",

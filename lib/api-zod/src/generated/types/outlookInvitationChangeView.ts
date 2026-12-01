@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { OutlookInvitationChangeViewStatus } from "./outlookInvitationChangeViewStatus";
+import type { OutlookPanelInvitationRecipient } from "./outlookPanelInvitationRecipient";
 
 export interface OutlookInvitationChangeView {
   scheduleId: string;
@@ -22,4 +23,5 @@ export interface OutlookInvitationChangeView {
   previousScheduledAt: Date | null;
   /** @nullable */
   previousEndAt: Date | null;
+  panelRecipients: OutlookPanelInvitationRecipient[];
 }

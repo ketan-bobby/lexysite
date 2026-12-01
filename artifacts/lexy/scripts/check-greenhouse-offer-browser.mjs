@@ -526,6 +526,9 @@ async function main() {
     await check("B2 discard during conflict adopts saved terms with no POST", async () => {
       await clickWhenEnabled(sel("gh-offer-discard-conflict"));
       await until(async () => !(await exists(sel("gh-offer-conflict"))), "conflict panel gone");
+      // Clearing dirty state removes the conflict before the synchronization
+      // effect adopts saved terms. Wait for that observable result, not a frame.
+      await until(async () => (await openingValue()) === "OPEN-SERVER", "saved terms adopted");
       assert.equal(await openingValue(), "OPEN-SERVER");
       assert.equal(await disabled(sel("gh-offer-save")), true);
       assert.equal(api.posts.length, 1);

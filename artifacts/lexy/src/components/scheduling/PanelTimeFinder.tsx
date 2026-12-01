@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Users, Loader2 } from "lucide-react";
 import { formatInterviewInstant } from "@/lib/interview-time-display";
-import { localScheduleFields, localWorkWindow } from "@/lib/calendar-slots";
+import { localScheduleFields, localPanelWindow } from "@/lib/calendar-slots";
 import type { ScheduleEditRecord } from "@/lib/schedule-edit";
 import { useAuth } from "@/lib/auth-context";
 
@@ -55,9 +55,12 @@ function parseSaved(v: unknown, scheduleId: string): Saved | null {
       r.provider === "google"
     ) ||
     typeof r.version !== "string" ||
-    !r.version ||
+    !/^v1_[0-9a-f]{64}$/.test(r.version) ||
     typeof r.scheduledAt !== "string" ||
     !Number.isFinite(Date.parse(r.scheduledAt)) ||
+    !Number.isInteger(r.durationMinutes) ||
+    r.durationMinutes! < 5 ||
+    r.durationMinutes! > 480 ||
     !Array.isArray(r.members) ||
     r.members.length > 5 ||
     !r.members.every(
@@ -120,6 +123,7 @@ function PanelTimeFinderInner({
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const [saveErr, setSaveErr] = useState<string | null>(null);
+  const [saveNeedsReview, setSaveNeedsReview] = useState(false);
   const queryClient = useQueryClient();
   const savedKey = [...getGetSavedSchedulePanelQueryKey(schedule.id), userId];
   const savedQ = useGetSavedSchedulePanel(schedule.id, {
@@ -193,9 +197,9 @@ function PanelTimeFinderInner({
     setError(null);
     setNote(null);
   }
-  // Roster change: drop selections no longer present and clear old results.
+  // A failed/refreshed directory must not erase the reviewed staff draft.
+  // Old suggestions are invalid, but unavailable selections need human review.
   useEffect(() => {
-    setPicked((p) => p.filter((id) => rosterKey.split("|").includes(id)));
     reset();
   }, [rosterKey]);
   useEffect(() => {
@@ -229,7 +233,7 @@ function PanelTimeFinderInner({
     setError(null);
     let win;
     try {
-      win = localWorkWindow(date, from, to);
+      win = localPanelWindow(date, from, to);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Check the working hours.");
       return;
@@ -339,12 +343,19 @@ function PanelTimeFinderInner({
       savedQ.isError ||
       savedMismatch ||
       savedQ.isFetching ||
+      saveNeedsReview ||
       members.isFetching ||
       forbidden
     )
       return;
     if (ids.length < (label === "remove" ? 0 : 1) || ids.length > 5) {
       setSaveErr("Select between 1 and 5 panel members.");
+      return;
+    }
+    if (label !== "remove" && ids.some((id) => !roster.some((m) => m.id === id))) {
+      setSaveErr(
+        "Some selected members are no longer available. Reload the panel and review your selection. Your draft was kept.",
+      );
       return;
     }
     if (!Number.isInteger(buf) || buf < 0 || buf > 60) {
@@ -355,7 +366,9 @@ function PanelTimeFinderInner({
     setSaveErr(null);
     setSaveMsg(null);
     setSaveBusy(true);
-    const mine = ++gen.current;
+    // Directory refreshes invalidate suggestions, not an in-flight save receipt.
+    // The write lock serializes saves; the mounted guard fences actor/version changes.
+    gen.current++;
     try {
       const r = await savePanel.mutateAsync({
         scheduleId: schedule.id,
@@ -370,6 +383,7 @@ function PanelTimeFinderInner({
       if (
         !out ||
         Date.parse(out.scheduledAt) !== Date.parse(slot) ||
+        out.durationMinutes !== schedule.durationMinutes ||
         out.bufferMinutes !== buf ||
         out.members.length !== ids.length ||
         !out.members.every((m) => ids.includes(m.id)) ||
@@ -381,7 +395,7 @@ function PanelTimeFinderInner({
         queryKey: getGetSavedSchedulePanelQueryKey(schedule.id),
       });
       void queryClient.invalidateQueries({ queryKey: ["coordinator-schedules"] });
-      if (mine !== gen.current || !mounted.current) return;
+      if (!mounted.current) return;
       setPicked(out.members.map((m) => m.id));
       setBuffer(String(out.bufferMinutes));
       setFound(null);
@@ -391,9 +405,10 @@ function PanelTimeFinderInner({
           : "Saved. The candidate must reconfirm this time. No calendar was reserved and no invitation was sent.",
       );
     } catch (e) {
-      if (mine !== gen.current || !mounted.current) return;
+      if (!mounted.current) return;
       const status = (e as { status?: number })?.status;
       const msg = (e as { data?: { error?: unknown } })?.data?.error;
+      setSaveNeedsReview(true);
       setSaveErr(
         status && [400, 403, 404, 409].includes(status) && typeof msg === "string"
           ? msg
@@ -419,6 +434,7 @@ function PanelTimeFinderInner({
     !savedQ.isError &&
     !savedMismatch &&
     !savedQ.isFetching &&
+    !saveNeedsReview &&
     !saveBusy &&
     !busy &&
     !forbidden;
@@ -526,6 +542,22 @@ function PanelTimeFinderInner({
               {saveErr}
             </p>
           )}
+          {saveNeedsReview && !forbidden && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={savedQ.isFetching || saveBusy}
+              onClick={async () => {
+                const latest = await savedQ.refetch();
+                if (!latest.isError && parseSaved(latest.data, schedule.id)) {
+                  setSaveNeedsReview(false);
+                  setSaveErr(null);
+                }
+              }}
+            >
+              Reload saved panel
+            </Button>
+          )}
         </div>
         {!open ? (
           <Button
@@ -567,6 +599,11 @@ function PanelTimeFinderInner({
           </p>
         ) : (
           <div className="space-y-4">
+            <p className="text-xs text-muted-foreground">
+              Search times use {tz}. An earlier Until clock means the following day. Boundaries in
+              missing or repeated DST hours must be changed to an unambiguous time. Suggestions show
+              the offset at each instant.
+            </p>
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium">Panel members (1 to 5)</legend>
               <div className="flex flex-wrap gap-2">
@@ -587,10 +624,12 @@ function PanelTimeFinderInner({
                 ))}
               </div>
             </fieldset>
-            {saved && saved.members.some((m) => !roster.some((r) => r.id === m.id)) && (
+            {(picked.some((id) => !roster.some((r) => r.id === id)) ||
+              (saved && saved.members.some((m) => !roster.some((r) => r.id === m.id)))) && (
               <p role="alert" className="text-sm text-destructive">
-                Some saved panel members are no longer available to select. Review the saved names
-                above and deliberately choose a replacement panel before saving.
+                Some saved or selected panel members are no longer available to select. Your draft
+                has been kept. Reload the panel or clear the selection and deliberately choose a
+                replacement panel before saving.
               </p>
             )}
             <div
@@ -667,6 +706,19 @@ function PanelTimeFinderInner({
               <Button
                 size="sm"
                 variant="outline"
+                disabled={busy || saveBusy || picked.length === 0}
+                onClick={() => {
+                  draftTouched.current = true;
+                  setPicked([]);
+                  reset();
+                }}
+                data-testid="button-clear-panel-selection"
+              >
+                Clear selection
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
                 disabled={busy || saveBusy || members.isFetching}
                 onClick={() => void members.refetch()}
               >
@@ -682,6 +734,11 @@ function PanelTimeFinderInner({
         )}
         {found && (
           <div className="space-y-2" role="status">
+            <p className="text-xs text-muted-foreground">
+              Saved working hours are checked privately in each person’s time zone, including
+              buffers. Unset preferences are unknown and add no restriction; these suggestions are
+              not confirmation of everyone’s working hours. No individual preferences are shown.
+            </p>
             {found.slots.length === 0 ? (
               <p className="text-sm">
                 No common times were found in this window. Try other hours, a smaller buffer or a

@@ -43,7 +43,7 @@ test("each negative case requires the exact expected failed checks and independe
     assert.ok(item.expected.every((name) => names.has(name)));
   }
   assert.match(fixture.sql, /FOR item IN SELECT value FROM jsonb_array_elements/);
-  assert.match(fixture.sql, /EXECUTE replace\(item->>1,'__ATS_FIXTURE__'/);
+  assert.match(fixture.sql, /EXECUTE replace\(item->>1,'__ATS__'/);
   assert.match(fixture.sql, /RAISE EXCEPTION USING ERRCODE='ZT001'/);
   assert.match(fixture.sql, /EXCEPTION WHEN SQLSTATE 'ZT001' THEN NULL/);
   assert.doesNotMatch(fixture.sql, /EXCEPTION WHEN OTHERS/);
@@ -73,6 +73,10 @@ test("each negative case requires the exact expected failed checks and independe
     "zoho_campaign_reviews: missing erasure barrier",
     "zoho_campaign_reviews: wrong erasure subject",
     "zoho_campaign_recipients: disabled erasure barrier",
+    "zoho_campaign_recipients: column-limited erasure barrier",
+    "zoho_campaign_reviews: column-limited erasure barrier",
+    "zoho_campaign_recipients: missing insert erasure barrier",
+    "zoho_campaign_reviews: missing insert erasure barrier",
     "zoho_campaign_frozen_plan_barrier: wrong timing",
     "frozen plan delete protection removed",
   ])
@@ -80,6 +84,62 @@ test("each negative case requires the exact expected failed checks and independe
       fixture.cases.some(({ name }) => name.includes(text)),
       text,
     );
+});
+test("both stage-ownership triggers have independent SQL counterexamples", () => {
+  const { cases } = buildAtsSchemaAuditFixture(fingerprint);
+  for (const trigger of atsSchemaInspection().contract.ats_triggers.filter(
+    (t) => t.function_name === "guard_ats_owned_initial_stage",
+  )) {
+    for (const label of [
+      "disabled",
+      "replica only",
+      "wrong timing",
+      "conditional guard",
+      "unexpected arguments",
+      "missing stage guard",
+      "missing insert guard",
+      "wrong update columns",
+      "guard from wrong schema",
+      "guard from wrong function",
+    ]) {
+      const item = cases.find(
+        (c) =>
+          c.name === `${trigger.name}: ${label}` || c.name === `${trigger.table_name}: ${label}`,
+      );
+      assert.deepEqual(item?.expected, [`trigger:${trigger.table_name}.${trigger.name}`], label);
+    }
+  }
+});
+test("every ATS and Zoho unique index rejects a same-name nonunique replacement", () => {
+  const { cases } = buildAtsSchemaAuditFixture(fingerprint);
+  for (const index of atsSchemaInspection().contract.indexes.filter(
+    (i) =>
+      /^(ats_|employer_ats_|zoho_)/.test(i.name) && i.definition.startsWith("CREATE UNIQUE INDEX"),
+  )) {
+    const item = cases.find((c) => c.name === `${index.name}: uniqueness removed`);
+    assert.deepEqual(item?.expected, [`index:${index.name}`], index.name);
+  }
+});
+test("ATS function security counterexamples match each reviewed function contract", () => {
+  const { cases } = buildAtsSchemaAuditFixture(fingerprint);
+  for (const fn of atsSchemaInspection().contract.ats_functions) {
+    const labels = ["security mode", "unsafe path", "changed body", "request execution"];
+    if (fn.owner_bypass) labels.push("restricted owner");
+    if (!fn.public_execute) labels.push("public execution");
+    for (const label of labels) {
+      const item = cases.find((c) => c.name === `${fn.name}: ${label}`);
+      assert.deepEqual(item?.expected, [`function:${fn.name}`], `${fn.name}: ${label}`);
+    }
+  }
+});
+test("each SQL mutation has explicit intact checks before and after its rollback", () => {
+  const { sql, namespace, caseCount } = buildAtsSchemaAuditFixture(fingerprint);
+  const loop = sql.slice(sql.indexOf("FOR item IN"), sql.indexOf("END LOOP;"));
+  const intact = `PERFORM "${namespace}"."assert_intact"();`;
+  assert.equal(loop.split(intact).length - 1, 2);
+  assert.ok(loop.indexOf(intact) < loop.indexOf("EXECUTE replace"));
+  assert.ok(loop.lastIndexOf(intact) > loop.indexOf("EXCEPTION WHEN SQLSTATE 'ZT001' THEN NULL"));
+  assert.ok(sql.includes(`${caseCount * 2 + 2} AS intact_fixture_checks_passed`));
 });
 test("Zoho denial probes exercise the real request role and all five table ACLs", () => {
   const { sql, cases } = buildAtsSchemaAuditFixture(fingerprint);
@@ -91,7 +151,13 @@ test("Zoho denial probes exercise the real request role and all five table ACLs"
     t.name.startsWith("zoho_"),
   )) {
     assert.ok(sql.includes(`"${table.name}" LIMIT 1`));
-    for (const label of ["public grant", "request grant", "column grant", "unexpected policy"])
+    for (const label of [
+      "missing required column",
+      "public grant",
+      "request grant",
+      "column grant",
+      "unexpected policy",
+    ])
       assert.ok(cases.some((c) => c.name === `${table.name}: ${label}`));
   }
 });

@@ -6,13 +6,28 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { ZohoCampaignDeliveryEvidenceAcceptance } from "./zohoCampaignDeliveryEvidenceAcceptance";
+import type { ZohoCampaignDeliveryEvidenceAcceptanceSource } from "./zohoCampaignDeliveryEvidenceAcceptanceSource";
+import type { ZohoCampaignDeliveryEvidenceAttempt } from "./zohoCampaignDeliveryEvidenceAttempt";
 import type { ZohoCampaignDeliveryEvidenceDelivery } from "./zohoCampaignDeliveryEvidenceDelivery";
+import type { ZohoCampaignDeliveryEvidenceSessionEvidence } from "./zohoCampaignDeliveryEvidenceSessionEvidence";
 
 export interface ZohoCampaignDeliveryEvidence {
   acceptance: ZohoCampaignDeliveryEvidenceAcceptance;
+  /** Audit acceptance requires an exact tenant, candidate, campaign, recipient, job and verified session match. It never releases the invitation hold. */
+  acceptanceSource: ZohoCampaignDeliveryEvidenceAcceptanceSource;
   /** @nullable */
   providerMessageId: string | null;
   lastStateChangeAt: Date;
   needsReview: boolean;
   delivery: ZohoCampaignDeliveryEvidenceDelivery;
+  /** A durable claim is not proof that the email provider was reached. */
+  attempt: ZohoCampaignDeliveryEvidenceAttempt;
+  sessionEvidence: ZohoCampaignDeliveryEvidenceSessionEvidence;
+  /**
+   * Timestamp recorded on the verified campaign session; not proof of inbox delivery.
+   * @nullable
+   */
+  inviteSentAt: Date | null;
+  /** @nullable */
+  holdReason: string | null;
 }

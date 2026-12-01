@@ -350,6 +350,13 @@ export async function buildEvaluationPdfDoc(
   const completed = (data.interviews ?? []).filter((i) => i.status === "completed");
   sectionHeading("Interview Assessment");
   if (completed.length) {
+    paragraph(
+      "Narrative answer support is not verified in this legacy report. Inspect the job-specific interview evidence before relying on paraphrased claims. Missing support is not proof of contradiction; candidate statements are not independently verified facts.",
+      { color: MUTED },
+    );
+    y += 6;
+  }
+  if (completed.length) {
     for (const iv of completed) {
       ensureSpace(20);
       // session.score is frequently null on completed sessions — fall back to

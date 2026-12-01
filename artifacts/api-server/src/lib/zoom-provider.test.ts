@@ -150,6 +150,7 @@ test("Zoom recovery transport reads exact host/time/operation evidence and accep
     Response.json({ code: 3001 }, { status: 403 }),
     Response.json({ ...body, type: 8 }),
     Response.json({ ...body, id: 12345678902 }),
+    Response.json({ ...body, join_url: "https://zoom.us/j/12345678902" }),
   ]) {
     await assert.rejects(() =>
       zoomProvider(config, async () => response).inspect("t", "12345678901"),

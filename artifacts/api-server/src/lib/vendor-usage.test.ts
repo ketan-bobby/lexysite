@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { meteredFetch, receiptUnits, vendorUsageScope, type Attempt } from "./vendor-usage";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 
 test("Meet telemetry observes status without cloning private recording metadata", async () => {
   const rows: Attempt[] = [];
@@ -371,10 +372,22 @@ test("fake HTTP receipts persist across transport instances; application role ca
       { tenantId: `meter-fixture-${id}`, area: `workflow:sourcing-reservation-${id}:enrichment` },
       observe,
     );
-    const rows = await dbAdmin
-      .select()
-      .from(vendorUsageAttemptsTable)
-      .where(eq(vendorUsageAttemptsTable.model, fixtureModel));
+    const readReceipts = () =>
+      dbAdmin
+        .select()
+        .from(vendorUsageAttemptsTable)
+        .where(eq(vendorUsageAttemptsTable.model, fixtureModel));
+    // Metering deliberately returns after its bounded persistence budget.
+    // Observe completion without issuing another transport call or weakening assertions.
+    const deadline = Date.now() + 5000;
+    let rows = await readReceipts();
+    while (
+      (rows.length !== 2 || rows.some((row) => row.status !== "succeeded")) &&
+      Date.now() < deadline
+    ) {
+      await delay(25);
+      rows = await readReceipts();
+    }
     assert.equal(rows.length, 2);
     for (const row of rows) {
       assert.equal(row.status, "succeeded");

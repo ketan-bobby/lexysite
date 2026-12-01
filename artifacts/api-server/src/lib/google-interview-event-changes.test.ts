@@ -68,6 +68,12 @@ test("member availability excludes only one verified original attendee copy, nev
     "wrong-self",
     "extra-guest",
     "same-id",
+    "missing-uid",
+    "recurring",
+    "original-start",
+    "omitted",
+    "additional-guests",
+    "tentative",
     "paged",
     "all-day",
     "error",
@@ -82,7 +88,24 @@ test("member availability excludes only one verified original attendee copy, nev
       altered.id = googleInterviewEventId(d.transactionId);
       altered.iCalUID = "foreign";
     }
-    const items: unknown[] = [altered];
+    const items: unknown[] = [
+      {
+        ...altered,
+        ...(scenario === "missing-uid" ? { iCalUID: undefined } : {}),
+        ...(scenario === "recurring" ? { recurrence: [] } : {}),
+        ...(scenario === "original-start" ? { originalStartTime: { dateTime: d.startAt } } : {}),
+        ...(scenario === "omitted" ? { attendeesOmitted: true } : {}),
+        ...(scenario === "additional-guests"
+          ? {
+              attendees: [
+                ...altered.attendees,
+                { email: d.organizerEmail, organizer: true, additionalGuests: 1 },
+              ],
+            }
+          : {}),
+        ...(scenario === "tentative" ? { status: "tentative" } : {}),
+      },
+    ];
     if (scenario === "duplicate") items.push(copy);
     if (scenario === "busy") items.push({ ...copy, id: "second", iCalUID: "second" });
     if (scenario === "all-day")
@@ -102,6 +125,18 @@ test("member availability excludes only one verified original attendee copy, nev
     if (scenario === "copy") await check();
     else await assert.rejects(check());
   }
+});
+test("Malformed calendar bodies never expose private response contents", async () => {
+  const secret = "private-event-title-not-for-errors";
+  const changes = googleInterviewEventChanges((async () => new Response(secret)) as typeof fetch);
+  await assert.rejects(
+    changes.available("synthetic", d),
+    (error: unknown) =>
+      error instanceof Error &&
+      !error.message.includes(secret) &&
+      "code" in error &&
+      error.code === "google_availability_incomplete",
+  );
 });
 test("Panel PATCH observes exactly the original guests, preserves the list and rejects altered receipts", async () => {
   const target = { ...d, panelEmails: ["panel@example.test"] };
@@ -203,14 +238,16 @@ test("Cancellation sends one conditional DELETE with guest notifications, accept
       response({ unexpected: true })) as typeof fetch).cancel("synthetic", d, source),
   );
 });
-test("Interval availability excludes only the original ID; other overlaps, all-day and incomplete results fail closed", async () => {
+test("Organizer availability excludes only one fully verified original copy", async () => {
   let query: URL | undefined;
   const withItems = (items: unknown[], extra = {}) =>
     googleInterviewEventChanges((async (url) => {
       query = new URL(String(url));
       return response({ kind: "calendar#events", items, ...extra });
     }) as typeof fetch);
-  await withItems([{ id: googleInterviewEventId(d.transactionId) }]).available("synthetic", d);
+  const original = event();
+  const proof = { source: googleEventObservation(original, d), email: d.organizerEmail };
+  await withItems([original]).available("synthetic", d, proof);
   assert.equal(query!.searchParams.get("singleEvents"), "true");
   assert.equal(query!.searchParams.get("timeMin"), d.startAt);
   await withItems([
@@ -218,11 +255,16 @@ test("Interval availability excludes only the original ID; other overlaps, all-d
     { id: "transparent", transparency: "transparent" },
   ]).available("synthetic", d);
   for (const items of [
+    [{ id: googleInterviewEventId(d.transactionId) }],
+    [original, original],
+    [{ ...original, etag: '"changed"' }],
+    [{ ...original, organizer: { email: "foreign@example.test", self: true } }],
+    [{ ...original, recurringEventId: "series" }],
     [{ id: "another", start: { dateTime: d.startAt }, end: { dateTime: d.endAt } }],
     [{ id: "all-day", start: { date: "2030-11-03" }, end: { date: "2030-11-04" } }],
     [{ id: "malformed" }],
   ]) {
-    await assert.rejects(withItems(items).available("synthetic", d));
+    await assert.rejects(withItems(items).available("synthetic", d, proof));
   }
   await assert.rejects(withItems([], { nextPageToken: "more" }).available("synthetic", d));
   await googleInterviewEventChanges((async () =>

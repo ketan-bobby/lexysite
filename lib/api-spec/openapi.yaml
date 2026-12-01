@@ -50,12 +50,84 @@ tags:
     description: Analytics
 
 paths:
+  /partner-review/v1/interview-requests:
+    get:
+      operationId: listQorOperations
+      tags: [qor-partner]
+      summary: Employer-admin QOR operations inbox
+      description: Native staff session required. Partner credentials cannot read this inbox.
+      parameters:
+        - in: query
+          name: after
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Current employer requests; no cross-employer inheritance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QorOperationsPage" }
+        "401": { description: Native session required }
+        "403": { description: Exact employer administrator required }
+  /partner-review/v1/interview-requests/{requestId}:
+    parameters:
+      - in: path
+        name: requestId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      operationId: getQorOperation
+      tags: [qor-partner]
+      parameters:
+        - in: query
+          name: jobId
+          schema: { type: string }
+        - in: query
+          name: candidateId
+          schema: { type: string }
+        - in: query
+          name: planId
+          schema: { type: string }
+      responses:
+        "200":
+          description: Native setup, invitation and exact report review; staff-only.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QorOperation" }
+        "401": { description: Native session required }
+        "403": { description: Exact employer administrator required }
+        "404": { description: Request unavailable }
+        "409": { description: Setup requires review }
+    post:
+      operationId: controlQorOperation
+      tags: [qor-partner]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QorOperationInput" }
+      responses:
+        "200":
+          description: Recorded result; invitation sharing is not proof of delivery.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string }
+                  roomUrl: { type: string }
+                  recipient: { type: string }
+        "400": { description: Invalid action }
+        "401": { description: Native session required }
+        "403": { description: Exact employer administrator required }
+        "404": { description: Request unavailable }
+        "409": { description: Review changed or blocked }
   /partner/v1/interview-requests:
     post:
       tags: [qor-partner]
       operationId: submitQorInterviewRequest
       summary: Submit one employer-approved brief and one selected candidate
-      description: Records intake only. Does not send mail, create an interview or bypass L3XY review. The credential determines the employer.
+      description: Records intake and creates or reuses exact-employer draft job and candidate records atomically. Does not send mail, create an interview or approve the job. The credential determines the employer. Conflicting existing job content requires review; it is never overwritten.
       security:
         - qorBearer: []
       parameters:
@@ -104,7 +176,7 @@ paths:
         "403": { description: Credential lacks interviews:create or employer is suspended, content: { application/json: { schema: { $ref: "#/components/schemas/QorApiError" } } } }
         "404": { description: Request or candidate is unavailable, content: { application/json: { schema: { $ref: "#/components/schemas/QorApiError" } } } }
         "409":
-          description: Key or external application reused with a conflicting submission
+          description: Key, external application or employer source mapping conflicts with the submitted content
           content:
             application/json:
               schema: { $ref: "#/components/schemas/QorApiError" }
@@ -1015,6 +1087,7 @@ paths:
       operationId: getCandidateGoogleMeet
       tags: [interviews]
       summary: Candidate-owned current booking Google Meet receipt
+      description: Read-only projection of stored provider-verified acceptance matching the current appointment. No Google calls, credential refresh, or event mutations. Pending, uncertain, conflicting and invalid evidence never returns a URL.
       parameters:
         - name: scheduleId
           in: path
@@ -1057,7 +1130,7 @@ paths:
             schema: { $ref: "#/components/schemas/InterviewBookingLinkInput" }
       responses:
         "200":
-          description: Token returned once; replaces the prior link without sending email
+          description: Recruiter approves published slots against their own Outlook calendar; token returned once. Replaces the prior link without provider writes or email.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/InterviewBookingLinkCreated" }
@@ -1111,7 +1184,7 @@ paths:
             schema: { $ref: "#/components/schemas/PublicInterviewBookingChoice" }
       responses:
         "200":
-          description: One native confirmation; no calendar event or invitation created
+          description: One atomic native confirmation after fresh delegated calendar checks and a serialized overlap check. No calendar event or invitation created.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CandidateTimeConfirmationReceipt" }
@@ -1411,6 +1484,65 @@ paths:
         "401": { description: Active sign-in required }
         "403": { description: Staff access required }
         "500": { description: Report could not be loaded }
+  /outlook-calendar/sync:
+    get:
+      operationId: getOutlookBackgroundSync
+      tags: [coordinator]
+      summary: Read private per-user background synchronization health and recoverable holds
+      responses:
+        "200":
+          description: Owner-only synchronization status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutlookBackgroundSync" }
+        "401": { description: Active sign-in required }
+        "403": { description: Staff required }
+    post:
+      operationId: setOutlookBackgroundSync
+      tags: [coordinator]
+      summary: Explicitly enable, pause or check synchronization for the same connected mailbox
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OutlookBackgroundSyncInput" }
+      responses:
+        "200":
+          description: Updated private status; check does not resend uncertain writes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutlookBackgroundSync" }
+        "400": { description: Invalid input or confirmation missing }
+        "401": { description: Active sign-in required }
+        "403": { description: Staff required }
+        "409": { description: "Busy, mailbox changed or calendar reconnection required" }
+        "502": { description: Provider denied access }
+        "503": { description: Provider unavailable }
+  /outlook-calendar/schedules/{scheduleId}/sync:
+    parameters:
+      - { name: scheduleId, in: path, required: true, schema: { type: string } }
+    post:
+      operationId: setOutlookScheduleSync
+      tags: [coordinator]
+      summary: Enroll an aligned personal hold or pause its background synchronization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OutlookScheduleSyncInput" }
+      responses:
+        "200":
+          description: Updated private synchronization status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OutlookBackgroundSync" }
+        "400": { description: Invalid input or confirmation missing }
+        "401": { description: Active sign-in required }
+        "403": { description: Staff required }
+        "404": { description: Schedule not visible }
+        "409": { description: "Unaligned, unsafe, closed, busy or differently owned hold" }
+        "502": { description: Provider denied access }
+        "503": { description: Provider unavailable }
   /outlook-calendar/availability:
     get:
       operationId: getOutlookCalendarAvailability
@@ -1980,6 +2112,7 @@ paths:
       operationId: getEmployerOfferInbox
       tags: [ControlledOffers]
       summary: List offers explicitly assigned to the current employer staff member
+      description: Private non-cacheable assigned work only. Existing staff labels grant no offer authority. Cursor preserves exact saved ordering; it is not a snapshot or an authorization grant. Sending uses the separate exact-version controlled-offer action and never follows a read or approval automatically.
       parameters:
         - { name: cursor, in: query, schema: { type: string, maxLength: 600 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 30 } }
@@ -1989,11 +2122,15 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OfferInboxPage" }
+        "400": { description: Invalid pagination parameters }
+        "401": { description: Active authenticated session required }
+        "403": { description: Assigned employer staff only }
   /offer-inbox/{workflowId}:
     get:
       operationId: getEmployerOfferInboxItem
       tags: [ControlledOffers]
       summary: Read one currently assigned offer and its original decision evidence
+      description: Private non-cacheable current assignment, requisition access and candidate privacy are rechecked on every read. Refresh after other reviewers act; the workflow revision must match before any controlled-offer action.
       parameters:
         - { name: workflowId, in: path, required: true, schema: { type: string } }
       responses:
@@ -2003,6 +2140,9 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/OfferInboxItem" }
         "404": { description: Not found or no longer assigned }
+        "401": { description: Active authenticated session required }
+        "403": { description: Assigned employer staff only }
+        "409": { description: Review changed while loading; refresh the current version }
   /jobs/{jobId}/candidate-workflows/{workflowId}/greenhouse-offer:
     parameters:
       - { name: jobId, in: path, required: true, schema: { type: string } }
@@ -2124,6 +2264,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AtsImportHistory" }
+  /jobs/{jobId}/pipeline-stages:
+    get:
+      tags: [jobs]
+      operationId: getJobPipelineStages
+      parameters:
+        - { name: jobId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Authorized native pipeline rows with current hiring-stage authority; ATS metadata is not enrolled here
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobPipelineStages" }
+        "401": { description: Sign-in required }
+        "404": { description: Work order unavailable }
   /jobs/{jobId}/candidate-workflows/{workflowId}/ats-stage-ownership:
     parameters:
       - { name: jobId, in: path, required: true, schema: { type: string } }
@@ -5763,6 +5917,108 @@ components:
       scheme: bearer
       description: Revocable opaque QOR credential, provisioned per employer and environment; not a staff session token.
   schemas:
+    QorOperationsPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/QorOperationSummary" }
+        nextCursor: { type: ["string", "null"] }
+    QorOperationSummary:
+      type: object
+      required: [id, externalApplicationId, jobTitle, jobId, candidateId, jobStatus, candidateName, status]
+      properties:
+        id: { type: string }
+        externalApplicationId: { type: string }
+        jobTitle: { type: string }
+        jobId: { type: ["string", "null"] }
+        candidateId: { type: ["string", "null"] }
+        jobStatus: { type: ["string", "null"] }
+        candidateName: { type: ["string", "null"] }
+        status: { $ref: "#/components/schemas/QorInterviewStatus" }
+    QorOperation:
+      type: object
+      required: [request, setup, status, preparation, invitation, reportReview]
+      properties:
+        request:
+          type: object
+          required: [id, externalApplicationId, externalCandidateId, selectionRef, job]
+          properties:
+            id: { type: string }
+            externalApplicationId: { type: string }
+            externalCandidateId: { type: string }
+            selectionRef: { type: string }
+            job:
+              type: object
+              required: [externalId, title, brief, revision, approvalRef]
+              properties:
+                externalId: { type: string }
+                title: { type: string }
+                brief: { type: string }
+                revision: { type: string }
+                approvalRef: { type: string }
+        setup:
+          type: object
+          required: [jobId, candidateId, jobStatus, candidateName, plans]
+          properties:
+            jobId: { type: ["string", "null"] }
+            candidateId: { type: ["string", "null"] }
+            jobStatus: { type: ["string", "null"] }
+            candidateName: { type: ["string", "null"] }
+            plans:
+              type: array
+              items:
+                type: object
+                required: [id, title]
+                properties:
+                  id: { type: string }
+                  title: { type: string }
+        status: { $ref: "#/components/schemas/QorInterviewStatus" }
+        preparation:
+          anyOf:
+            - type: "null"
+            - type: object
+              required: [reviewHash, planTitle, language, questions]
+              properties:
+                reviewHash: { type: string }
+                planTitle: { type: string }
+                language: { type: string }
+                questions:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+        invitation:
+          anyOf:
+            - type: "null"
+            - type: object
+              additionalProperties: true
+              required: [reviewHash, recipient]
+              properties:
+                reviewHash: { type: string }
+                recipient: { type: string }
+        reportReview:
+          type: object
+          required: [expectedVersion]
+          properties:
+            expectedVersion: { type: integer }
+            reviewHash: { type: ["string", "null"] }
+            report:
+              anyOf:
+                - type: "null"
+                - type: object
+                  additionalProperties: true
+    QorOperationInput:
+      type: object
+      additionalProperties: false
+      required: [action, confirm]
+      properties:
+        action: { type: string, enum: [prepare, release_invitation, record_invitation_sent, approve_report, withdraw_report, send_invitation] }
+        confirm: { type: boolean, const: true }
+        jobId: { type: string }
+        candidateId: { type: string }
+        planId: { type: string }
+        reviewHash: { type: string }
+        expectedVersion: { type: integer, minimum: 0 }
     QorInterviewRequestInput:
       type: object
       additionalProperties: false
@@ -5806,7 +6062,7 @@ components:
           type: object
           required: [status, reportedAt]
           properties:
-            status: { type: string, enum: [not_sent, ready_to_share, staff_reported_sent] }
+            status: { type: string, enum: [not_sent, ready_to_share, staff_reported_sent, provider_accepted, review_required, simulated] }
             reportedAt: { type: ["string", "null"], format: date-time }
         interview:
           type: object
@@ -6733,13 +6989,27 @@ components:
         deliveryEvidence: { $ref: "#/components/schemas/ZohoCampaignDeliveryEvidence" }
     ZohoCampaignDeliveryEvidence:
       type: object
-      required: [acceptance, providerMessageId, lastStateChangeAt, needsReview, delivery]
+      required: [acceptance, acceptanceSource, providerMessageId, lastStateChangeAt, needsReview, delivery, attempt, sessionEvidence, inviteSentAt, holdReason]
       properties:
         acceptance: { type: string, enum: [recorded, unknown, simulated] }
+        acceptanceSource:
+          type: string
+          enum: [recipient, audit, unknown, simulated, conflicting]
+          description: Audit acceptance requires an exact tenant, candidate, campaign, recipient, job and verified session match. It never releases the invitation hold.
         providerMessageId: { type: [string, "null"] }
         lastStateChangeAt: { type: string, format: date-time }
         needsReview: { type: boolean }
         delivery: { type: string, enum: [unverified] }
+        attempt:
+          type: string
+          enum: [claimed, unknown]
+          description: A durable claim is not proof that the email provider was reached.
+        sessionEvidence: { type: string, enum: [recorded, unknown] }
+        inviteSentAt:
+          type: [string, "null"]
+          format: date-time
+          description: Timestamp recorded on the verified campaign session; not proof of inbox delivery.
+        holdReason: { type: [string, "null"] }
     ZohoCampaignDetail:
       type: object
       required: [campaign, recipients]
@@ -7037,12 +7307,17 @@ components:
       allOf:
         - $ref: "#/components/schemas/ZoomMeetingView"
         - type: object
-          required: [action, accountRevision, expiresAt, approvalToken]
+          required: [action, accountRevision, expiresAt, approvalToken, candidateName, candidateEmail, attendeeNames]
           properties:
             action: { type: string, enum: [create, update, cancel] }
             accountRevision: { type: string, format: uuid }
             expiresAt: { type: string, format: date-time }
             approvalToken: { type: string }
+            candidateName: { type: string }
+            candidateEmail: { type: string, format: email }
+            attendeeNames:
+              type: array
+              items: { type: string }
     StaffZoomLinkView:
       type: object
       required: [scheduleId, version, publicationId, scheduledAt, durationMinutes, jobTitle, state, canPublish, reason, joinUrl, approvedAt, approvalToken, reviewExpiresAt, providerVerified]
@@ -7192,17 +7467,19 @@ components:
         reviewExpiresAt: { type: string, format: date-time }
     GoogleInvitationOperationView:
       type: object
-      required: [provider, scheduleId, version, kind, status, recipientEmail, organizerEmail, previousStart, previousEnd, targetStart, targetEnd, sourceEtag, approvalToken, reviewExpiresAt, operationId, acceptedAt, meetUrl, deliveryConfirmed]
+      description: Candidate-and-organizer-only operations on the original Google event. Panels are unsupported.
+      required: [provider, scheduleId, version, connectionRevision, kind, status, recipientEmail, organizerEmail, previousStart, previousEnd, targetStart, targetEnd, sourceEtag, approvalToken, reviewExpiresAt, operationId, acceptedAt, meetUrl, deliveryConfirmed]
       properties:
         provider: { type: string, enum: [google] }
         scheduleId: { type: string }
         version: { type: string }
+        connectionRevision: { type: [string, "null"] }
         kind: { type: string, enum: [reschedule, cancel] }
         status: { type: string, enum: [unavailable, ready, current, accepted, needs_review] }
         recipientEmail: { type: string }
         panelRecipientEmails:
           type: array
-          maxItems: 5
+          maxItems: 0
           items: { type: string, format: email }
         organizerEmail: { type: string, nullable: true }
         previousStart: { type: string, format: date-time, nullable: true }
@@ -7312,8 +7589,10 @@ components:
         end: { type: string, pattern: "^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]|24:00)$" }
     CalendarWorkingHours:
       type: object
-      required: [version, timeZone, windows]
+      description: Owner-only preferences. Unknown means not configured, not explicit permission to work any time. Unknown and no_preference add no restriction to calendar-only suggestions; unreadable settings fail closed.
+      required: [version, timeZone, windows, preferenceStatus]
       properties:
+        preferenceStatus: { type: string, enum: [unknown, no_preference, configured] }
         version: { type: [string, "null"], format: uuid }
         timeZone: { type: [string, "null"], minLength: 1, maxLength: 100 }
         windows:
@@ -7421,7 +7700,7 @@ components:
         approvalVersion: { type: string, pattern: "^change_[a-f0-9]{64}$" }
     OutlookInvitationChangeView:
       type: object
-      required: [scheduleId, version, scheduledAt, durationMinutes, recipientEmail, status, approvalVersion, organizerEmail, previousScheduledAt, previousEndAt]
+      required: [scheduleId, version, scheduledAt, durationMinutes, recipientEmail, status, approvalVersion, organizerEmail, previousScheduledAt, previousEndAt, panelRecipients]
       properties:
         scheduleId: { type: string }
         version: { type: string }
@@ -7433,6 +7712,9 @@ components:
         organizerEmail: { type: [string, "null"] }
         previousScheduledAt: { type: [string, "null"], format: date-time }
         previousEndAt: { type: [string, "null"], format: date-time }
+        panelRecipients:
+          type: array
+          items: { $ref: "#/components/schemas/OutlookPanelInvitationRecipient" }
     OutlookPanelInvitationInput:
       type: object
       additionalProperties: false
@@ -7543,6 +7825,7 @@ components:
       properties:
         confirm: { type: boolean, enum: [true] }
         expectedVersion: { type: string, pattern: "^v1_[a-f0-9]{64}$" }
+        availabilityNotes: { type: string, maxLength: 1000 }
     TimeChangeReviewInput:
       type: object
       required: [requestId]
@@ -7594,13 +7877,14 @@ components:
         invitationSent: { type: boolean, enum: [false] }
         request:
           type: [object, "null"]
-          required: [id, requestedAt, reviewedAt, withdrawnAt, currentProposal]
+          required: [id, requestedAt, reviewedAt, withdrawnAt, currentProposal, availabilityNotes]
           properties:
             id: { type: string }
             requestedAt: { type: string, format: date-time }
             reviewedAt: { type: [string, "null"], format: date-time }
             withdrawnAt: { type: [string, "null"], format: date-time }
             currentProposal: { type: boolean }
+            availabilityNotes: { type: [string, "null"], maxLength: 1000 }
     CandidateOfferedTimes:
       type: object
       additionalProperties: false
@@ -7742,6 +8026,41 @@ components:
             - { type: "null" }
         nativeChanged: { type: boolean }
         remoteChanged: { type: boolean }
+    OutlookBackgroundSyncInput:
+      type: object
+      additionalProperties: false
+      required: [action, confirm]
+      properties:
+        action: { type: string, enum: [enable, pause, check, reset] }
+        confirm: { type: boolean, enum: [true] }
+    OutlookScheduleSyncInput:
+      type: object
+      additionalProperties: false
+      required: [enabled, expectedVersion, confirm]
+      properties:
+        enabled: { type: boolean }
+        confirm: { type: boolean, enum: [true] }
+        expectedVersion: { type: string, pattern: "^v1_[0-9a-f]{64}$" }
+    OutlookBackgroundSyncLink:
+      type: object
+      required: [scheduleId, state, errorCode, checkedAt]
+      properties:
+        scheduleId: { type: string }
+        state: { type: string }
+        errorCode: { type: [string, "null"] }
+        checkedAt: { type: [string, "null"] }
+    OutlookBackgroundSync:
+      type: object
+      required: [enabled, state, errorCode, checkedAt, nextAttemptAt, links]
+      properties:
+        enabled: { type: boolean }
+        state: { type: string }
+        errorCode: { type: [string, "null"] }
+        checkedAt: { type: [string, "null"] }
+        nextAttemptAt: { type: [string, "null"] }
+        links:
+          type: array
+          items: { $ref: "#/components/schemas/OutlookBackgroundSyncLink" }
     OutlookScheduleActionInput:
       type: object
       additionalProperties: false
@@ -7798,6 +8117,7 @@ components:
         deliveryStartedAt: { type: string }
         deliveryReceiptId: { type: string }
         deliveryAttemptId: { type: string }
+        conflictingDeliveryReceiptIds: { type: array, items: { type: string } }
         providerDelivery: { $ref: "#/components/schemas/OfferProviderDelivery" }
         deliveryReconciliation: { $ref: "#/components/schemas/OfferDeliveryReconciliation" }
         respondedAt: { type: string }
@@ -8039,6 +8359,18 @@ components:
         declaredAt: { type: [string, "null"] }
         canClaim: { type: boolean }
         canRelease: { type: boolean }
+        stageObservation: { $ref: "#/components/schemas/AtsStageObservation" }
+    AtsStageObservation:
+      type: object
+      required: [state, provider, stageLabel, observedAt, checkedAt]
+      properties:
+        state:
+          type: string
+          enum: [current, stale, missing, revoked, scope_required, unknown]
+        provider: { type: [string, "null"] }
+        stageLabel: { type: [string, "null"] }
+        observedAt: { type: [string, "null"] }
+        checkedAt: { type: [string, "null"] }
     AtsScheduleInput:
       type: object
       additionalProperties: false
@@ -8334,6 +8666,18 @@ components:
         canImport: { type: boolean }
         candidateId: { type: [string, "null"] }
         importedAt: { type: [string, "null"], format: date-time }
+        receipt:
+          oneOf:
+            - { $ref: "#/components/schemas/AtsCandidateProfileReceipt" }
+            - { type: "null" }
+    AtsCandidateProfileReceipt:
+      type: object
+      description: Durable employer-local provenance. Empty fields means an existing profile was linked without overwriting it. The saved request fingerprint binds actor, selection and authorization revisions.
+      required: [id, fields, importedBy]
+      properties:
+        id: { type: string }
+        fields: { type: array, items: { type: string } }
+        importedBy: { type: string }
     AtsCandidateProfileMatch:
       type: object
       required: [email, candidateId, firstName, lastName]
@@ -8674,6 +9018,10 @@ components:
         checkedBy: { type: string }
         reason: { type: string }
         evidenceReference: { type: string }
+        deliveryAttemptId: { type: string }
+        offerId: { type: string }
+        version: { type: integer }
+        receiptIds: { type: array, items: { type: string } }
     ControlledOfferState:
       type: object
       required: [offer, history, canEdit, canApprove, canSend, canWithdraw, eligible, reason, workflowRevision]
@@ -8700,6 +9048,9 @@ components:
         reason: { type: string, maxLength: 4000 }
         deliveryResolution: { type: string, enum: [check_provider, confirmed_not_sent] }
         deliveryAttemptId: { type: string, minLength: 1, maxLength: 128 }
+        offerId: { type: string, minLength: 1, maxLength: 128 }
+        expectedVersion: { type: integer, minimum: 1 }
+        acknowledgeReconciliation: { type: boolean }
         evidenceReference: { type: string, minLength: 10, maxLength: 1000 }
         acknowledgeNoDelivery: { type: boolean }
     ControlledOfferResponseInput:
@@ -9525,6 +9876,7 @@ components:
         blockedReason: { type: [string, "null"] }
     WorkflowLivePilotInput:
       type: object
+      description: Explicit single-step isolated internal permit, not sourcing-meter authority. Verification requires unchanged human-reviewed saved screening evidence and a current active staff inbox, even when candidate-login test permission exists. Identity advice stays pending for human resolution; no job-fit scoring or outreach is authorized.
       additionalProperties: false
       required: [idempotencyKey, expectedRevision, action]
       properties:
@@ -10566,6 +10918,26 @@ components:
           items:
             type: string
 
+    JobPipelineStages:
+      type: object
+      required: [stages, total]
+      properties:
+        total: { type: integer }
+        stages:
+          type: object
+          additionalProperties:
+            type: array
+            items: { $ref: "#/components/schemas/JobPipelineStageRecord" }
+    JobPipelineStageRecord:
+      type: object
+      additionalProperties: true
+      required: [stage, stageAuthority]
+      properties:
+        stage: { type: string }
+        stageAuthority:
+          type: string
+          enum: [native, external]
+          description: Saved employer declaration, not evidence of a live ATS stage or synchronization
     Application:
       type: object
       properties:
@@ -10825,6 +11197,36 @@ components:
           enum: [processing, completed]
         sessionId:
           type: string
+    ClaimAnswerReference:
+      type: object
+      required: [sessionId, answerId, questionId, answer]
+      properties:
+        sessionId: { type: string }
+        answerId: { type: string }
+        questionId: { type: [string, "null"] }
+        answer: { type: string }
+    ClaimEvidence:
+      type: object
+      required: [claimId, field, claim, status, explanation, answers]
+      properties:
+        claimId: { type: string }
+        field: { type: string }
+        claim: { type: string }
+        status:
+          type: string
+          enum: [candidate_statement, unreviewed, unsupported, possible_contradiction]
+        explanation: { type: string }
+        answers:
+          type: array
+          items: { $ref: "#/components/schemas/ClaimAnswerReference" }
+    ClaimEvidenceReview:
+      type: object
+      required: [notice, claims]
+      properties:
+        notice: { type: string }
+        claims:
+          type: array
+          items: { $ref: "#/components/schemas/ClaimEvidence" }
     InterviewSummary:
       type: object
       properties:
@@ -10851,6 +11253,8 @@ components:
           enum: [strong_yes, yes, maybe, no, strong_no]
         recruiterSummary:
           type: string
+        claimEvidenceReview:
+          $ref: "#/components/schemas/ClaimEvidenceReview"
         transcript:
           type: array
           items:

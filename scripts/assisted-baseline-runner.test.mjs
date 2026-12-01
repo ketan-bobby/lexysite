@@ -76,6 +76,9 @@ test("the real release gate uses the tested runner and retains all three mandato
   assert.match(source, /required\("recent-database-schema",\s*process\.execPath,/);
   assert.match(source, /required\("ats-database-schema",\s*process\.execPath,/);
   assert.match(source, /required\("zoho-handoff-database-schema",\s*process\.execPath,/);
+  assert.match(source, /required\("candidate-erasure-sandbox",\s*"pnpm",/);
+  assert.match(source, /"test:candidate-erasure-sandbox"/);
+  assert.doesNotMatch(source, /"src\/routes\/candidate-erasure\.test\.ts"/);
 });
 
 test("all successful commands produce a completed green report and zero CLI exit", (t) => {

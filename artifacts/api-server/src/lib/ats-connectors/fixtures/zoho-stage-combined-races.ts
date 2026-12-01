@@ -10,9 +10,13 @@ import type { Pool } from "pg";
 import { zohoInterviewNoteStore } from "../zoho-interview-note-store";
 import { zohoStageAuthority, type StageAuthorityContext } from "../zoho-stage-authority";
 import { readZohoNoteSource } from "../zoho-note-source-current";
+import { stageAuthorityRaceCases } from "./zoho-stage-authority-races";
+import { runStageUncertaintyRaces } from "./zoho-stage-uncertainty-races";
+import { runStageRequestRoleChecks } from "./zoho-stage-request-role";
 
 const actor = { id: "admin", tenantId: "tenant" };
 const cases = [
+  ...stageAuthorityRaceCases,
   ["session answer edited", `UPDATE interview_sessions SET answers='[{"answer":"changed"}]'`],
   ["assessment edited", "UPDATE interview_summaries SET recruiter_summary='changed'"],
   ["plan questions edited", `UPDATE interview_plans SET questions='["changed"]'`],
@@ -21,18 +25,6 @@ const cases = [
     "new human review",
     `SELECT id FROM zoho_campaign_recipients WHERE id='recipient' FOR UPDATE;
      INSERT INTO zoho_campaign_reviews VALUES ('review-2','tenant','campaign','recipient','review-1',now())`,
-  ],
-  ["acting admin suspended", "UPDATE users SET status='suspended' WHERE id='admin'"],
-  ["candidate DNC", "UPDATE candidates SET do_not_contact=true"],
-  [
-    "grant replaced at unchanged revision",
-    "UPDATE zoho_recruit_accounts SET refresh_token_enc='changed'",
-  ],
-  [
-    "ATS alias erasure",
-    `SELECT id FROM candidates WHERE id='candidate' FOR UPDATE;
-     INSERT INTO candidate_erasure_tombstones SELECT 'ats-profile:' ||
-       md5(jsonb_build_array('tenant','zoho_recruit','account','200')::text)`,
   ],
 ] as const;
 
@@ -49,6 +41,8 @@ export async function runCombinedStageRaces(pool: Pool) {
       red_flags jsonb, recommendation text);
     CREATE TABLE zoho_campaign_reviews(id text PRIMARY KEY, tenant_id text, campaign_id text,
       recipient_id text, previous_review_id text, created_at timestamp);
+    CREATE TABLE audit_logs (LIKE public.audit_logs INCLUDING ALL);
+    CREATE TABLE fixture_provider_effects(recipient_id text NOT NULL);
   `);
   const client = await pool.connect();
   const revoker = await pool.connect();
@@ -80,7 +74,8 @@ export async function runCombinedStageRaces(pool: Pool) {
       }
       assert.fail("Expected combined-fence database lock dependency");
     };
-    const reset = async (): Promise<StageAuthorityContext> => {
+    const reset = async (preserveReceipts = false): Promise<StageAuthorityContext> => {
+      if (!preserveReceipts) await observer.query("TRUNCATE audit_logs,fixture_provider_effects");
       await observer.query(`
         TRUNCATE users,candidates,zoho_campaign_recipients,zoho_interview_campaigns,
           zoho_stage_mappings,jobs,interview_plans,zoho_recruit_accounts,
@@ -89,13 +84,13 @@ export async function runCombinedStageRaces(pool: Pool) {
           ('owner','tenant','tenant_admin','active',NULL);
         INSERT INTO candidates VALUES ('candidate','tenant','tenant',false,NULL);
         INSERT INTO zoho_campaign_recipients VALUES
-          ('recipient','tenant','candidate','campaign','account','100','200','300','session');
-        INSERT INTO zoho_interview_campaigns VALUES ('campaign','tenant','account','100','source','job','plan');
+          ('recipient','tenant','candidate','campaign','${"a".repeat(64)}','100','200','300','session');
+        INSERT INTO zoho_interview_campaigns VALUES ('campaign','tenant','${"a".repeat(64)}','100','source','job','plan');
         INSERT INTO zoho_stage_mappings VALUES ('campaign','tenant','mapping');
         INSERT INTO jobs VALUES ('job','tenant','Synthetic role','Synthetic description','approved');
         INSERT INTO interview_plans VALUES ('plan','tenant','job','["Synthetic question"]','Synthetic focus');
         INSERT INTO zoho_recruit_accounts VALUES
-          ('tenant','account','owner','connection',now(),'synthetic-config','synthetic-custody');
+          ('tenant','${"a".repeat(64)}','owner','connection',now(),'synthetic-config','synthetic-custody');
         INSERT INTO interview_sessions VALUES
           ('session','tenant','candidate','plan','ats-campaign:recipient','completed',now(),80,'[{"answer":"synthetic"}]');
         INSERT INTO interview_summaries VALUES
@@ -114,7 +109,7 @@ export async function runCombinedStageRaces(pool: Pool) {
         applicationId: "300",
         externalCandidateId: "200",
         externalJobId: "100",
-        accountRef: "account",
+        accountRef: "a".repeat(64),
         connectionRevision: "connection",
         sourceConnectionRevision: "source",
         sourceEvidenceHash: source.evidenceHash,
@@ -133,9 +128,23 @@ export async function runCombinedStageRaces(pool: Pool) {
     const positive = await reset();
     assert.equal(await combined.fence(actor, positive, async () => "unchanged"), "unchanged");
     for (const [name, mutation] of cases) {
+      // The alias key must match this fixture's hash-shaped account identity.
+      const change = mutation.replaceAll("'account'", `'${"a".repeat(64)}'`);
+      const committed = await reset();
+      await revoker.query(change);
+      await assert.rejects(
+        combined.fence(actor, committed, async () => {
+          callbacks++;
+        }),
+        isConflict,
+        `${name}: revocation committed before acquisition must block provider work`,
+      );
+      assert.equal(callbacks, 0, name);
+      checks++;
+
       const before = await reset();
       await revoker.query("BEGIN");
-      await revoker.query(mutation);
+      await revoker.query(change);
       const rejected = assert.rejects(
         combined.fence(actor, before, async () => {
           callbacks++;
@@ -163,11 +172,14 @@ export async function runCombinedStageRaces(pool: Pool) {
         await held;
         return "protected-read-completed";
       });
+      // Observe every rejection immediately, including failures during cleanup.
+      operation.catch(() => {});
       // Surface early fence failure rather than waiting forever for its callback.
       await Promise.race([ready, operation.then(() => assert.fail("Callback did not pause"))]);
       try {
         await revoker.query("BEGIN");
-        const pending = revoker.query(mutation);
+        const pending = revoker.query(change);
+        pending.catch(() => {});
         await blockedBy(revokerPid, pid);
         release();
         assert.equal(await operation, "protected-read-completed");
@@ -187,11 +199,29 @@ export async function runCombinedStageRaces(pool: Pool) {
       assert.equal(callbacks, 0, name);
       checks++;
     }
-    return { cases: cases.length, checks, unchangedControl: true, actualRequestRole: false };
+    const uncertainty = await runStageUncertaintyRaces({
+      pool,
+      client,
+      revoker,
+      observer,
+      combined,
+      reset,
+      blockedBy,
+      actor,
+    });
+    const requestRole = await runStageRequestRoleChecks({
+      client,
+      observer,
+      combined,
+      reset,
+      actor,
+    });
+    return { cases: cases.length, checks, unchangedControl: true, uncertainty, requestRole };
   } finally {
     await revoker.query("ROLLBACK");
-    client.release();
-    revoker.release();
-    observer.release();
+    // Destroy sessions carrying test-only search paths or roles, even on failure.
+    client.release(true);
+    revoker.release(true);
+    observer.release(true);
   }
 }

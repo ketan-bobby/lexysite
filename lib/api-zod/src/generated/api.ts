@@ -8,7 +8,214 @@
 import * as zod from "zod";
 
 /**
- * Records intake only. Does not send mail, create an interview or bypass L3XY review. The credential determines the employer.
+ * Native staff session required. Partner credentials cannot read this inbox.
+ * @summary Employer-admin QOR operations inbox
+ */
+export const ListQorOperationsQueryParams = zod.object({
+  after: zod.coerce.string().uuid().optional(),
+});
+
+export const ListQorOperationsResponse = zod.object({
+  items: zod.array(
+    zod.object({
+      id: zod.string(),
+      externalApplicationId: zod.string(),
+      jobTitle: zod.string(),
+      jobId: zod.string().nullable(),
+      candidateId: zod.string().nullable(),
+      jobStatus: zod.string().nullable(),
+      candidateName: zod.string().nullable(),
+      status: zod.object({
+        requestId: zod.string().uuid(),
+        externalApplicationId: zod.string(),
+        invitation: zod.object({
+          status: zod.enum([
+            "not_sent",
+            "ready_to_share",
+            "staff_reported_sent",
+            "provider_accepted",
+            "review_required",
+            "simulated",
+          ]),
+          reportedAt: zod.date().nullable(),
+        }),
+        interview: zod.object({
+          status: zod.enum([
+            "awaiting_review",
+            "prepared",
+            "in_progress",
+            "completed",
+            "expired",
+            "abandoned",
+            "needs_attention",
+          ]),
+          completedAt: zod.date().nullable(),
+        }),
+        reportStatus: zod.enum([
+          "not_ready",
+          "processing",
+          "awaiting_review",
+          "approved",
+          "withdrawn",
+          "needs_attention",
+        ]),
+        report: zod.union([
+          zod.object({
+            version: zod.number().min(1),
+            approvedAt: zod.date(),
+            summary: zod.string(),
+            competencies: zod.array(
+              zod.object({
+                name: zod.string(),
+                evidence: zod.string(),
+              }),
+            ),
+            limitations: zod.array(zod.string()),
+          }),
+          zod.null(),
+        ]),
+      }),
+    }),
+  ),
+  nextCursor: zod.string().nullable(),
+});
+
+export const GetQorOperationQueryParams = zod.object({
+  jobId: zod.string().optional(),
+  candidateId: zod.string().optional(),
+  planId: zod.string().optional(),
+});
+
+export const GetQorOperationResponse = zod.object({
+  request: zod.object({
+    id: zod.string(),
+    externalApplicationId: zod.string(),
+    externalCandidateId: zod.string(),
+    selectionRef: zod.string(),
+    job: zod.object({
+      externalId: zod.string(),
+      title: zod.string(),
+      brief: zod.string(),
+      revision: zod.string(),
+      approvalRef: zod.string(),
+    }),
+  }),
+  setup: zod.object({
+    jobId: zod.string().nullable(),
+    candidateId: zod.string().nullable(),
+    jobStatus: zod.string().nullable(),
+    candidateName: zod.string().nullable(),
+    plans: zod.array(
+      zod.object({
+        id: zod.string(),
+        title: zod.string(),
+      }),
+    ),
+  }),
+  status: zod.object({
+    requestId: zod.string().uuid(),
+    externalApplicationId: zod.string(),
+    invitation: zod.object({
+      status: zod.enum([
+        "not_sent",
+        "ready_to_share",
+        "staff_reported_sent",
+        "provider_accepted",
+        "review_required",
+        "simulated",
+      ]),
+      reportedAt: zod.date().nullable(),
+    }),
+    interview: zod.object({
+      status: zod.enum([
+        "awaiting_review",
+        "prepared",
+        "in_progress",
+        "completed",
+        "expired",
+        "abandoned",
+        "needs_attention",
+      ]),
+      completedAt: zod.date().nullable(),
+    }),
+    reportStatus: zod.enum([
+      "not_ready",
+      "processing",
+      "awaiting_review",
+      "approved",
+      "withdrawn",
+      "needs_attention",
+    ]),
+    report: zod.union([
+      zod.object({
+        version: zod.number().min(1),
+        approvedAt: zod.date(),
+        summary: zod.string(),
+        competencies: zod.array(
+          zod.object({
+            name: zod.string(),
+            evidence: zod.string(),
+          }),
+        ),
+        limitations: zod.array(zod.string()),
+      }),
+      zod.null(),
+    ]),
+  }),
+  preparation: zod.union([
+    zod.null(),
+    zod.object({
+      reviewHash: zod.string(),
+      planTitle: zod.string(),
+      language: zod.string(),
+      questions: zod.array(zod.record(zod.string(), zod.unknown())),
+    }),
+  ]),
+  invitation: zod.union([
+    zod.null(),
+    zod.object({
+      reviewHash: zod.string(),
+      recipient: zod.string(),
+    }),
+  ]),
+  reportReview: zod.object({
+    expectedVersion: zod.number(),
+    reviewHash: zod.string().nullish(),
+    report: zod.union([zod.null(), zod.record(zod.string(), zod.unknown())]).optional(),
+  }),
+});
+
+export const ControlQorOperationParams = zod.object({
+  requestId: zod.coerce.string().uuid(),
+});
+
+export const controlQorOperationBodyExpectedVersionMin = 0;
+
+export const ControlQorOperationBody = zod.object({
+  action: zod.enum([
+    "prepare",
+    "release_invitation",
+    "record_invitation_sent",
+    "approve_report",
+    "withdraw_report",
+    "send_invitation",
+  ]),
+  confirm: zod.boolean(),
+  jobId: zod.string().optional(),
+  candidateId: zod.string().optional(),
+  planId: zod.string().optional(),
+  reviewHash: zod.string().optional(),
+  expectedVersion: zod.number().min(controlQorOperationBodyExpectedVersionMin).optional(),
+});
+
+export const ControlQorOperationResponse = zod.object({
+  status: zod.string(),
+  roomUrl: zod.string().optional(),
+  recipient: zod.string().optional(),
+});
+
+/**
+ * Records intake and creates or reuses exact-employer draft job and candidate records atomically. Does not send mail, create an interview or approve the job. The credential determines the employer. Conflicting existing job content requires review; it is never overwritten.
  * @summary Submit one employer-approved brief and one selected candidate
  */
 export const submitQorInterviewRequestHeaderIdempotencyKeyMax = 128;
@@ -84,7 +291,14 @@ export const GetQorInterviewRequestResponse = zod.object({
   requestId: zod.string().uuid(),
   externalApplicationId: zod.string(),
   invitation: zod.object({
-    status: zod.enum(["not_sent", "ready_to_share", "staff_reported_sent"]),
+    status: zod.enum([
+      "not_sent",
+      "ready_to_share",
+      "staff_reported_sent",
+      "provider_accepted",
+      "review_required",
+      "simulated",
+    ]),
     reportedAt: zod.date().nullable(),
   }),
   interview: zod.object({
@@ -345,10 +559,26 @@ export const CreateZohoInterviewCampaignResponse = zod.object({
       deliveryEvidence: zod
         .object({
           acceptance: zod.enum(["recorded", "unknown", "simulated"]),
+          acceptanceSource: zod
+            .enum(["recipient", "audit", "unknown", "simulated", "conflicting"])
+            .describe(
+              "Audit acceptance requires an exact tenant, candidate, campaign, recipient, job and verified session match. It never releases the invitation hold.",
+            ),
           providerMessageId: zod.string().nullable(),
           lastStateChangeAt: zod.date(),
           needsReview: zod.boolean(),
           delivery: zod.enum(["unverified"]),
+          attempt: zod
+            .enum(["claimed", "unknown"])
+            .describe("A durable claim is not proof that the email provider was reached."),
+          sessionEvidence: zod.enum(["recorded", "unknown"]),
+          inviteSentAt: zod
+            .date()
+            .nullable()
+            .describe(
+              "Timestamp recorded on the verified campaign session; not proof of inbox delivery.",
+            ),
+          holdReason: zod.string().nullable(),
         })
         .optional(),
     }),
@@ -389,10 +619,26 @@ export const GetZohoInterviewCampaignResponse = zod.object({
       deliveryEvidence: zod
         .object({
           acceptance: zod.enum(["recorded", "unknown", "simulated"]),
+          acceptanceSource: zod
+            .enum(["recipient", "audit", "unknown", "simulated", "conflicting"])
+            .describe(
+              "Audit acceptance requires an exact tenant, candidate, campaign, recipient, job and verified session match. It never releases the invitation hold.",
+            ),
           providerMessageId: zod.string().nullable(),
           lastStateChangeAt: zod.date(),
           needsReview: zod.boolean(),
           delivery: zod.enum(["unverified"]),
+          attempt: zod
+            .enum(["claimed", "unknown"])
+            .describe("A durable claim is not proof that the email provider was reached."),
+          sessionEvidence: zod.enum(["recorded", "unknown"]),
+          inviteSentAt: zod
+            .date()
+            .nullable()
+            .describe(
+              "Timestamp recorded on the verified campaign session; not proof of inbox delivery.",
+            ),
+          holdReason: zod.string().nullable(),
         })
         .optional(),
     }),
@@ -1877,10 +2123,26 @@ export const ActOnZohoInterviewCampaignResponse = zod.object({
       deliveryEvidence: zod
         .object({
           acceptance: zod.enum(["recorded", "unknown", "simulated"]),
+          acceptanceSource: zod
+            .enum(["recipient", "audit", "unknown", "simulated", "conflicting"])
+            .describe(
+              "Audit acceptance requires an exact tenant, candidate, campaign, recipient, job and verified session match. It never releases the invitation hold.",
+            ),
           providerMessageId: zod.string().nullable(),
           lastStateChangeAt: zod.date(),
           needsReview: zod.boolean(),
           delivery: zod.enum(["unverified"]),
+          attempt: zod
+            .enum(["claimed", "unknown"])
+            .describe("A durable claim is not proof that the email provider was reached."),
+          sessionEvidence: zod.enum(["recorded", "unknown"]),
+          inviteSentAt: zod
+            .date()
+            .nullable()
+            .describe(
+              "Timestamp recorded on the verified campaign session; not proof of inbox delivery.",
+            ),
+          holdReason: zod.string().nullable(),
         })
         .optional(),
     }),
@@ -2015,6 +2277,9 @@ export const ReviewStaffZoomMeetingResponse = zod
       accountRevision: zod.string().uuid(),
       expiresAt: zod.date(),
       approvalToken: zod.string(),
+      candidateName: zod.string(),
+      candidateEmail: zod.string().email(),
+      attendeeNames: zod.array(zod.string()),
     }),
   );
 
@@ -2387,6 +2652,7 @@ export const FindGooglePanelTimesResponse = zod.object({
 });
 
 /**
+ * Read-only projection of stored provider-verified acceptance matching the current appointment. No Google calls, credential refresh, or event mutations. Pending, uncertain, conflicting and invalid evidence never returns a URL.
  * @summary Candidate-owned current booking Google Meet receipt
  */
 export const GetCandidateGoogleMeetParams = zod.object({
@@ -2663,6 +2929,8 @@ export const GetCandidateTimeChangeRequestParams = zod.object({
   scheduleId: zod.coerce.string(),
 });
 
+export const getCandidateTimeChangeRequestResponseRequestAvailabilityNotesMax = 1000;
+
 export const GetCandidateTimeChangeRequestResponse = zod.object({
   scheduleId: zod.string(),
   version: zod.string(),
@@ -2679,6 +2947,10 @@ export const GetCandidateTimeChangeRequestResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(getCandidateTimeChangeRequestResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -2688,11 +2960,18 @@ export const RequestCandidateTimeChangeParams = zod.object({
 });
 
 export const requestCandidateTimeChangeBodyExpectedVersionRegExp = new RegExp("^v1_[a-f0-9]{64}$");
+export const requestCandidateTimeChangeBodyAvailabilityNotesMax = 1000;
 
 export const RequestCandidateTimeChangeBody = zod.object({
   confirm: zod.literal(true),
   expectedVersion: zod.string().regex(requestCandidateTimeChangeBodyExpectedVersionRegExp),
+  availabilityNotes: zod
+    .string()
+    .max(requestCandidateTimeChangeBodyAvailabilityNotesMax)
+    .optional(),
 });
+
+export const requestCandidateTimeChangeResponseRequestAvailabilityNotesMax = 1000;
 
 export const RequestCandidateTimeChangeResponse = zod.object({
   scheduleId: zod.string(),
@@ -2710,6 +2989,10 @@ export const RequestCandidateTimeChangeResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(requestCandidateTimeChangeResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -2728,6 +3011,8 @@ export const WithdrawCandidateTimeChangeBody = zod.object({
   expectedVersion: zod.string().regex(withdrawCandidateTimeChangeBodyExpectedVersionRegExp),
 });
 
+export const withdrawCandidateTimeChangeResponseRequestAvailabilityNotesMax = 1000;
+
 export const WithdrawCandidateTimeChangeResponse = zod.object({
   scheduleId: zod.string(),
   version: zod.string(),
@@ -2744,6 +3029,10 @@ export const WithdrawCandidateTimeChangeResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(withdrawCandidateTimeChangeResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -2758,6 +3047,8 @@ export const WithdrawPublicTimeChangeBody = zod.object({
   requestId: zod.string().min(1).max(withdrawPublicTimeChangeBodyRequestIdMax),
   expectedVersion: zod.string().regex(withdrawPublicTimeChangeBodyExpectedVersionRegExp),
 });
+
+export const withdrawPublicTimeChangeResponseRequestAvailabilityNotesMax = 1000;
 
 export const WithdrawPublicTimeChangeResponse = zod.object({
   scheduleId: zod.string(),
@@ -2775,6 +3066,10 @@ export const WithdrawPublicTimeChangeResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(withdrawPublicTimeChangeResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -2782,6 +3077,8 @@ export const WithdrawPublicTimeChangeResponse = zod.object({
 export const GetStaffTimeChangeRequestParams = zod.object({
   scheduleId: zod.coerce.string(),
 });
+
+export const getStaffTimeChangeRequestResponseRequestAvailabilityNotesMax = 1000;
 
 export const GetStaffTimeChangeRequestResponse = zod.object({
   scheduleId: zod.string(),
@@ -2799,6 +3096,10 @@ export const GetStaffTimeChangeRequestResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(getStaffTimeChangeRequestResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -2812,6 +3113,8 @@ export const reviewStaffTimeChangeRequestBodyRequestIdMax = 100;
 export const ReviewStaffTimeChangeRequestBody = zod.object({
   requestId: zod.string().min(1).max(reviewStaffTimeChangeRequestBodyRequestIdMax),
 });
+
+export const reviewStaffTimeChangeRequestResponseRequestAvailabilityNotesMax = 1000;
 
 export const ReviewStaffTimeChangeRequestResponse = zod.object({
   scheduleId: zod.string(),
@@ -2829,6 +3132,10 @@ export const ReviewStaffTimeChangeRequestResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(reviewStaffTimeChangeRequestResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -2836,6 +3143,8 @@ export const ReviewStaffTimeChangeRequestResponse = zod.object({
 export const ReadPublicTimeChangeRequestBody = zod.object({
   token: zod.string(),
 });
+
+export const readPublicTimeChangeRequestResponseRequestAvailabilityNotesMax = 1000;
 
 export const ReadPublicTimeChangeRequestResponse = zod.object({
   scheduleId: zod.string(),
@@ -2853,6 +3162,10 @@ export const ReadPublicTimeChangeRequestResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(readPublicTimeChangeRequestResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -2864,6 +3177,8 @@ export const RequestPublicTimeChangeBody = zod.object({
   confirm: zod.literal(true),
   expectedVersion: zod.string().regex(requestPublicTimeChangeBodyExpectedVersionRegExp),
 });
+
+export const requestPublicTimeChangeResponseRequestAvailabilityNotesMax = 1000;
 
 export const RequestPublicTimeChangeResponse = zod.object({
   scheduleId: zod.string(),
@@ -2881,6 +3196,10 @@ export const RequestPublicTimeChangeResponse = zod.object({
       reviewedAt: zod.date().nullable(),
       withdrawnAt: zod.date().nullable(),
       currentProposal: zod.boolean(),
+      availabilityNotes: zod
+        .string()
+        .max(requestPublicTimeChangeResponseRequestAvailabilityNotesMax)
+        .nullable(),
     })
     .nullable(),
 });
@@ -3063,6 +3382,80 @@ export const GetCareerCampaignStatusResponse = zod.object({
   ),
   hasMore: zod.boolean(),
   nextCursor: zod.string().nullable(),
+});
+
+/**
+ * @summary Read private per-user background synchronization health and recoverable holds
+ */
+export const GetOutlookBackgroundSyncResponse = zod.object({
+  enabled: zod.boolean(),
+  state: zod.string(),
+  errorCode: zod.string().nullable(),
+  checkedAt: zod.string().nullable(),
+  nextAttemptAt: zod.string().nullable(),
+  links: zod.array(
+    zod.object({
+      scheduleId: zod.string(),
+      state: zod.string(),
+      errorCode: zod.string().nullable(),
+      checkedAt: zod.string().nullable(),
+    }),
+  ),
+});
+
+/**
+ * @summary Explicitly enable, pause or check synchronization for the same connected mailbox
+ */
+export const SetOutlookBackgroundSyncBody = zod.object({
+  action: zod.enum(["enable", "pause", "check", "reset"]),
+  confirm: zod.literal(true),
+});
+
+export const SetOutlookBackgroundSyncResponse = zod.object({
+  enabled: zod.boolean(),
+  state: zod.string(),
+  errorCode: zod.string().nullable(),
+  checkedAt: zod.string().nullable(),
+  nextAttemptAt: zod.string().nullable(),
+  links: zod.array(
+    zod.object({
+      scheduleId: zod.string(),
+      state: zod.string(),
+      errorCode: zod.string().nullable(),
+      checkedAt: zod.string().nullable(),
+    }),
+  ),
+});
+
+/**
+ * @summary Enroll an aligned personal hold or pause its background synchronization
+ */
+export const SetOutlookScheduleSyncParams = zod.object({
+  scheduleId: zod.coerce.string(),
+});
+
+export const setOutlookScheduleSyncBodyExpectedVersionRegExp = new RegExp("^v1_[0-9a-f]{64}$");
+
+export const SetOutlookScheduleSyncBody = zod.object({
+  enabled: zod.boolean(),
+  confirm: zod.literal(true),
+  expectedVersion: zod.string().regex(setOutlookScheduleSyncBodyExpectedVersionRegExp),
+});
+
+export const SetOutlookScheduleSyncResponse = zod.object({
+  enabled: zod.boolean(),
+  state: zod.string(),
+  errorCode: zod.string().nullable(),
+  checkedAt: zod.string().nullable(),
+  nextAttemptAt: zod.string().nullable(),
+  links: zod.array(
+    zod.object({
+      scheduleId: zod.string(),
+      state: zod.string(),
+      errorCode: zod.string().nullable(),
+      checkedAt: zod.string().nullable(),
+    }),
+  ),
 });
 
 /**
@@ -3303,6 +3696,13 @@ export const GetOutlookInvitationChangeResponse = zod.object({
   organizerEmail: zod.string().nullable(),
   previousScheduledAt: zod.date().nullable(),
   previousEndAt: zod.date().nullable(),
+  panelRecipients: zod.array(
+    zod.object({
+      userId: zod.string(),
+      name: zod.string(),
+      email: zod.string().email(),
+    }),
+  ),
 });
 
 /**
@@ -3333,6 +3733,13 @@ export const UpdateOutlookInvitationResponse = zod.object({
   organizerEmail: zod.string().nullable(),
   previousScheduledAt: zod.date().nullable(),
   previousEndAt: zod.date().nullable(),
+  panelRecipients: zod.array(
+    zod.object({
+      userId: zod.string(),
+      name: zod.string(),
+      email: zod.string().email(),
+    }),
+  ),
 });
 
 /**
@@ -3439,32 +3846,37 @@ export const GetGoogleInvitationOperationParams = zod.object({
   scheduleId: zod.coerce.string(),
 });
 
-export const getGoogleInvitationOperationResponsePanelRecipientEmailsMax = 5;
+export const getGoogleInvitationOperationResponsePanelRecipientEmailsMax = 0;
 
-export const GetGoogleInvitationOperationResponse = zod.object({
-  provider: zod.enum(["google"]),
-  scheduleId: zod.string(),
-  version: zod.string(),
-  kind: zod.enum(["reschedule", "cancel"]),
-  status: zod.enum(["unavailable", "ready", "current", "accepted", "needs_review"]),
-  recipientEmail: zod.string(),
-  panelRecipientEmails: zod
-    .array(zod.string().email())
-    .max(getGoogleInvitationOperationResponsePanelRecipientEmailsMax)
-    .optional(),
-  organizerEmail: zod.string().nullable(),
-  previousStart: zod.date().nullable(),
-  previousEnd: zod.date().nullable(),
-  targetStart: zod.date().nullable(),
-  targetEnd: zod.date().nullable(),
-  sourceEtag: zod.string().nullable(),
-  approvalToken: zod.string().nullable(),
-  reviewExpiresAt: zod.date().nullable(),
-  operationId: zod.string().nullable(),
-  acceptedAt: zod.date().nullable(),
-  meetUrl: zod.string().nullable(),
-  deliveryConfirmed: zod.boolean(),
-});
+export const GetGoogleInvitationOperationResponse = zod
+  .object({
+    provider: zod.enum(["google"]),
+    scheduleId: zod.string(),
+    version: zod.string(),
+    connectionRevision: zod.string().nullable(),
+    kind: zod.enum(["reschedule", "cancel"]),
+    status: zod.enum(["unavailable", "ready", "current", "accepted", "needs_review"]),
+    recipientEmail: zod.string(),
+    panelRecipientEmails: zod
+      .array(zod.string().email())
+      .max(getGoogleInvitationOperationResponsePanelRecipientEmailsMax)
+      .optional(),
+    organizerEmail: zod.string().nullable(),
+    previousStart: zod.date().nullable(),
+    previousEnd: zod.date().nullable(),
+    targetStart: zod.date().nullable(),
+    targetEnd: zod.date().nullable(),
+    sourceEtag: zod.string().nullable(),
+    approvalToken: zod.string().nullable(),
+    reviewExpiresAt: zod.date().nullable(),
+    operationId: zod.string().nullable(),
+    acceptedAt: zod.date().nullable(),
+    meetUrl: zod.string().nullable(),
+    deliveryConfirmed: zod.boolean(),
+  })
+  .describe(
+    "Candidate-and-organizer-only operations on the original Google event. Panels are unsupported.",
+  );
 
 /**
  * @summary Approve exactly one conditional change to the original Google event
@@ -3481,32 +3893,37 @@ export const ApplyGoogleInvitationOperationBody = zod.object({
   reviewExpiresAt: zod.date(),
 });
 
-export const applyGoogleInvitationOperationResponsePanelRecipientEmailsMax = 5;
+export const applyGoogleInvitationOperationResponsePanelRecipientEmailsMax = 0;
 
-export const ApplyGoogleInvitationOperationResponse = zod.object({
-  provider: zod.enum(["google"]),
-  scheduleId: zod.string(),
-  version: zod.string(),
-  kind: zod.enum(["reschedule", "cancel"]),
-  status: zod.enum(["unavailable", "ready", "current", "accepted", "needs_review"]),
-  recipientEmail: zod.string(),
-  panelRecipientEmails: zod
-    .array(zod.string().email())
-    .max(applyGoogleInvitationOperationResponsePanelRecipientEmailsMax)
-    .optional(),
-  organizerEmail: zod.string().nullable(),
-  previousStart: zod.date().nullable(),
-  previousEnd: zod.date().nullable(),
-  targetStart: zod.date().nullable(),
-  targetEnd: zod.date().nullable(),
-  sourceEtag: zod.string().nullable(),
-  approvalToken: zod.string().nullable(),
-  reviewExpiresAt: zod.date().nullable(),
-  operationId: zod.string().nullable(),
-  acceptedAt: zod.date().nullable(),
-  meetUrl: zod.string().nullable(),
-  deliveryConfirmed: zod.boolean(),
-});
+export const ApplyGoogleInvitationOperationResponse = zod
+  .object({
+    provider: zod.enum(["google"]),
+    scheduleId: zod.string(),
+    version: zod.string(),
+    connectionRevision: zod.string().nullable(),
+    kind: zod.enum(["reschedule", "cancel"]),
+    status: zod.enum(["unavailable", "ready", "current", "accepted", "needs_review"]),
+    recipientEmail: zod.string(),
+    panelRecipientEmails: zod
+      .array(zod.string().email())
+      .max(applyGoogleInvitationOperationResponsePanelRecipientEmailsMax)
+      .optional(),
+    organizerEmail: zod.string().nullable(),
+    previousStart: zod.date().nullable(),
+    previousEnd: zod.date().nullable(),
+    targetStart: zod.date().nullable(),
+    targetEnd: zod.date().nullable(),
+    sourceEtag: zod.string().nullable(),
+    approvalToken: zod.string().nullable(),
+    reviewExpiresAt: zod.date().nullable(),
+    operationId: zod.string().nullable(),
+    acceptedAt: zod.date().nullable(),
+    meetUrl: zod.string().nullable(),
+    deliveryConfirmed: zod.boolean(),
+  })
+  .describe(
+    "Candidate-and-organizer-only operations on the original Google event. Panels are unsupported.",
+  );
 
 /**
  * @summary Read own separate staff Meet recording authorization
@@ -3701,23 +4118,28 @@ export const getCalendarWorkingHoursResponseWindowsItemEndRegExp = new RegExp(
 );
 export const getCalendarWorkingHoursResponseWindowsMax = 14;
 
-export const GetCalendarWorkingHoursResponse = zod.object({
-  version: zod.string().uuid().nullable(),
-  timeZone: zod.string().min(1).max(getCalendarWorkingHoursResponseTimeZoneMax).nullable(),
-  windows: zod
-    .array(
-      zod.object({
-        day: zod
-          .number()
-          .min(getCalendarWorkingHoursResponseWindowsItemDayMin)
-          .max(getCalendarWorkingHoursResponseWindowsItemDayMax)
-          .describe("Sunday is 0"),
-        start: zod.string().regex(getCalendarWorkingHoursResponseWindowsItemStartRegExp),
-        end: zod.string().regex(getCalendarWorkingHoursResponseWindowsItemEndRegExp),
-      }),
-    )
-    .max(getCalendarWorkingHoursResponseWindowsMax),
-});
+export const GetCalendarWorkingHoursResponse = zod
+  .object({
+    preferenceStatus: zod.enum(["unknown", "no_preference", "configured"]),
+    version: zod.string().uuid().nullable(),
+    timeZone: zod.string().min(1).max(getCalendarWorkingHoursResponseTimeZoneMax).nullable(),
+    windows: zod
+      .array(
+        zod.object({
+          day: zod
+            .number()
+            .min(getCalendarWorkingHoursResponseWindowsItemDayMin)
+            .max(getCalendarWorkingHoursResponseWindowsItemDayMax)
+            .describe("Sunday is 0"),
+          start: zod.string().regex(getCalendarWorkingHoursResponseWindowsItemStartRegExp),
+          end: zod.string().regex(getCalendarWorkingHoursResponseWindowsItemEndRegExp),
+        }),
+      )
+      .max(getCalendarWorkingHoursResponseWindowsMax),
+  })
+  .describe(
+    "Owner-only preferences. Unknown means not configured, not explicit permission to work any time. Unknown and no_preference add no restriction to calendar-only suggestions; unreadable settings fail closed.",
+  );
 
 /**
  * @summary Save or explicitly clear your own panel working hours
@@ -3766,23 +4188,28 @@ export const saveCalendarWorkingHoursResponseWindowsItemEndRegExp = new RegExp(
 );
 export const saveCalendarWorkingHoursResponseWindowsMax = 14;
 
-export const SaveCalendarWorkingHoursResponse = zod.object({
-  version: zod.string().uuid().nullable(),
-  timeZone: zod.string().min(1).max(saveCalendarWorkingHoursResponseTimeZoneMax).nullable(),
-  windows: zod
-    .array(
-      zod.object({
-        day: zod
-          .number()
-          .min(saveCalendarWorkingHoursResponseWindowsItemDayMin)
-          .max(saveCalendarWorkingHoursResponseWindowsItemDayMax)
-          .describe("Sunday is 0"),
-        start: zod.string().regex(saveCalendarWorkingHoursResponseWindowsItemStartRegExp),
-        end: zod.string().regex(saveCalendarWorkingHoursResponseWindowsItemEndRegExp),
-      }),
-    )
-    .max(saveCalendarWorkingHoursResponseWindowsMax),
-});
+export const SaveCalendarWorkingHoursResponse = zod
+  .object({
+    preferenceStatus: zod.enum(["unknown", "no_preference", "configured"]),
+    version: zod.string().uuid().nullable(),
+    timeZone: zod.string().min(1).max(saveCalendarWorkingHoursResponseTimeZoneMax).nullable(),
+    windows: zod
+      .array(
+        zod.object({
+          day: zod
+            .number()
+            .min(saveCalendarWorkingHoursResponseWindowsItemDayMin)
+            .max(saveCalendarWorkingHoursResponseWindowsItemDayMax)
+            .describe("Sunday is 0"),
+          start: zod.string().regex(saveCalendarWorkingHoursResponseWindowsItemStartRegExp),
+          end: zod.string().regex(saveCalendarWorkingHoursResponseWindowsItemEndRegExp),
+        }),
+      )
+      .max(saveCalendarWorkingHoursResponseWindowsMax),
+  })
+  .describe(
+    "Owner-only preferences. Unknown means not configured, not explicit permission to work any time. Unknown and no_preference add no restriction to calendar-only suggestions; unreadable settings fail closed.",
+  );
 
 /**
  * @summary Read your own explicit panel-availability sharing consent
@@ -3961,6 +4388,7 @@ export const GetStaffNotificationsResponseItem = zod.object({
 export const GetStaffNotificationsResponse = zod.array(GetStaffNotificationsResponseItem);
 
 /**
+ * Private non-cacheable assigned work only. Existing staff labels grant no offer authority. Cursor preserves exact saved ordering; it is not a snapshot or an authorization grant. Sending uses the separate exact-version controlled-offer action and never follows a read or approval automatically.
  * @summary List offers explicitly assigned to the current employer staff member
  */
 export const getEmployerOfferInboxQueryCursorMax = 600;
@@ -4000,6 +4428,7 @@ export const GetEmployerOfferInboxResponse = zod.object({
 });
 
 /**
+ * Private non-cacheable current assignment, requisition access and candidate privacy are rechecked on every read. Refresh after other reviewers act; the workflow revision must match before any controlled-offer action.
  * @summary Read one currently assigned offer and its original decision evidence
  */
 export const GetEmployerOfferInboxItemParams = zod.object({
@@ -4190,6 +4619,7 @@ export const GetEmployerOfferInboxItemResponse = zod.object({
           deliveryStartedAt: zod.string().optional(),
           deliveryReceiptId: zod.string().optional(),
           deliveryAttemptId: zod.string().optional(),
+          conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
           providerDelivery: zod
             .object({
               provider: zod.enum(["ses"]),
@@ -4230,6 +4660,10 @@ export const GetEmployerOfferInboxItemResponse = zod.object({
               checkedBy: zod.string(),
               reason: zod.string(),
               evidenceReference: zod.string().optional(),
+              deliveryAttemptId: zod.string().optional(),
+              offerId: zod.string().optional(),
+              version: zod.number().optional(),
+              receiptIds: zod.array(zod.string()).optional(),
             })
             .optional(),
           respondedAt: zod.string().optional(),
@@ -4294,6 +4728,7 @@ export const GetEmployerOfferInboxItemResponse = zod.object({
           deliveryStartedAt: zod.string().optional(),
           deliveryReceiptId: zod.string().optional(),
           deliveryAttemptId: zod.string().optional(),
+          conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
           providerDelivery: zod
             .object({
               provider: zod.enum(["ses"]),
@@ -4334,6 +4769,10 @@ export const GetEmployerOfferInboxItemResponse = zod.object({
               checkedBy: zod.string(),
               reason: zod.string(),
               evidenceReference: zod.string().optional(),
+              deliveryAttemptId: zod.string().optional(),
+              offerId: zod.string().optional(),
+              version: zod.number().optional(),
+              receiptIds: zod.array(zod.string()).optional(),
             })
             .optional(),
           respondedAt: zod.string().optional(),
@@ -5348,6 +5787,27 @@ export const GetCandidateAtsImportHistoryResponse = zod.object({
   truncated: zod.boolean(),
 });
 
+export const GetJobPipelineStagesParams = zod.object({
+  jobId: zod.coerce.string(),
+});
+
+export const GetJobPipelineStagesResponse = zod.object({
+  total: zod.number(),
+  stages: zod.record(
+    zod.string(),
+    zod.array(
+      zod.object({
+        stage: zod.string(),
+        stageAuthority: zod
+          .enum(["native", "external"])
+          .describe(
+            "Saved employer declaration, not evidence of a live ATS stage or synchronization",
+          ),
+      }),
+    ),
+  ),
+});
+
 export const GetCandidateAtsStageOwnershipParams = zod.object({
   jobId: zod.coerce.string(),
   workflowId: zod.coerce.string(),
@@ -5362,6 +5822,15 @@ export const GetCandidateAtsStageOwnershipResponse = zod.object({
   declaredAt: zod.string().nullable(),
   canClaim: zod.boolean(),
   canRelease: zod.boolean(),
+  stageObservation: zod
+    .object({
+      state: zod.enum(["current", "stale", "missing", "revoked", "scope_required", "unknown"]),
+      provider: zod.string().nullable(),
+      stageLabel: zod.string().nullable(),
+      observedAt: zod.string().nullable(),
+      checkedAt: zod.string().nullable(),
+    })
+    .optional(),
 });
 
 export const ControlCandidateAtsStageOwnershipParams = zod.object({
@@ -5408,6 +5877,15 @@ export const ControlCandidateAtsStageOwnershipResponse = zod.object({
   declaredAt: zod.string().nullable(),
   canClaim: zod.boolean(),
   canRelease: zod.boolean(),
+  stageObservation: zod
+    .object({
+      state: zod.enum(["current", "stale", "missing", "revoked", "scope_required", "unknown"]),
+      provider: zod.string().nullable(),
+      stageLabel: zod.string().nullable(),
+      observedAt: zod.string().nullable(),
+      checkedAt: zod.string().nullable(),
+    })
+    .optional(),
 });
 
 export const GetCandidateAtsRefreshScheduleParams = zod.object({
@@ -5630,6 +6108,20 @@ export const GetCandidateAtsProfileResponse = zod.object({
   canImport: zod.boolean(),
   candidateId: zod.string().nullable(),
   importedAt: zod.date().nullable(),
+  receipt: zod
+    .union([
+      zod
+        .object({
+          id: zod.string(),
+          fields: zod.array(zod.string()),
+          importedBy: zod.string(),
+        })
+        .describe(
+          "Durable employer-local provenance. Empty fields means an existing profile was linked without overwriting it. The saved request fingerprint binds actor, selection and authorization revisions.",
+        ),
+      zod.null(),
+    ])
+    .optional(),
 });
 
 export const ControlCandidateAtsProfileParams = zod.object({
@@ -5681,6 +6173,20 @@ export const ControlCandidateAtsProfileResponse = zod.object({
     canImport: zod.boolean(),
     candidateId: zod.string().nullable(),
     importedAt: zod.date().nullable(),
+    receipt: zod
+      .union([
+        zod
+          .object({
+            id: zod.string(),
+            fields: zod.array(zod.string()),
+            importedBy: zod.string(),
+          })
+          .describe(
+            "Durable employer-local provenance. Empty fields means an existing profile was linked without overwriting it. The saved request fingerprint binds actor, selection and authorization revisions.",
+          ),
+        zod.null(),
+      ])
+      .optional(),
   }),
   preview: zod
     .object({
@@ -6492,6 +6998,7 @@ export const GetCandidateWorkflowOfferResponse = zod.object({
       deliveryStartedAt: zod.string().optional(),
       deliveryReceiptId: zod.string().optional(),
       deliveryAttemptId: zod.string().optional(),
+      conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
       providerDelivery: zod
         .object({
           provider: zod.enum(["ses"]),
@@ -6532,6 +7039,10 @@ export const GetCandidateWorkflowOfferResponse = zod.object({
           checkedBy: zod.string(),
           reason: zod.string(),
           evidenceReference: zod.string().optional(),
+          deliveryAttemptId: zod.string().optional(),
+          offerId: zod.string().optional(),
+          version: zod.number().optional(),
+          receiptIds: zod.array(zod.string()).optional(),
         })
         .optional(),
       respondedAt: zod.string().optional(),
@@ -6596,6 +7107,7 @@ export const GetCandidateWorkflowOfferResponse = zod.object({
       deliveryStartedAt: zod.string().optional(),
       deliveryReceiptId: zod.string().optional(),
       deliveryAttemptId: zod.string().optional(),
+      conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
       providerDelivery: zod
         .object({
           provider: zod.enum(["ses"]),
@@ -6636,6 +7148,10 @@ export const GetCandidateWorkflowOfferResponse = zod.object({
           checkedBy: zod.string(),
           reason: zod.string(),
           evidenceReference: zod.string().optional(),
+          deliveryAttemptId: zod.string().optional(),
+          offerId: zod.string().optional(),
+          version: zod.number().optional(),
+          receiptIds: zod.array(zod.string()).optional(),
         })
         .optional(),
       respondedAt: zod.string().optional(),
@@ -6683,6 +7199,8 @@ export const controlCandidateWorkflowOfferBodyReasonMax = 4000;
 
 export const controlCandidateWorkflowOfferBodyDeliveryAttemptIdMax = 128;
 
+export const controlCandidateWorkflowOfferBodyOfferIdMax = 128;
+
 export const controlCandidateWorkflowOfferBodyEvidenceReferenceMin = 10;
 export const controlCandidateWorkflowOfferBodyEvidenceReferenceMax = 1000;
 
@@ -6720,6 +7238,9 @@ export const ControlCandidateWorkflowOfferBody = zod.object({
     .min(1)
     .max(controlCandidateWorkflowOfferBodyDeliveryAttemptIdMax)
     .optional(),
+  offerId: zod.string().min(1).max(controlCandidateWorkflowOfferBodyOfferIdMax).optional(),
+  expectedVersion: zod.number().min(1).optional(),
+  acknowledgeReconciliation: zod.boolean().optional(),
   evidenceReference: zod
     .string()
     .min(controlCandidateWorkflowOfferBodyEvidenceReferenceMin)
@@ -6830,6 +7351,7 @@ export const ControlCandidateWorkflowOfferResponse = zod.object({
       deliveryStartedAt: zod.string().optional(),
       deliveryReceiptId: zod.string().optional(),
       deliveryAttemptId: zod.string().optional(),
+      conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
       providerDelivery: zod
         .object({
           provider: zod.enum(["ses"]),
@@ -6870,6 +7392,10 @@ export const ControlCandidateWorkflowOfferResponse = zod.object({
           checkedBy: zod.string(),
           reason: zod.string(),
           evidenceReference: zod.string().optional(),
+          deliveryAttemptId: zod.string().optional(),
+          offerId: zod.string().optional(),
+          version: zod.number().optional(),
+          receiptIds: zod.array(zod.string()).optional(),
         })
         .optional(),
       respondedAt: zod.string().optional(),
@@ -6934,6 +7460,7 @@ export const ControlCandidateWorkflowOfferResponse = zod.object({
       deliveryStartedAt: zod.string().optional(),
       deliveryReceiptId: zod.string().optional(),
       deliveryAttemptId: zod.string().optional(),
+      conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
       providerDelivery: zod
         .object({
           provider: zod.enum(["ses"]),
@@ -6974,6 +7501,10 @@ export const ControlCandidateWorkflowOfferResponse = zod.object({
           checkedBy: zod.string(),
           reason: zod.string(),
           evidenceReference: zod.string().optional(),
+          deliveryAttemptId: zod.string().optional(),
+          offerId: zod.string().optional(),
+          version: zod.number().optional(),
+          receiptIds: zod.array(zod.string()).optional(),
         })
         .optional(),
       respondedAt: zod.string().optional(),
@@ -8594,6 +9125,7 @@ export const GetJobWorkflowStateResponse = zod.object({
               deliveryStartedAt: zod.string().optional(),
               deliveryReceiptId: zod.string().optional(),
               deliveryAttemptId: zod.string().optional(),
+              conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
               providerDelivery: zod
                 .object({
                   provider: zod.enum(["ses"]),
@@ -8636,6 +9168,10 @@ export const GetJobWorkflowStateResponse = zod.object({
                   checkedBy: zod.string(),
                   reason: zod.string(),
                   evidenceReference: zod.string().optional(),
+                  deliveryAttemptId: zod.string().optional(),
+                  offerId: zod.string().optional(),
+                  version: zod.number().optional(),
+                  receiptIds: zod.array(zod.string()).optional(),
                 })
                 .optional(),
               respondedAt: zod.string().optional(),
@@ -8718,6 +9254,7 @@ export const GetJobWorkflowStateResponse = zod.object({
                 deliveryStartedAt: zod.string().optional(),
                 deliveryReceiptId: zod.string().optional(),
                 deliveryAttemptId: zod.string().optional(),
+                conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
                 providerDelivery: zod
                   .object({
                     provider: zod.enum(["ses"]),
@@ -8760,6 +9297,10 @@ export const GetJobWorkflowStateResponse = zod.object({
                     checkedBy: zod.string(),
                     reason: zod.string(),
                     evidenceReference: zod.string().optional(),
+                    deliveryAttemptId: zod.string().optional(),
+                    offerId: zod.string().optional(),
+                    version: zod.number().optional(),
+                    receiptIds: zod.array(zod.string()).optional(),
                   })
                   .optional(),
                 respondedAt: zod.string().optional(),
@@ -8958,6 +9499,7 @@ export const GetJobWorkflowStateResponse = zod.object({
               deliveryStartedAt: zod.string().optional(),
               deliveryReceiptId: zod.string().optional(),
               deliveryAttemptId: zod.string().optional(),
+              conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
               providerDelivery: zod
                 .object({
                   provider: zod.enum(["ses"]),
@@ -9000,6 +9542,10 @@ export const GetJobWorkflowStateResponse = zod.object({
                   checkedBy: zod.string(),
                   reason: zod.string(),
                   evidenceReference: zod.string().optional(),
+                  deliveryAttemptId: zod.string().optional(),
+                  offerId: zod.string().optional(),
+                  version: zod.number().optional(),
+                  receiptIds: zod.array(zod.string()).optional(),
                 })
                 .optional(),
               respondedAt: zod.string().optional(),
@@ -9082,6 +9628,7 @@ export const GetJobWorkflowStateResponse = zod.object({
                 deliveryStartedAt: zod.string().optional(),
                 deliveryReceiptId: zod.string().optional(),
                 deliveryAttemptId: zod.string().optional(),
+                conflictingDeliveryReceiptIds: zod.array(zod.string()).optional(),
                 providerDelivery: zod
                   .object({
                     provider: zod.enum(["ses"]),
@@ -9124,6 +9671,10 @@ export const GetJobWorkflowStateResponse = zod.object({
                     checkedBy: zod.string(),
                     reason: zod.string(),
                     evidenceReference: zod.string().optional(),
+                    deliveryAttemptId: zod.string().optional(),
+                    offerId: zod.string().optional(),
+                    version: zod.number().optional(),
+                    receiptIds: zod.array(zod.string()).optional(),
                   })
                   .optional(),
                 respondedAt: zod.string().optional(),
@@ -9398,23 +9949,27 @@ export const ControlWorkflowLivePilotParams = zod.object({
 export const controlWorkflowLivePilotBodyIdempotencyKeyMin = 8;
 export const controlWorkflowLivePilotBodyIdempotencyKeyMax = 120;
 
-export const ControlWorkflowLivePilotBody = zod.object({
-  idempotencyKey: zod
-    .string()
-    .min(controlWorkflowLivePilotBodyIdempotencyKeyMin)
-    .max(controlWorkflowLivePilotBodyIdempotencyKeyMax),
-  expectedRevision: zod.number().min(1),
-  action: zod.enum(["activate", "revoke", "approve_recipient", "revoke_recipient"]),
-  controlledEmail: zod.string().email().optional(),
-  acknowledgeUnknownCosts: zod.boolean().optional(),
-  acknowledgeTestRecipient: zod
-    .boolean()
-    .optional()
-    .describe(
-      "Attest that this is a fictional profile and an owner-controlled internal test inbox",
-    ),
-  stepKey: zod.enum(["screening", "verification", "engagement", "ai_interview"]).optional(),
-});
+export const ControlWorkflowLivePilotBody = zod
+  .object({
+    idempotencyKey: zod
+      .string()
+      .min(controlWorkflowLivePilotBodyIdempotencyKeyMin)
+      .max(controlWorkflowLivePilotBodyIdempotencyKeyMax),
+    expectedRevision: zod.number().min(1),
+    action: zod.enum(["activate", "revoke", "approve_recipient", "revoke_recipient"]),
+    controlledEmail: zod.string().email().optional(),
+    acknowledgeUnknownCosts: zod.boolean().optional(),
+    acknowledgeTestRecipient: zod
+      .boolean()
+      .optional()
+      .describe(
+        "Attest that this is a fictional profile and an owner-controlled internal test inbox",
+      ),
+    stepKey: zod.enum(["screening", "verification", "engagement", "ai_interview"]).optional(),
+  })
+  .describe(
+    "Explicit single-step isolated internal permit, not sourcing-meter authority. Verification requires unchanged human-reviewed saved screening evidence and a current active staff inbox, even when candidate-login test permission exists. Identity advice stays pending for human resolution; no job-fit scoring or outreach is authorized.",
+  );
 
 export const ControlWorkflowLivePilotResponse = zod.object({
   id: zod.string(),
@@ -10480,6 +11035,33 @@ export const GetInterviewSummaryResponse = zod.object({
   redFlags: zod.array(zod.string()),
   recommendation: zod.enum(["strong_yes", "yes", "maybe", "no", "strong_no"]),
   recruiterSummary: zod.string(),
+  claimEvidenceReview: zod
+    .object({
+      notice: zod.string(),
+      claims: zod.array(
+        zod.object({
+          claimId: zod.string(),
+          field: zod.string(),
+          claim: zod.string(),
+          status: zod.enum([
+            "candidate_statement",
+            "unreviewed",
+            "unsupported",
+            "possible_contradiction",
+          ]),
+          explanation: zod.string(),
+          answers: zod.array(
+            zod.object({
+              sessionId: zod.string(),
+              answerId: zod.string(),
+              questionId: zod.string().nullable(),
+              answer: zod.string(),
+            }),
+          ),
+        }),
+      ),
+    })
+    .optional(),
   transcript: zod.array(
     zod.object({
       questionId: zod.string(),

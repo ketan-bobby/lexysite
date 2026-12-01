@@ -25,6 +25,11 @@ const baseline = JSON.parse(
 const { results, run, record, required, finish } = createAssistedBaselineRunner({ root, logs });
 
 const apiTests = [
+  "src/lib/candidate-display-name.test.ts",
+  "src/routes/portal-withdrawal-handler.test.ts",
+  "src/lib/agents/orchestrator-runtime-regressions.test.ts",
+  "src/routes/nullable-result-regressions.test.ts",
+  "src/routes/record-field-regressions.test.ts",
   "src/lib/weekly-digest-recap.test.ts",
   "src/lib/mail-hold-review.test.ts",
   "src/routes/mail-holds.test.ts",
@@ -53,8 +58,7 @@ const apiTests = [
   "scripts/offer-session-journal.test.ts",
   "scripts/smoke-target-guard.test.mjs",
   "src/routes/job-create-development-privacy.test.ts",
-  "src/lib/role-alert-safety.test.ts",
-  "src/routes/compliance-analytics-authorization.test.ts",
+  "src/routes/job-career-privacy-isolated.test.ts",
   "src/routes/candidate-connection-engine-auth.test.ts",
   "src/routes/candidate-development-firewall.test.ts",
   "src/routes/candidate-database-privacy-seal.test.ts",
@@ -67,6 +71,7 @@ const apiTests = [
   "src/routes/meeting-assistant-readiness.test.ts",
   "src/routes/google-calendar-pilot.test.ts",
   "src/lib/google-staff-service.test.ts",
+  "src/lib/google-staff-actor.test.ts",
   "src/lib/google-staff-provider.test.ts",
   "src/routes/google-staff-calendar.test.ts",
   "src/lib/google-interview-event.test.ts",
@@ -101,6 +106,9 @@ const apiTests = [
   "src/lib/ats-connectors/greenhouse-offer-controls.test.ts",
   "src/lib/ats-connectors/greenhouse-offer-http.test.ts",
   "src/lib/ats-connectors/greenhouse-offer-assembly.test.ts",
+  "src/lib/greenhouse-offer-bootstrap.test.ts",
+  "src/lib/greenhouse-offer-workspace-authority.test.ts",
+  "src/routes/controlled-offers-bootstrap.test.ts",
   "src/lib/ats-connectors/greenhouse-offer-configuration.test.ts",
   "src/lib/ats-connectors/zoho-stage-requests.test.ts",
   "src/lib/ats-connectors/zoho-stage-request-store.test.ts",
@@ -112,6 +120,8 @@ const apiTests = [
   "src/lib/outlook-calendar-core.test.ts",
   "src/lib/outlook-calendar-operation.test.ts",
   "src/routes/outlook-calendar-revision.test.ts",
+  "src/routes/outlook-invitation-changes.test.ts",
+  "src/routes/outlook-invitation-authority.test.ts",
   "src/routes/candidate-schedule-confirmation.test.ts",
   "src/lib/coordinator-schedule-input.test.ts",
   "src/routes/coordinator-schedule-access.test.ts",
@@ -119,7 +129,6 @@ const apiTests = [
   "src/routes/outreach-outcome-access.test.ts",
   "src/routes/career-campaign-access.test.ts",
   "src/routes/agent-job-access.test.ts",
-  "src/routes/candidate-erasure.test.ts",
   "src/lib/erasure-cleanup.test.ts",
   "src/lib/candidate-erasure-barrier.test.ts",
   "src/lib/candidate-account-erasure.test.ts",
@@ -147,8 +156,13 @@ const apiTests = [
   "src/routes/recruiting-workflows.test.ts",
   "src/routes/recruiting-workflow-journey.integration.test.ts",
   "src/routes/sourcing-controls.test.ts",
+  "src/lib/sourcing-live-adapters.test.ts",
+  "src/lib/sourcing-native-provider-ports.test.ts",
+  "src/lib/sourcing-native-transports.test.ts",
   "src/lib/sourcing-cost-analysis.test.ts",
   "src/lib/vendor-usage.test.ts",
+  "src/lib/sourcing-native-receipts.test.ts",
+  "src/lib/sourcing-internal-receipts.test.ts",
   "src/lib/vendor-usage-coverage.test.ts",
   "src/lib/workflow-shadow.test.ts",
   "src/lib/workflow-runtime-evidence.test.ts",
@@ -184,6 +198,8 @@ const webTests = [
   "src/components/scheduling/google-meet-recording-state.test.ts",
   "src/lib/meeting-live-capture.test.ts",
   "src/components/scheduling/outlook-panel-invitation-state.test.ts",
+  "src/components/scheduling/outlook-invitation-change-state.test.ts",
+  "src/components/scheduling/OutlookInvitationChange.test.ts",
   "src/components/scheduling/google-calendar-pilot-state.test.ts",
   "src/lib/offer-draft-availability.test.ts",
   "src/lib/offer-action-availability.test.ts",
@@ -202,6 +218,7 @@ const webTests = [
   "src/lib/schedule-save.test.ts",
   "src/lib/schedule-edit.test.ts",
   "src/lib/native-schedule-status.test.ts",
+  "src/lib/generated-session-bootstrap.test.ts",
   "src/lib/interview-time-display.test.ts",
   "src/lib/schedule-applications.test.ts",
   "src/lib/outlook-panel-consent.test.ts",
@@ -224,15 +241,25 @@ const webTests = [
   "src/lib/interview-verification-flow.test.ts",
 ];
 
+// Refresh shared declarations before leaf checks; otherwise schema/contract
+// changes can appear as missing exports from stale lib build output.
+required("shared-library-types", "pnpm", ["run", "typecheck:libs"]);
+// Check the entire API src graph (including tests) before runtime regressions.
+// Use the package command so this gate cannot drift to a narrower compiler scope.
+required("api-typecheck", "pnpm", ["--filter", "@workspace/api-server", "run", "typecheck"]);
 required("baseline-batch-planner", process.execPath, [
   "--import",
   guard,
   "--test",
   "scripts/assisted-test-batches.test.mjs",
+  "scripts/outlook-invitation-release-hook.test.mjs",
+  "scripts/panel-invitation-release-hook.test.mjs",
   "scripts/assisted-test-shards.test.mjs",
   "scripts/assisted-baseline-progress.test.mjs",
   "scripts/assisted-baseline-runner.test.mjs",
+  "scripts/check-assisted-baseline.test.mjs",
   "scripts/validation-exclusivity.test.mjs",
+  "scripts/check-scheduling-release.test.mjs",
   "scripts/check-recent-db-schema.test.mjs",
   "scripts/check-ats-db-schema.test.mjs",
   "scripts/check-meeting-usage-schema.test.mjs",
@@ -262,6 +289,28 @@ required("meeting-usage-database-schema", process.execPath, [
   "--import",
   guard,
   "scripts/check-meeting-usage-schema.mjs",
+]);
+// Erasure controllers must run only against their credential-free, disposable
+// PostgreSQL cluster, never in a batch inheriting the application database.
+required("candidate-erasure-sandbox", "pnpm", [
+  "--filter",
+  "@workspace/api-server",
+  "run",
+  "test:candidate-erasure-sandbox",
+]);
+required("role-alert-sandbox", "pnpm", [
+  "--filter",
+  "@workspace/api-server",
+  "run",
+  "test:role-alerts",
+]);
+// This suite verifies its private socket-only database before fixture writes;
+// direct Node batching cannot supply that authority and must not run it.
+required("compliance-analytics-sandbox", "pnpm", [
+  "--filter",
+  "@workspace/api-server",
+  "run",
+  "test:compliance-analytics",
 ]);
 // Bound the growing journey by disjoint top-level test names. Run sequentially
 // with separate disposable fixtures; keep all tests and the existing timeout.
@@ -319,6 +368,9 @@ required(
   path.join(root, "artifacts/lexy"),
 );
 required("frontend-typecheck", "pnpm", ["--filter", "@workspace/lexy", "run", "typecheck"]);
+required("outlook-panel-isolated", process.execPath, [
+  path.join(root, "scripts/test-outlook-panel-isolated.mjs"),
+]);
 required("meeting-notes-browser", "pnpm", [
   "--filter",
   "@workspace/lexy",
@@ -327,6 +379,7 @@ required("meeting-notes-browser", "pnpm", [
   "scripts/check-meeting-notes-browser.mjs",
 ]);
 required("controlled-offer-browser", "pnpm", ["run", "test:offer-browser"]);
+required("outlook-invitation-browser", "pnpm", ["run", "test:outlook-invitation-browser"]);
 required("session-handoff-browser", "pnpm", [
   "--filter",
   "@workspace/lexy",
@@ -394,15 +447,6 @@ required("greenhouse-offer-browser", "pnpm", [
   "run",
   "test:greenhouse-offer-browser",
 ]);
-required("api-typecheck", "pnpm", [
-  "--filter",
-  "@workspace/api-server",
-  "exec",
-  "tsc",
-  "--noEmit",
-  "--pretty",
-  "false",
-]);
 required("api-build-and-guards", "pnpm", ["--filter", "@workspace/api-server", "run", "build"]);
 
 const lintPath = path.join(logs, "lint.json");
@@ -461,4 +505,7 @@ process.exitCode = finish();
 process.stdout.write(`Full logs: ${logs}\n`);
 process.stdout.write(
   "This focused gate includes strict API and frontend typechecks; it is not proof of every UI journey or live provider acceptance.\n",
+);
+process.stdout.write(
+  "Scheduling PostgreSQL release evidence: NOT RUN by this baseline. Run pnpm test:release-scheduling-postgres separately with an independently verified development fingerprint; a baseline pass does not satisfy that gate.\n",
 );

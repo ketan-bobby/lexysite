@@ -54,7 +54,7 @@ export const googleScenarios = [
         card,
       );
       const text = await body(f);
-      assert.match(text, /Staff\/employer account binding is not configured/);
+      assert.match(text, /does not establish staff\/employer account binding/);
       assert.match(text, /not proof of meeting-creation permission/);
       assert.match(text, /does not authorize/);
       assert.equal(text.includes("@"), false);

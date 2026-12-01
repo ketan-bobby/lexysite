@@ -397,11 +397,11 @@ export function GoogleInvitationOperation({ schedule }: { schedule: Schedule }) 
                   className="text-xs text-muted-foreground"
                   data-testid="text-google-operation-notice"
                 >
-                  Google may email the candidate and all listed panel recipients about this change.
+                  Google may email the candidate and any listed panel recipients about this change.
                   Lexy cannot confirm delivery. This changes the existing event, not its guest list.
                   {reviewed.kind === "reschedule"
-                    ? " All current panel calendars and saved working hours are rechecked before the update. A busy or unverifiable calendar stops the update; availability is not reserved until Google accepts it."
-                    : " Cancellation does not require panel availability."}
+                    ? " Every currently consented panel calendar (including yours) and saved working hours are rechecked before the update. A busy or unverifiable calendar stops the update; availability checks do not reserve this time."
+                    : " Cancellation does not require an availability check."}
                 </p>
                 <label className="flex items-start gap-2">
                   <input

@@ -1,4 +1,5 @@
 import { recallEventsHandler } from "./routes/recall-events";
+import { atsStageOwnershipErrorHandler } from "./middlewares/ats-stage-ownership";
 /**
  * app.ts — Express Application Factory
  *
@@ -226,6 +227,8 @@ if (frontendDist && fs.existsSync(frontendDist)) {
 
   logger.info({ frontendDist }, "Serving frontend static files");
 }
+
+app.use(atsStageOwnershipErrorHandler);
 
 /* ── Global error handler ────────────────────────────────────────────────────
  * Captures everything any route handler or downstream middleware `throw`s

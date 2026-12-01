@@ -5,6 +5,7 @@ import {
   jobsTable,
   recruitingWorkflowsTable as workflows,
   userNotificationsTable as notifications,
+  type User,
 } from "@workspace/db";
 import type { WorkflowScope } from "./recruiting-workflows";
 import { offerAuthority } from "./offer-routing";
@@ -48,9 +49,36 @@ export async function syncOfferNotifications(
         ),
       );
   }
+  const rows = await currentOfferNotifications(tx, scope, row);
+  // Delete obsolete actionable alerts, preserving mark-read for an unchanged pending task.
+  await tx.delete(notifications).where(
+    and(
+      eq(notifications.tenantId, row.tenantId),
+      eq(notifications.type, type),
+      sql`${notifications.id} LIKE ${`${notificationPrefix(row)}%`}`,
+      rows.length
+        ? notInArray(
+            notifications.id,
+            rows.map((r) => r.id),
+          )
+        : undefined,
+    ),
+  );
+  if (rows.length) await tx.insert(notifications).values(rows).onConflictDoNothing();
+}
+
+type Row = typeof workflows.$inferSelect;
+function notificationPrefix(row: Pick<Row, "tenantId" | "id">) {
+  return `offer-action:${createHash("sha256").update(`${row.tenantId}:${row.id}`).digest("hex").slice(0, 24)}:`;
+}
+
+/** Derive current obligations without writing, enrolling historical records or contacting anyone. */
+async function currentOfferNotifications(tx: Handle, scope: WorkflowScope, row: Row) {
+  const step = row.steps.find((s) => s.key === "hiring_decision");
+  if (!step?.offerNotificationsTracked) return [];
   const inboxUrl = `/offer-inbox?workflow=${encodeURIComponent(row.id)}`;
   const recoveryUrl = `/jobs/${encodeURIComponent(row.jobId)}?tab=overview`;
-  const prefix = `offer-action:${createHash("sha256").update(`${row.tenantId}:${row.id}`).digest("hex").slice(0, 24)}:`;
+  const prefix = notificationPrefix(row);
   // Alerts intentionally contain no names, compensation, response capabilities or legal terms.
   const pending: Array<{
     userId: string;
@@ -62,7 +90,12 @@ export async function syncOfferNotifications(
   const authority = await offerAuthority(tx, scope, row);
   const config = authority.config;
   const offer = step.controlledOffer;
-  const status = offer ? offerView(offer).status : "unprepared";
+  const status = offer
+    ? ["draft", "review_required", "approved"].includes(offer.status) &&
+      Date.parse(offer.terms.expiresAt) <= Date.now()
+      ? "expired"
+      : offerView(offer).status
+    : "unprepared";
   const { candidateAllowed } = await import("../routes/recruiting-workflows");
   const [job] = await tx
     .select()
@@ -112,7 +145,7 @@ export async function syncOfferNotifications(
     const missing = fields.filter(
       (field) => !authority.available.some((u) => u.id === config[field]),
     );
-    if (missing.length && offer) {
+    if (missing.length) {
       for (const admin of authority.available.filter((u) => u.role === "tenant_admin"))
         add(
           admin.id,
@@ -176,6 +209,7 @@ export async function syncOfferNotifications(
         JSON.stringify([
           row.tenantId,
           row.id,
+          row.revision,
           p.userId,
           p.key,
           status,
@@ -195,21 +229,81 @@ export async function syncOfferNotifications(
     message: p.message,
     actionUrl: p.actionUrl,
   }));
-  // Delete obsolete actionable alerts, preserving mark-read for an unchanged pending task.
-  await tx.delete(notifications).where(
-    and(
-      eq(notifications.tenantId, row.tenantId),
-      eq(notifications.type, type),
-      sql`${notifications.id} LIKE ${`${prefix}%`}`,
-      rows.length
-        ? notInArray(
-            notifications.id,
-            rows.map((r) => r.id),
-          )
-        : undefined,
-    ),
-  );
-  if (rows.length) await tx.insert(notifications).values(rows).onConflictDoNothing();
+  return rows;
+}
+
+/**
+ * Revalidate before pagination/counting, not just on the five-minute sweep.
+ * A departed/reassigned operator's stored alert must not remain a current action.
+ * Only inspect this caller's existing offer pointers; never enroll or backfill here.
+ */
+export async function visibleOfferNotificationIds(user: Pick<User, "id" | "tenantId" | "status">) {
+  if (user.status !== "active") return [];
+  const stored = await dbAdmin
+    .select({
+      id: notifications.id,
+      actionUrl: notifications.actionUrl,
+    })
+    .from(notifications)
+    .where(
+      and(
+        eq(notifications.userId, user.id),
+        eq(notifications.tenantId, user.tenantId),
+        eq(notifications.type, type),
+      ),
+    );
+  const scopes = new Map<string, { workflowId?: string; jobId?: string }>();
+  for (const notice of stored) {
+    // Local-only links deliberately stay in the environment serving these records.
+    if (!notice.actionUrl?.startsWith("/") || notice.actionUrl.startsWith("//")) continue;
+    const url = new URL(notice.actionUrl, "https://offer-notifications.invalid");
+    const workflowId = url.pathname === "/offer-inbox" ? url.searchParams.get("workflow") : null;
+    const jobId = /^\/jobs\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (workflowId) scopes.set(`workflow:${workflowId}`, { workflowId });
+    else if (jobId) scopes.set(`job:${jobId}`, { jobId });
+  }
+  const valid = new Set<string>();
+  const seen = new Set<string>();
+  for (const scope of scopes.values()) {
+    const rows = await dbAdmin
+      .select()
+      .from(workflows)
+      .where(
+        and(
+          eq(workflows.tenantId, user.tenantId),
+          scope.workflowId ? eq(workflows.id, scope.workflowId) : eq(workflows.jobId, scope.jobId!),
+        ),
+      );
+    for (const row of rows) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      if (!stored.some((notice) => notice.id.startsWith(notificationPrefix(row)))) continue;
+      const expected = await currentOfferNotifications(
+        dbAdmin,
+        {
+          jobId: row.jobId,
+          tenantId: row.tenantId,
+          actorId: user.id,
+          canApprove: false,
+        },
+        row,
+      );
+      for (const notice of expected) if (notice.userId === user.id) valid.add(notice.id);
+    }
+  }
+  return stored.filter((notice) => valid.has(notice.id)).map((notice) => notice.id);
+}
+
+export async function currentNotificationPredicate(user: Pick<User, "id" | "tenantId" | "status">) {
+  const ids = await visibleOfferNotificationIds(user);
+  return sql`(${notifications.type} <> ${type} OR ${
+    ids.length
+      ? sql`${notifications.id} IN (${sql.join(
+          ids.map((id) => sql`${id}`),
+          sql`, `,
+        )})`
+      : sql`false`
+  })`;
 }
 
 let running = false;

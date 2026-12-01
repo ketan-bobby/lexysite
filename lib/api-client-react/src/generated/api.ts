@@ -73,6 +73,7 @@ import type {
   CareerCampaignPage,
   CommunicationEvent,
   ConnectZohoRecruitAccount200,
+  ControlQorOperation200,
   ControlledOfferInput,
   ControlledOfferResponseInput,
   ControlledOfferState,
@@ -95,6 +96,7 @@ import type {
   GetHiringFunnelParams,
   GetInterviewRecordingSegments200,
   GetOutlookCalendarAvailabilityParams,
+  GetQorOperationParams,
   GetStaffNotificationsParams,
   GhostingRisk,
   GoogleCalendarPilotCheck,
@@ -138,6 +140,7 @@ import type {
   InterviewSummary,
   InterviewTimeChangeView,
   Job,
+  JobPipelineStages,
   JobWorkflowState,
   JobsListResponse,
   LaunchCandidateWorkflowAction200,
@@ -168,6 +171,7 @@ import type {
   ListJobsParams,
   ListMailHoldsParams,
   ListPrepSessionsParams,
+  ListQorOperationsParams,
   ListSchedulesParams,
   ListSourcedCandidatesParams,
   ListUsersParams,
@@ -201,6 +205,8 @@ import type {
   OfferedTimeChoiceInput,
   OfferedTimesInput,
   OutlookAvailability,
+  OutlookBackgroundSync,
+  OutlookBackgroundSyncInput,
   OutlookCandidateInvitationInput,
   OutlookCandidateInvitationStatus,
   OutlookInvitationChangeInput,
@@ -209,6 +215,7 @@ import type {
   OutlookPanelInvitationStatus,
   OutlookScheduleActionInput,
   OutlookScheduleReceipt,
+  OutlookScheduleSyncInput,
   OutreachCampaign,
   PanelCalendarConsent,
   PanelCalendarConsentInput,
@@ -233,6 +240,9 @@ import type {
   QorInterviewReceipt,
   QorInterviewRequestInput,
   QorInterviewStatus,
+  QorOperation,
+  QorOperationInput,
+  QorOperationsPage,
   RecallReadiness,
   RecruiterInboxItem,
   RecruitingConfigurationUpdate,
@@ -354,7 +364,247 @@ type Awaited<O> = O extends AwaitedInput<infer T> ? T : never;
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
 /**
- * Records intake only. Does not send mail, create an interview or bypass L3XY review. The credential determines the employer.
+ * Native staff session required. Partner credentials cannot read this inbox.
+ * @summary Employer-admin QOR operations inbox
+ */
+export const getListQorOperationsUrl = (params?: ListQorOperationsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/partner-review/v1/interview-requests?${stringifiedParams}`
+    : `/api/partner-review/v1/interview-requests`;
+};
+
+export const listQorOperations = async (
+  params?: ListQorOperationsParams,
+  options?: RequestInit,
+): Promise<QorOperationsPage> => {
+  return customFetch<QorOperationsPage>(getListQorOperationsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListQorOperationsQueryKey = (params?: ListQorOperationsParams) => {
+  return [`/api/partner-review/v1/interview-requests`, ...(params ? [params] : [])] as const;
+};
+
+export const getListQorOperationsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listQorOperations>>,
+  TError = ErrorType<void>,
+>(
+  params?: ListQorOperationsParams,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof listQorOperations>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListQorOperationsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listQorOperations>>> = ({ signal }) =>
+    listQorOperations(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listQorOperations>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListQorOperationsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listQorOperations>>
+>;
+export type ListQorOperationsQueryError = ErrorType<void>;
+
+/**
+ * @summary Employer-admin QOR operations inbox
+ */
+
+export function useListQorOperations<
+  TData = Awaited<ReturnType<typeof listQorOperations>>,
+  TError = ErrorType<void>,
+>(
+  params?: ListQorOperationsParams,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof listQorOperations>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListQorOperationsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+export const getGetQorOperationUrl = (requestId: string, params?: GetQorOperationParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : value.toString());
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/partner-review/v1/interview-requests/${requestId}?${stringifiedParams}`
+    : `/api/partner-review/v1/interview-requests/${requestId}`;
+};
+
+export const getQorOperation = async (
+  requestId: string,
+  params?: GetQorOperationParams,
+  options?: RequestInit,
+): Promise<QorOperation> => {
+  return customFetch<QorOperation>(getGetQorOperationUrl(requestId, params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetQorOperationQueryKey = (requestId: string, params?: GetQorOperationParams) => {
+  return [
+    `/api/partner-review/v1/interview-requests/${requestId}`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getGetQorOperationQueryOptions = <
+  TData = Awaited<ReturnType<typeof getQorOperation>>,
+  TError = ErrorType<void>,
+>(
+  requestId: string,
+  params?: GetQorOperationParams,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getQorOperation>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetQorOperationQueryKey(requestId, params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getQorOperation>>> = ({ signal }) =>
+    getQorOperation(requestId, params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, enabled: !!requestId, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getQorOperation>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetQorOperationQueryResult = NonNullable<Awaited<ReturnType<typeof getQorOperation>>>;
+export type GetQorOperationQueryError = ErrorType<void>;
+
+export function useGetQorOperation<
+  TData = Awaited<ReturnType<typeof getQorOperation>>,
+  TError = ErrorType<void>,
+>(
+  requestId: string,
+  params?: GetQorOperationParams,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getQorOperation>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetQorOperationQueryOptions(requestId, params, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+export const getControlQorOperationUrl = (requestId: string) => {
+  return `/api/partner-review/v1/interview-requests/${requestId}`;
+};
+
+export const controlQorOperation = async (
+  requestId: string,
+  qorOperationInput: QorOperationInput,
+  options?: RequestInit,
+): Promise<ControlQorOperation200> => {
+  return customFetch<ControlQorOperation200>(getControlQorOperationUrl(requestId), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(qorOperationInput),
+  });
+};
+
+export const getControlQorOperationMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof controlQorOperation>>,
+    TError,
+    { requestId: string; data: BodyType<QorOperationInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof controlQorOperation>>,
+  TError,
+  { requestId: string; data: BodyType<QorOperationInput> },
+  TContext
+> => {
+  const mutationKey = ["controlQorOperation"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation && "mutationKey" in options.mutation && options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof controlQorOperation>>,
+    { requestId: string; data: BodyType<QorOperationInput> }
+  > = (props) => {
+    const { requestId, data } = props ?? {};
+
+    return controlQorOperation(requestId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ControlQorOperationMutationResult = NonNullable<
+  Awaited<ReturnType<typeof controlQorOperation>>
+>;
+export type ControlQorOperationMutationBody = BodyType<QorOperationInput>;
+export type ControlQorOperationMutationError = ErrorType<void>;
+
+export const useControlQorOperation = <TError = ErrorType<void>, TContext = unknown>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof controlQorOperation>>,
+    TError,
+    { requestId: string; data: BodyType<QorOperationInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof controlQorOperation>>,
+  TError,
+  { requestId: string; data: BodyType<QorOperationInput> },
+  TContext
+> => {
+  return useMutation(getControlQorOperationMutationOptions(options));
+};
+
+/**
+ * Records intake and creates or reuses exact-employer draft job and candidate records atomically. Does not send mail, create an interview or approve the job. The credential determines the employer. Conflicting existing job content requires review; it is never overwritten.
  * @summary Submit one employer-approved brief and one selected candidate
  */
 export const getSubmitQorInterviewRequestUrl = () => {
@@ -4472,6 +4722,7 @@ export const useFindGooglePanelTimes = <TError = ErrorType<void>, TContext = unk
 };
 
 /**
+ * Read-only projection of stored provider-verified acceptance matching the current appointment. No Google calls, credential refresh, or event mutations. Pending, uncertain, conflicting and invalid evidence never returns a URL.
  * @summary Candidate-owned current booking Google Meet receipt
  */
 export const getGetCandidateGoogleMeetUrl = (scheduleId: string) => {
@@ -6244,6 +6495,237 @@ export function useGetCareerCampaignStatus<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary Read private per-user background synchronization health and recoverable holds
+ */
+export const getGetOutlookBackgroundSyncUrl = () => {
+  return `/api/outlook-calendar/sync`;
+};
+
+export const getOutlookBackgroundSync = async (
+  options?: RequestInit,
+): Promise<OutlookBackgroundSync> => {
+  return customFetch<OutlookBackgroundSync>(getGetOutlookBackgroundSyncUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetOutlookBackgroundSyncQueryKey = () => {
+  return [`/api/outlook-calendar/sync`] as const;
+};
+
+export const getGetOutlookBackgroundSyncQueryOptions = <
+  TData = Awaited<ReturnType<typeof getOutlookBackgroundSync>>,
+  TError = ErrorType<void>,
+>(options?: {
+  query?: UseQueryOptions<Awaited<ReturnType<typeof getOutlookBackgroundSync>>, TError, TData>;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetOutlookBackgroundSyncQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getOutlookBackgroundSync>>> = ({
+    signal,
+  }) => getOutlookBackgroundSync({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getOutlookBackgroundSync>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetOutlookBackgroundSyncQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getOutlookBackgroundSync>>
+>;
+export type GetOutlookBackgroundSyncQueryError = ErrorType<void>;
+
+/**
+ * @summary Read private per-user background synchronization health and recoverable holds
+ */
+
+export function useGetOutlookBackgroundSync<
+  TData = Awaited<ReturnType<typeof getOutlookBackgroundSync>>,
+  TError = ErrorType<void>,
+>(options?: {
+  query?: UseQueryOptions<Awaited<ReturnType<typeof getOutlookBackgroundSync>>, TError, TData>;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetOutlookBackgroundSyncQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Explicitly enable, pause or check synchronization for the same connected mailbox
+ */
+export const getSetOutlookBackgroundSyncUrl = () => {
+  return `/api/outlook-calendar/sync`;
+};
+
+export const setOutlookBackgroundSync = async (
+  outlookBackgroundSyncInput: OutlookBackgroundSyncInput,
+  options?: RequestInit,
+): Promise<OutlookBackgroundSync> => {
+  return customFetch<OutlookBackgroundSync>(getSetOutlookBackgroundSyncUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(outlookBackgroundSyncInput),
+  });
+};
+
+export const getSetOutlookBackgroundSyncMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setOutlookBackgroundSync>>,
+    TError,
+    { data: BodyType<OutlookBackgroundSyncInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setOutlookBackgroundSync>>,
+  TError,
+  { data: BodyType<OutlookBackgroundSyncInput> },
+  TContext
+> => {
+  const mutationKey = ["setOutlookBackgroundSync"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation && "mutationKey" in options.mutation && options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setOutlookBackgroundSync>>,
+    { data: BodyType<OutlookBackgroundSyncInput> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return setOutlookBackgroundSync(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetOutlookBackgroundSyncMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setOutlookBackgroundSync>>
+>;
+export type SetOutlookBackgroundSyncMutationBody = BodyType<OutlookBackgroundSyncInput>;
+export type SetOutlookBackgroundSyncMutationError = ErrorType<void>;
+
+/**
+ * @summary Explicitly enable, pause or check synchronization for the same connected mailbox
+ */
+export const useSetOutlookBackgroundSync = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setOutlookBackgroundSync>>,
+    TError,
+    { data: BodyType<OutlookBackgroundSyncInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof setOutlookBackgroundSync>>,
+  TError,
+  { data: BodyType<OutlookBackgroundSyncInput> },
+  TContext
+> => {
+  return useMutation(getSetOutlookBackgroundSyncMutationOptions(options));
+};
+
+/**
+ * @summary Enroll an aligned personal hold or pause its background synchronization
+ */
+export const getSetOutlookScheduleSyncUrl = (scheduleId: string) => {
+  return `/api/outlook-calendar/schedules/${scheduleId}/sync`;
+};
+
+export const setOutlookScheduleSync = async (
+  scheduleId: string,
+  outlookScheduleSyncInput: OutlookScheduleSyncInput,
+  options?: RequestInit,
+): Promise<OutlookBackgroundSync> => {
+  return customFetch<OutlookBackgroundSync>(getSetOutlookScheduleSyncUrl(scheduleId), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(outlookScheduleSyncInput),
+  });
+};
+
+export const getSetOutlookScheduleSyncMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setOutlookScheduleSync>>,
+    TError,
+    { scheduleId: string; data: BodyType<OutlookScheduleSyncInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setOutlookScheduleSync>>,
+  TError,
+  { scheduleId: string; data: BodyType<OutlookScheduleSyncInput> },
+  TContext
+> => {
+  const mutationKey = ["setOutlookScheduleSync"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation && "mutationKey" in options.mutation && options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setOutlookScheduleSync>>,
+    { scheduleId: string; data: BodyType<OutlookScheduleSyncInput> }
+  > = (props) => {
+    const { scheduleId, data } = props ?? {};
+
+    return setOutlookScheduleSync(scheduleId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetOutlookScheduleSyncMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setOutlookScheduleSync>>
+>;
+export type SetOutlookScheduleSyncMutationBody = BodyType<OutlookScheduleSyncInput>;
+export type SetOutlookScheduleSyncMutationError = ErrorType<void>;
+
+/**
+ * @summary Enroll an aligned personal hold or pause its background synchronization
+ */
+export const useSetOutlookScheduleSync = <TError = ErrorType<void>, TContext = unknown>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setOutlookScheduleSync>>,
+    TError,
+    { scheduleId: string; data: BodyType<OutlookScheduleSyncInput> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof setOutlookScheduleSync>>,
+  TError,
+  { scheduleId: string; data: BodyType<OutlookScheduleSyncInput> },
+  TContext
+> => {
+  return useMutation(getSetOutlookScheduleSyncMutationOptions(options));
+};
 
 /**
  * @summary Read only the connected user's busy periods, without event details
@@ -8645,6 +9127,7 @@ export function useGetStaffNotifications<
 }
 
 /**
+ * Private non-cacheable assigned work only. Existing staff labels grant no offer authority. Cursor preserves exact saved ordering; it is not a snapshot or an authorization grant. Sending uses the separate exact-version controlled-offer action and never follows a read or approval automatically.
  * @summary List offers explicitly assigned to the current employer staff member
  */
 export const getGetEmployerOfferInboxUrl = (params?: GetEmployerOfferInboxParams) => {
@@ -8679,7 +9162,7 @@ export const getGetEmployerOfferInboxQueryKey = (params?: GetEmployerOfferInboxP
 
 export const getGetEmployerOfferInboxQueryOptions = <
   TData = Awaited<ReturnType<typeof getEmployerOfferInbox>>,
-  TError = ErrorType<unknown>,
+  TError = ErrorType<void>,
 >(
   params?: GetEmployerOfferInboxParams,
   options?: {
@@ -8704,7 +9187,7 @@ export const getGetEmployerOfferInboxQueryOptions = <
 export type GetEmployerOfferInboxQueryResult = NonNullable<
   Awaited<ReturnType<typeof getEmployerOfferInbox>>
 >;
-export type GetEmployerOfferInboxQueryError = ErrorType<unknown>;
+export type GetEmployerOfferInboxQueryError = ErrorType<void>;
 
 /**
  * @summary List offers explicitly assigned to the current employer staff member
@@ -8712,7 +9195,7 @@ export type GetEmployerOfferInboxQueryError = ErrorType<unknown>;
 
 export function useGetEmployerOfferInbox<
   TData = Awaited<ReturnType<typeof getEmployerOfferInbox>>,
-  TError = ErrorType<unknown>,
+  TError = ErrorType<void>,
 >(
   params?: GetEmployerOfferInboxParams,
   options?: {
@@ -8728,6 +9211,7 @@ export function useGetEmployerOfferInbox<
 }
 
 /**
+ * Private non-cacheable current assignment, requisition access and candidate privacy are rechecked on every read. Refresh after other reviewers act; the workflow revision must match before any controlled-offer action.
  * @summary Read one currently assigned offer and its original decision evidence
  */
 export const getGetEmployerOfferInboxItemUrl = (workflowId: string) => {
@@ -9441,6 +9925,70 @@ export function useGetCandidateAtsImportHistory<
     recordId,
     options,
   );
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+export const getGetJobPipelineStagesUrl = (jobId: string) => {
+  return `/api/jobs/${jobId}/pipeline-stages`;
+};
+
+export const getJobPipelineStages = async (
+  jobId: string,
+  options?: RequestInit,
+): Promise<JobPipelineStages> => {
+  return customFetch<JobPipelineStages>(getGetJobPipelineStagesUrl(jobId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetJobPipelineStagesQueryKey = (jobId: string) => {
+  return [`/api/jobs/${jobId}/pipeline-stages`] as const;
+};
+
+export const getGetJobPipelineStagesQueryOptions = <
+  TData = Awaited<ReturnType<typeof getJobPipelineStages>>,
+  TError = ErrorType<void>,
+>(
+  jobId: string,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getJobPipelineStages>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetJobPipelineStagesQueryKey(jobId);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getJobPipelineStages>>> = ({ signal }) =>
+    getJobPipelineStages(jobId, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, enabled: !!jobId, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getJobPipelineStages>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetJobPipelineStagesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getJobPipelineStages>>
+>;
+export type GetJobPipelineStagesQueryError = ErrorType<void>;
+
+export function useGetJobPipelineStages<
+  TData = Awaited<ReturnType<typeof getJobPipelineStages>>,
+  TError = ErrorType<void>,
+>(
+  jobId: string,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getJobPipelineStages>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetJobPipelineStagesQueryOptions(jobId, options);
 
   const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

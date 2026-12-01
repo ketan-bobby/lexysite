@@ -1,11 +1,13 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   dbAdmin,
   interviewZoomMeetingsTable as meetings,
   interviewZoomLinksTable as manualLinks,
   interviewCalendarInvitationAttemptsTable as attempts,
   staffZoomAccountsTable as accounts,
+  interviewSchedulePanelsTable as panels,
+  usersTable,
 } from "@workspace/db";
 import { z } from "zod/v4";
 import { CalendarError } from "./outlook-calendar-core";
@@ -17,6 +19,23 @@ import { scheduleVersion } from "./coordinator-schedule-version";
 import { zoomJoinUrl, zoomLinkReason, zoomSnapshot, zoomChanged } from "./staff-zoom-link";
 import { zoomStaffAccountService } from "./zoom-staff-account";
 import { zoomAppConfig, zoomProvider, zoomProviderError } from "./zoom-provider";
+import { readSavedPanelMembers } from "./saved-panel-members";
+import type { PanelTx } from "./calendar-panel-access";
+
+/** Cancellation cleans up the known external meeting even after its native
+ * appointment ends or is cancelled. All ownership, staff, version and parent
+ * locks still come from the shared boundary; creation/update retain its gates.
+ */
+export function lockZoomCurrent(
+  tx: PanelTx,
+  caller: PanelCaller,
+  row: PanelSchedule,
+  cancel: boolean,
+) {
+  return cancel
+    ? lockCurrent(tx, caller, row, true, false, () => {})
+    : lockCurrent(tx, caller, row);
+}
 
 const action = z.enum(["create", "update", "cancel"]);
 export const zoomMeetingReview = z.strictObject({
@@ -125,6 +144,7 @@ export function zoomMeetingService(
 ) {
   async function current(caller: PanelCaller, id: string, kind?: Review["action"]) {
     const row = await authorizeZoomSchedule(caller, id, kind === "cancel");
+    await database.transaction((tx) => storage(tx, "interview_zoom_meetings"));
     const [saved] = await database
       .select()
       .from(meetings)
@@ -173,12 +193,27 @@ export function zoomMeetingService(
     },
     async review(caller: PanelCaller, id: string, input: Review) {
       const { row, saved } = await ensure(caller, id, input);
+      const ids = new Set<string>([caller.id]);
+      if (row.schedule.interviewerId) ids.add(row.schedule.interviewerId);
+      if (row.schedule.panelRevision) {
+        const [panel] = await database.select().from(panels).where(eq(panels.scheduleId, id));
+        if (!panel || panel.revision !== row.schedule.panelRevision) throw zoomChanged();
+        for (const member of readSavedPanelMembers(panel.members)) ids.add(member.userId);
+      }
+      const people = await database
+        .select({ id: usersTable.id, name: usersTable.name })
+        .from(usersTable)
+        .where(inArray(usersTable.id, [...ids]));
+      if (people.length !== ids.size) throw zoomChanged();
       const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
       return {
         ...zoomMeetingState(row, saved),
         action: input.action,
         accountRevision: input.accountRevision,
-        expiresAt,
+        expiresAt: new Date(expiresAt),
+        candidateName: `${row.candidate.firstName} ${row.candidate.lastName}`.trim(),
+        candidateEmail: row.candidate.email,
+        attendeeNames: people.map((person) => person.name),
         approvalToken: signed(caller.id, id, zoomSnapshot(row), input, expiresAt),
       };
     },
@@ -209,7 +244,12 @@ export function zoomMeetingService(
           hostAccount.needsReconnect
         )
           throw zoomChanged();
-        const locked = await lockCurrent(tx, caller, row, input.action === "cancel");
+        const locked = await lockZoomCurrent(tx, caller, row, input.action === "cancel");
+        verifyZoomReview(
+          input.approvalToken,
+          signed(caller.id, id, zoomSnapshot(locked), input, input.expiresAt),
+          input.expiresAt,
+        );
         await requireAttemptStorage(tx);
         const [previous] = await tx
           .select()
@@ -283,17 +323,19 @@ export function zoomMeetingService(
       }
       try {
         await database.transaction(async (tx) => {
+          const fresh = await lockZoomCurrent(tx, caller, row, input.action === "cancel");
           const [latest] = await tx
             .select()
             .from(meetings)
             .where(eq(meetings.scheduleId, id))
             .for("update");
-          const fresh = await visibleSchedule(caller, id, true);
           if (
             !latest ||
             latest.operationId !== operationId ||
             latest.status !== "pending" ||
-            (input.action !== "cancel" && scheduleVersion(fresh.schedule) !== input.expectedVersion)
+            (input.action !== "cancel" &&
+              (scheduleVersion(fresh.schedule) !== input.expectedVersion ||
+                zoomSnapshot(fresh) !== latest.snapshotHash))
           )
             throw zoomChanged();
           await tx

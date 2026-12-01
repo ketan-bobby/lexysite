@@ -14,6 +14,7 @@ import {
   type WorkflowStep,
 } from "@workspace/db";
 import { readRuntimeObservations, projectRuntimeEvidence } from "./workflow-runtime-evidence";
+import { assessmentReviewNote } from "./workflow-assessment-reliability";
 import { restrictToRealCandidates } from "./synthetic-fixture-scope";
 
 type Transaction = Parameters<Parameters<typeof dbAdmin.transaction>[0]>[0];
@@ -408,6 +409,10 @@ export async function recordWorkflowEvidence(
     if (!next || next.key !== input.stepKey) fail("Complete or review the preceding step first.");
     if (next.key === "hiring_decision" && !scope.canApprove)
       fail("Final hiring decisions require a human approver", 403);
+    // Hold keeps this step open, but must not reopen the initial-decision write
+    // path: it would overwrite evidence and bypass offer acknowledgement/reset.
+    if (next.key === "hiring_decision" && next.humanDecision)
+      fail("A human decision is already recorded. Use the authorised decision correction action.");
     if (input.decision && next.key !== "hiring_decision")
       fail("A human hiring outcome belongs only on the final decision step.", 400);
     if (next.key === "hiring_decision" && input.status === "completed" && !input.decision)
@@ -439,7 +444,9 @@ export async function recordWorkflowEvidence(
         testOnly: candidate.eligibleForRealHiring !== true,
       };
     }
-    let evidence = input.evidence.trim();
+    let evidence = input.runtimeEvidenceId
+      ? input.evidence.trim()
+      : assessmentReviewNote(next.key, input.evidence.trim());
     if (next.key === "verification" && input.status === "completed") {
       const [candidate] = await tx
         .select({
@@ -487,6 +494,7 @@ export async function recordWorkflowEvidence(
           "Source evidence changed, is out of sequence, or is not sufficient. Refresh before reviewing.",
         );
       evidence = `Reviewed saved source ${selected.sourceType}:${selected.sourceId} at ${selected.occurredAt} [${selected.id}]. ${evidence}`;
+      evidence = assessmentReviewNote(next.key, evidence, selected.summary);
     }
     const steps = row.steps.map((s) =>
       s.key === next.key

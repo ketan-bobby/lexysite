@@ -15,13 +15,19 @@ import { BookingLinkControls } from "@/components/scheduling/BookingLinkControls
 import { Clock, Plus, X } from "lucide-react";
 import {
   MAX_ALTERNATIVES,
+  localTimeOccurrences,
   normalizeAlternatives,
   parseStaffOfferedTimes,
+  resolveAlternative,
   toLocalInput,
   verifyPublished,
 } from "@/lib/offered-times";
 
-import { formatInterviewInstant as fmt } from "@/lib/interview-time-display";
+import { formatInterviewInstant as fmt, interviewTimeOffset } from "@/lib/interview-time-display";
+
+type AlternativeDraft = { local: string; instant?: string };
+const savedDraft = (times: string[]): AlternativeDraft[] =>
+  times.map((instant) => ({ local: toLocalInput(instant), instant }));
 
 export function OfferedTimesDialog({
   scheduleId,
@@ -35,7 +41,7 @@ export function OfferedTimesDialog({
   const { toast } = useToast();
   const path = `${apiBase}/coordinator/schedules/${encodeURIComponent(scheduleId)}/offered-times`;
   const [current, setCurrent] = useState<StaffOfferedTimes | null>(null);
-  const [draft, setDraft] = useState<string[]>([]);
+  const [draft, setDraft] = useState<AlternativeDraft[]>([]);
   const [dirty, setDirty] = useState(false);
   const [newer, setNewer] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -73,7 +79,7 @@ export function OfferedTimesDialog({
           prev.proposal.offerVersion !== next.proposal.offerVersion;
         if (!dirtyRef.current || manual) {
           setCurrent(next);
-          setDraft(next.proposal.startsAt.slice(1).map(toLocalInput));
+          setDraft(savedDraft(next.proposal.startsAt.slice(1)));
           setDirty(false);
           setNewer(false);
           setSaveError(null);
@@ -104,10 +110,10 @@ export function OfferedTimesDialog({
 
   const normalized = current
     ? normalizeAlternatives(
-        draft,
+        draft.map((row) => row.local),
         current.proposal.scheduledAt,
         Date.now(),
-        current.proposal.startsAt.slice(1),
+        draft.map((row) => row.instant),
       )
     : null;
   const blocked =
@@ -154,7 +160,7 @@ export function OfferedTimesDialog({
       }
       const saved = verifyPublished(value, scheduleId, sent, current);
       setCurrent(saved);
-      setDraft(saved.proposal.startsAt.slice(1).map(toLocalInput));
+      setDraft(savedDraft(saved.proposal.startsAt.slice(1)));
       setDirty(false);
       toast({
         title: sent.length ? "Times offered in Lexy" : "Alternatives withdrawn",
@@ -173,7 +179,7 @@ export function OfferedTimesDialog({
     }
   }
 
-  const edit = (next: string[]) => {
+  const edit = (next: AlternativeDraft[]) => {
     setDraft(next);
     setDirty(true);
   };
@@ -192,7 +198,9 @@ export function OfferedTimesDialog({
           </DialogTitle>
           <DialogDescription>
             The original time stays offered. Alternatives are shown only to this candidate and
-            expire no later than the earliest proposed time or 7 days. Availability is NOT checked.
+            expire no later than the earliest proposed time or 7 days. Publishing alternatives alone
+            does not check availability. Creating a booking link below checks your own Outlook
+            calendar (or the saved panel) and requires another check when the candidate books.
             Confirmation is native to Lexy only: no calendar reservation, invitation or email is
             created.
           </DialogDescription>
@@ -275,32 +283,87 @@ export function OfferedTimesDialog({
                   No alternatives. Publishing now withdraws any offered alternatives.
                 </p>
               )}
-              {draft.map((value, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <Input
-                    type="datetime-local"
-                    aria-label={`Alternative ${i + 1}`}
-                    value={value}
-                    onChange={(e) => edit(draft.map((d, j) => (j === i ? e.target.value : d)))}
-                  />
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label={`Remove alternative ${i + 1}`}
-                    onClick={() => edit(draft.filter((_, j) => j !== i))}
-                  >
-                    <X className="w-4 h-4" />
-                  </Button>
-                </div>
-              ))}
+              {draft.map((row, i) => {
+                const resolved = resolveAlternative(row.local, row.instant);
+                const occurrences = localTimeOccurrences(row.local).map((instant) =>
+                  row.instant &&
+                  toLocalInput(row.instant) === row.local &&
+                  interviewTimeOffset(instant) === interviewTimeOffset(row.instant)
+                    ? row.instant
+                    : instant,
+                );
+                return (
+                  <div key={i} className="space-y-2 rounded-lg border p-3">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        type="datetime-local"
+                        aria-label={`Alternative ${i + 1}`}
+                        aria-describedby={`alternative-preview-${i}`}
+                        value={row.local}
+                        onChange={(e) =>
+                          edit(draft.map((d, j) => (j === i ? { local: e.target.value } : d)))
+                        }
+                      />
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Remove alternative ${i + 1}`}
+                        onClick={() => edit(draft.filter((_, j) => j !== i))}
+                      >
+                        <X className="w-4 h-4" />
+                      </Button>
+                    </div>
+                    {occurrences.length > 1 && (
+                      <fieldset className="space-y-1 text-sm">
+                        <legend className="font-medium">Occurrence for alternative {i + 1}</legend>
+                        <p>This clock time occurs twice. Choose the intended UTC offset.</p>
+                        {occurrences.map((instant, occurrence) => (
+                          <label key={instant} className="flex items-start gap-2">
+                            <input
+                              type="radio"
+                              name={`alternative-occurrence-${i}`}
+                              value={instant}
+                              checked={row.instant === instant}
+                              onChange={() =>
+                                edit(draft.map((d, j) => (j === i ? { ...d, instant } : d)))
+                              }
+                            />
+                            <span>
+                              {occurrence === 0 ? "First" : "Second"} occurrence ·{" "}
+                              {interviewTimeOffset(instant)}
+                              {" · "}
+                              {instant}
+                            </span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+                    <p
+                      id={`alternative-preview-${i}`}
+                      role="status"
+                      className="text-xs text-muted-foreground break-words"
+                    >
+                      {resolved.ok ? (
+                        <>
+                          Exact time to publish: {fmt(resolved.value)} · UTC {resolved.value}
+                        </>
+                      ) : row.local ? (
+                        resolved.error
+                      ) : (
+                        "Enter a local time to preview the exact instant."
+                      )}
+                    </p>
+                  </div>
+                );
+              })}
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 className="gap-1"
                 disabled={draft.length >= MAX_ALTERNATIVES}
-                onClick={() => edit([...draft, ""])}
+                onClick={() => edit([...draft, { local: "" }])}
               >
                 <Plus className="w-3.5 h-3.5" /> Add alternative
               </Button>

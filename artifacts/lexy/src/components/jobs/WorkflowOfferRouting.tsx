@@ -68,6 +68,17 @@ export function WorkflowOfferRouting({
   wf: Pick<PlannedCandidateWorkflow, "id">;
   jobId: string;
 }) {
+  // A different application must never inherit a reason or acknowledgement.
+  return <OfferRoutingEditor key={`${jobId}:${wf.id}`} wf={wf} jobId={jobId} />;
+}
+
+function OfferRoutingEditor({
+  wf,
+  jobId,
+}: {
+  wf: Pick<PlannedCandidateWorkflow, "id">;
+  jobId: string;
+}) {
   const qc = useQueryClient();
   const idem = useIdempotency();
   const q = useGetCandidateOfferRouting(jobId, wf.id, {
@@ -96,6 +107,21 @@ export function WorkflowOfferRouting({
   const [recAck, setRecAck] = useState(false);
   const [recConfirm, setRecConfirm] = useState(false);
   const [recBase, setRecBase] = useState<number | null>(null);
+  const [recContext, setRecContext] = useState<string | null>(null);
+  // Staff eligibility can change without changing the workflow revision.
+  const recoveryContext = JSON.stringify([
+    st?.workflowRevision,
+    st?.configuration,
+    st?.recovery,
+    st?.people.map((person) => person.id).sort(),
+  ]);
+  useEffect(() => {
+    if (recContext !== null && recContext !== recoveryContext) {
+      // Restoring eligibility later must not restore an old acknowledgement.
+      setRecAck(false);
+      setRecConfirm(false);
+    }
+  }, [recContext, recoveryContext]);
 
   const key = st ? `${st.configuration?.configuredAt ?? "none"}:${st.workflowRevision}` : null;
   useEffect(() => {
@@ -161,10 +187,11 @@ export function WorkflowOfferRouting({
     cfg?.mode === "native" &&
     recovery.unavailableRoles.length > 0;
   const recBlocked = !!recovery && !recovery.canRecover && recovery.blockers.length > 0;
-  const recStale = recBase !== null && recBase !== st.workflowRevision;
+  const recStale =
+    recBase !== null && (recBase !== st.workflowRevision || recContext !== recoveryContext);
   const recRoles = recovery?.unavailableRoles ?? [];
   const recReasonOk = recReason.trim().length >= 10;
-  const recFilled = recRoles.every((r) => !!rec[r]);
+  const recFilled = recRoles.every((r) => !!rec[r] && ids.has(rec[r]));
   const recReady = recoverable && recFilled && recReasonOk && recAck && !recStale;
   const recReset = () => {
     setRec({ owner: "", approver: "", sender: "" });
@@ -172,12 +199,14 @@ export function WorkflowOfferRouting({
     setRecAck(false);
     setRecConfirm(false);
     setRecBase(null);
+    setRecContext(null);
     setError(null);
   };
   const recTouch = () => {
     setRecAck(false);
     setRecConfirm(false);
     setRecBase((b) => b ?? st.workflowRevision);
+    setRecContext((context) => context ?? recoveryContext);
   };
   const recover = () => {
     setError(null);
@@ -199,10 +228,11 @@ export function WorkflowOfferRouting({
     m.mutate(
       { jobId, workflowId: wf.id, data },
       {
-        onSuccess: () => {
+        onSuccess: (saved) => {
           idem.clear();
           recReset();
           initKey.current = null;
+          qc.setQueryData(getGetCandidateOfferRoutingQueryKey(jobId, wf.id), saved);
           qc.invalidateQueries({ queryKey: getGetCandidateOfferRoutingQueryKey(jobId, wf.id) });
           qc.invalidateQueries({ queryKey: getGetCandidateWorkflowOfferQueryKey(jobId, wf.id) });
           qc.invalidateQueries({ queryKey: getGetJobWorkflowStateQueryKey(jobId) });
@@ -320,6 +350,16 @@ export function WorkflowOfferRouting({
       <p className="text-xs text-muted-foreground" role="status">
         {HANDOFF[st.handoffStatus]}
       </p>
+      {cfg?.mode === "native" && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="offer-routing-notification-policy"
+        >
+          In-app action alerts go only to the current eligible assignee. If a designation becomes
+          unavailable, the employer admin receives a work-order recovery link without financial
+          terms. Alerts do not approve an offer, send it, or authorize staff email.
+        </p>
+      )}
       {cfg?.mode === "native" && (
         <p className="text-xs [overflow-wrap:anywhere]">
           Owner {st.ownerName ?? "unavailable"} · Approver {st.approverName ?? "unavailable"} ·
@@ -497,8 +537,8 @@ export function WorkflowOfferRouting({
               className="text-destructive"
               data-testid={`offer-recovery-stale-${wf.id}`}
             >
-              Ownership changed while you were editing. Discard your edits to load the latest state;
-              nothing was adopted silently.
+              Ownership or staff eligibility changed while you were editing. Discard your edits to
+              load the latest state; nothing was adopted silently.
             </p>
           )}
           {recConfirm && recReady && (

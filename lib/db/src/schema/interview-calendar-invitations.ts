@@ -63,6 +63,12 @@ export const interviewCalendarInvitationAttemptsTable = pgTable(
       meetUrl: string | null;
       conferenceStatus: "pending" | "ready" | "failed";
       operations?: GoogleInvitationOperation[];
+      // Read-only freshness evidence; never approval or cancellation evidence.
+      remoteCheck?: {
+        binding: string;
+        checkedAt: string;
+        state: "checking" | "verified" | "unavailable";
+      };
       // Recipient hashes only; invitation permission remains organizer-owned.
       panelSnapshot?: { revision: string; binding: string };
     }>(),

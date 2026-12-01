@@ -7,6 +7,9 @@ import { AuthProvider, useAuth } from "../lib/auth-context";
 import { GooglePanelConsent } from "../components/scheduling/GooglePanelConsent";
 import { PanelTimeFinder } from "../components/scheduling/PanelTimeFinder";
 import { GooglePanelTimeFinder } from "../components/scheduling/GooglePanelTimeFinder";
+import { CalendarWorkingHours } from "../components/scheduling/CalendarWorkingHours";
+import { CalendarPanelConsent } from "../components/scheduling/CalendarPanelConsent";
+import { RescheduleScheduleDialog } from "../components/scheduling/RescheduleScheduleDialog";
 import type { ScheduleEditRecord } from "../lib/schedule-edit";
 import "../index.css";
 
@@ -16,6 +19,31 @@ function Actor() {
 }
 function Page({ schedule }: { schedule: ScheduleEditRecord }) {
   const [shown, setShown] = useState(true);
+  const [saved, setSaved] = useState<ScheduleEditRecord | null>(null);
+  if ((window as unknown as { __hours?: boolean }).__hours)
+    return (
+      <main className="p-4 space-y-4">
+        <Actor />
+        <CalendarPanelConsent />
+        <CalendarWorkingHours />
+      </main>
+    );
+  if ((window as unknown as { __reschedule?: boolean }).__reschedule)
+    return (
+      <>
+        <Actor />
+        {shown && (
+          <RescheduleScheduleDialog
+            schedule={schedule}
+            onSaved={async (value) => {
+              setSaved(value);
+            }}
+            onClose={() => setShown(false)}
+          />
+        )}
+        {saved && <pre data-testid="fixture-native-saved">{JSON.stringify(saved)}</pre>}
+      </>
+    );
   return (
     <main className="p-4 space-y-4">
       <Actor />

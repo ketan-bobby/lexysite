@@ -108,7 +108,7 @@ test("verified outcomes can be reviewed after screening, but never complete step
     [
       observation("verification", {
         sourceType: "identity_verification",
-        ...verificationActivity("verified")!,
+        ...verificationActivity("verified", true)!,
       }),
     ],
     null,
@@ -128,6 +128,32 @@ test("unstarted and unknown verification states do not claim an observed check",
   }
 });
 
+test("a verified label alone is not independently corroborated identity", () => {
+  const activity = verificationActivity("verified", false)!;
+  assert.equal(activity.qualifies, false);
+  assert.equal(activity.attentionRequired, true);
+  assert.match(activity.summary, /no independent identity corroboration/);
+});
+
+test("a verified status without corroborated identity is still unresolved evidence", () => {
+  const wf = workflow();
+  wf.steps[0].status = "completed";
+  const [result] = projectRuntimeEvidence(
+    wf,
+    [
+      observation("verification", {
+        sourceType: "identity_verification",
+        ...verificationActivity("verified", false)!,
+      }),
+    ],
+    null,
+    now,
+  );
+  assert.equal(result.readyForReview, false);
+  assert.equal(result.attentionRequired, true);
+  assert.match(result.summary, /pending|human resolution/i);
+});
+
 test("verification excludes other candidates, future and completed earlier-attempt evidence", () => {
   const inputs = [
     observation("verification", {
@@ -137,7 +163,7 @@ test("verification excludes other candidates, future and completed earlier-attem
     }),
     observation("verification", {
       sourceType: "identity_verification",
-      ...verificationActivity("verified")!,
+      ...verificationActivity("verified", true)!,
       initiatedAt: at(-1),
     }),
     observation("verification", {

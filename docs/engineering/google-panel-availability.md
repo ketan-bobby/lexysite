@@ -48,8 +48,11 @@ Only the owned primary calendar identifier and Google free/busy are read.
 Incorrect account/window, missing calendars, provider errors, malformed busy
 intervals and partial-panel failures never mean “free.” Busy intervals stay
 server-side. Suggestions intersect all participants' saved working hours,
-including buffers and timezone/DST handling. Missing hours produce no
-unrestricted slots. Output includes only interval suggestions, timing/version,
+including buffers and timezone/DST handling. Unconfigured hours retain legacy
+calendar-only compatibility; they do not prove that staff agreed to work at
+those hours. Explicitly saved empty weekly hours permit no slots, while an
+explicit no-preference setting is unrestricted. Malformed hours fail closed.
+Output includes only interval suggestions, timing/version,
 panel count, duration and explicit `calendarReserved:false` /
 `invitationSent:false`.
 
@@ -77,6 +80,12 @@ commit before grant read locks. Native time/status/revision and the private
 roster commit atomically under the native schedule lock and full snapshot CAS.
 Two writes from one stale revision cannot both succeed. Save failures roll back
 the native change; uncertain replies require reload before retry.
+
+All final staff and requisition checks use the same locked administrative
+transaction, including during candidate confirmation. Ordered requisition
+roster locks protect assignment checks across provider reads. The final
+pre-write version check runs before the native compare-and-set: the save's own
+fresh panel revision must not be mistaken for a concurrent edit.
 
 Private JSON members use explicit Google provider, connection revision,
 subject hash and consent timestamp bindings. Untagged legacy Outlook rows

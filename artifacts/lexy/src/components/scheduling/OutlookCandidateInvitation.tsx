@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Mail } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
 import { OutlookInvitationChange } from "./OutlookInvitationChange";
 import { formatInterviewInstant } from "@/lib/interview-time-display";
 import {
@@ -37,8 +38,10 @@ async function call(path: string, init?: RequestInit): Promise<unknown> {
 }
 
 export function OutlookCandidateInvitation({ schedule }: { schedule: Schedule }) {
-  const key = `${schedule.id}|${schedule.version ?? ""}`;
+  const { user } = useAuth();
+  const key = `${user?.id ?? ""}|${schedule.id}|${schedule.version ?? ""}`;
   const keyRef = useRef(key);
+  keyRef.current = key;
   const [open, setOpen] = useState(false);
   const [reviewed, setReviewed] = useState<OutlookCandidateInvitationStatus | null>(null);
   const [status, setStatus] = useState<OutlookCandidateInvitationStatus | null>(null);
@@ -47,22 +50,26 @@ export function OutlookCandidateInvitation({ schedule }: { schedule: Schedule })
   const [uncertain, setUncertain] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [sending, setSending] = useState(false);
+  const [now, setNow] = useState(Date.now);
   const lock = useRef(false);
   const seq = useRef(0);
   const path = `/outlook-calendar/schedules/${encodeURIComponent(schedule.id)}/invitation`;
 
   const load = useCallback(async () => {
+    if (lock.current) return;
     const mine = ++seq.current;
     const k = keyRef.current;
     setLoading(true);
     setError(null);
+    setReviewed(null);
+    setStatus(null);
     try {
       const s = readInvitationStatus(await call(path), schedule.id);
       if (mine !== seq.current || k !== keyRef.current) return;
       setStatus(s);
       if (s.status !== "not_sent") setUncertain(false);
     } catch (e) {
-      if (mine !== seq.current) return;
+      if (mine !== seq.current || k !== keyRef.current) return;
       setStatus(null);
       setError(e instanceof Error ? e.message : "Status could not be read.");
     } finally {
@@ -90,16 +97,21 @@ export function OutlookCandidateInvitation({ schedule }: { schedule: Schedule })
   // Refresh status on open and on window focus while open (reads only).
   useEffect(() => {
     if (!open) return;
+    const clock = window.setInterval(() => setNow(Date.now()), 5_000);
     void loadRef.current();
     const onFocus = () => {
       if (!lock.current) void loadRef.current();
     };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(clock);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [open]);
 
   const eligible =
-    canSendInvitation(schedule, status) &&
+    !!user &&
+    canSendInvitation(schedule, status, now) &&
     !attempted &&
     !uncertain &&
     !loading &&
@@ -152,10 +164,11 @@ export function OutlookCandidateInvitation({ schedule }: { schedule: Schedule })
         setSending(false);
         setReviewed(null);
       }
-      lock.current = false;
+      if (k === keyRef.current) lock.current = false;
     }
   }
 
+  if (schedule.status === "rescheduled") return <OutlookInvitationChange schedule={schedule} />;
   if (schedule.status !== "confirmed") return null;
 
   return (
@@ -183,7 +196,8 @@ export function OutlookCandidateInvitation({ schedule }: { schedule: Schedule })
             <DialogTitle>Outlook calendar invitation</DialogTitle>
             <DialogDescription>
               Asks Outlook to send a meeting request to the candidate only. Your private hold is
-              separate, and no other panel calendars are invited.
+              separate and will not be converted. Existing Outlook events must be reviewed in
+              Outlook first. No other panel calendars are invited.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-sm">
@@ -215,7 +229,7 @@ export function OutlookCandidateInvitation({ schedule }: { schedule: Schedule })
               <p role="status" data-testid="text-invitation-accepted">
                 Outlook accepted the meeting request
                 {status.acceptedAt ? ` at ${formatInterviewInstant(status.acceptedAt)}` : ""}. This
-                does not confirm the candidate received it.
+                does not confirm delivery, candidate acceptance, or a continuing reservation.
               </p>
             )}
             {(status?.status === "needs_review" || uncertain) && status?.status !== "accepted" && (

@@ -11,7 +11,7 @@ import {
 import { SaveSchedulePanelBody } from "@workspace/api-zod";
 import { getAuthUserId } from "../lib/auth-token";
 import { calendarStaff } from "../lib/calendar-staff";
-import { visibleSchedule } from "./outlook-calendar";
+import { visibleSchedule } from "../lib/outlook-calendar-access";
 import { scheduleVersion, scheduleSnapshotPredicate } from "../lib/coordinator-schedule-version";
 import { CalendarError } from "../lib/outlook-calendar-core";
 import { storage, unavailable } from "../lib/calendar-panel-access";
@@ -50,8 +50,8 @@ router.put("/outlook-calendar/schedules/:scheduleId/panel", async (req, res, nex
     const result = await dbAdmin.transaction(async (tx) => {
       const row = await lockPanelSchedule(tx, visible.schedule.id);
       await tx.select().from(usersTable).where(eq(usersTable.id, caller.id)).for("share");
-      const currentCaller = await calendarStaff(caller.id);
-      await assertPanelCoordinator(currentCaller, row);
+      const currentCaller = await calendarStaff(caller.id, tx);
+      await assertPanelCoordinator(currentCaller, row, tx);
       if (scheduleVersion(row.schedule) !== input.expectedVersion) throw unavailable();
       await storage(tx, "interview_schedule_panels");
       const saved = await readSchedulePanel(tx, row);

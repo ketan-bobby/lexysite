@@ -198,6 +198,20 @@ candidate privacy, then rechecks current employer-admin authority before reads
 and inside each final metadata checkpoint transaction. It cannot follow a new
 binding, mapping or owner silently. Changes require explicit reapproval.
 
+Approval also fingerprints the selected records' immutable baselines, including
+each external job, application and person identity. Every scheduled request and
+checkpoint revalidates that fingerprint. Older approvals without this identity
+proof stop and require employer reapproval; there is no automatic upgrade of
+read authority. Local confidential jobs cannot be scheduled, while their
+authorized administrators can still review or pause existing schedules.
+
+After reading an application, refresh rechecks the exact remote job's
+confidentiality under the final local checkpoint lock. Connector and current
+staff/privacy checks run again before saving, including after any lock wait.
+The staff view polls durable run outcomes and refreshes saved-record/history
+queries when those outcomes change. Unlisted saved selections must be cleared
+and reviewed before reapproval.
+
 A dedicated PostgreSQL session advisory lock excludes overlapping workers,
 including recovery; the session is destroyed on release so a live lock is never
 returned to the pool. Each run and its per-record revisions/outcomes are saved.
@@ -278,6 +292,58 @@ closed, including on otherwise native transitions. It has been applied and
 role-tested in verified development only. A schema push does not substitute for
 this custom-function/trigger migration.
 
+### Native-write coverage and UI contract
+
+The linkage is the declaration's captured ATS account, job, candidate and
+application mapping, owned by the exact employer's candidate/job workflow.
+It is not inferred from a candidate email, an offer route, a provider name or
+the ATS application's current display stage. The guard remains pair-bound
+across workflow versions and application-row tenant differences.
+
+| Native surface | Ownership enforcement |
+| --- | --- |
+| Application PUT, including manual `skipAutomation` moves and corrections | Canonical stage transaction, before patches or audit/event writes |
+| Pipeline actions, restore, reject, hiring-manager advance | Same canonical transaction for application and/or normalized sourced row |
+| Screening/verification/outreach agents and reply/webhook automation | Same canonical transaction regardless of actor kind |
+| Outcome extend/accept/decline, hire and start | Stage refusal precedes outcome, fee, intelligence and hiring-event effects |
+| Work-order close auto-hire and outcome feedback | Canonical stage transaction before each affected applicant's hiring/outcome writes |
+| Initial public/portal/native/bulk/import enrollment and sourced-to-application creation | Initial-row database guard, including normalization or reassignment into an owned pair |
+| Interview completion | Preserve assessment evidence; explicitly skip only the ATS-owned native stage move |
+| Privacy erasure | Existing scoped erasure transaction remains the narrow exception; no new bypass or authorization is introduced |
+
+The native pipeline endpoint returns a `stageAuthority` declaration flag only
+for its already authorized, privacy-filtered rows. The flag neither enrolls ATS
+metadata nor exposes remote identifiers, mappings or snapshots. Counts, grouping
+and native stages remain unchanged. ATS-owned cards label the authority and
+disable local destination/restore controls, suppress progression, rejection and
+offer-outcome actions, and retain evidence/profile access. Ownership changes
+invalidate the board; its normal polling refreshes other open sessions. The
+server remains authoritative against stale clients and direct requests.
+
+Expected ownership refusals return `409` with `code: ATS_STAGE_OWNED`, including
+exact database-trigger refusals wrapped by the query layer. SQL, parameters and
+raw provider errors must not be serialized. A missing or malformed policy answer
+fails closed; unrelated persistence failures must never be treated as ownership
+refusals or successful stage moves.
+
+Regression commands:
+
+```sh
+pnpm --filter @workspace/api-server run test:ats-stage-ownership
+pnpm --filter @workspace/api-server run test:greenhouse-offer-workspace
+pnpm --filter @workspace/lexy exec tsx --test src/lib/pipeline-card-actions.test.ts
+pnpm --filter @workspace/api-server run check:stage-choke-point
+pnpm --filter @workspace/api-server run check:candidate-serialization
+```
+
+The focused fixtures exercise blocked actor/stage combinations, application-only
+and sourced-only commands, insert/normalization barriers, unchanged patches and
+audit/event trails, safe conflict responses, every outcome route's downstream
+effects, and native/released automation controls. The existing ATS/offer fixture
+covers employer authority, concurrent declarations, disconnect persistence,
+explicit release, separate profile intake, refresh and controlled-offer history.
+These are local fixtures, not certification of a live employer ATS connection.
+
 ## Database rollout
 
 Migration `0091_ats_verification.sql` is additive and applied to the independently
@@ -298,6 +364,14 @@ only; production rollout is still separate.
 
 ## Local verification
 
+- Scheduled refresh safety: `pnpm --filter @workspace/api-server run test:ats-refresh-isolated`.
+  This creates a disposable socket-only PostgreSQL cluster, applies the real
+  import/observation/schedule DDL, and uses a fixed synthetic read-only ATS.
+  No shared database or integration credentials are inherited; outbound HTTP is
+  denied. It covers bounded opt-in, exact selection and identity fences,
+  confidentiality, revoked staff authority, disconnected connectors, pause,
+  worker exclusion, checkpoints/recovery, idempotency, and immutable/unavailable
+  history. It is not live Greenhouse or signed-in browser acceptance.
 - Connector/adapter/transport/preview suite: 33 tests.
 - Existing PostgreSQL/HTTP workflow suite extended with the ATS journey:
   52 tests, including existing controlled offers and manual handoff regressions.
@@ -318,6 +392,33 @@ only; production rollout is still separate.
   hiring stages and the single employer-human-owned offer process.
 
 ## Approved candidate profile intake
+
+The existing single-record intake is the deliberately bounded implementation:
+select an imported application, authorize name/email and optional title/company,
+preview the exact remote identity, then approve creation or explicit linking.
+There is no account-wide profile enumeration or automatic profile refresh.
+The status API also returns the private provenance receipt ID, approving actor
+and fields actually saved (an empty field list denotes a non-overwriting link).
+The durable actor/input fingerprint binds the selected record, fields and
+workflow/binding/import revisions; receipt reads still require current authority.
+
+Profile preview validates job, application relationship and public candidate
+sequentially, rechecking current employer authorization and connection presence
+before each read and after the final read under a 25-second overall budget.
+Malformed or unavailable applications therefore cannot trigger a subsequent
+personal-profile read. No provider writes or new OAuth scopes were added.
+The review UI hides cached personal data on failed authority reads, clears it
+when the record is being refreshed or revisions change, and expires the review
+after its signed preview capability expires. A late reply cannot restore an old
+review. Local creation retries share one durable receipt and never reread ATS
+data or create native application/stage rows.
+
+Regression proof includes current-role and binding revocation between provider
+reads, connection loss including after the final read, malformed/partial
+responses, tenant-isolated alias matching, ambiguous matches, concurrent commit
+retries, receipt reload, DNC and erasure fences, and React component review-state
+checks. This is fixture/component evidence, not signed-in browser or real-account
+acceptance. Keep the release checks below separate.
 
 Selected imported application records expose a separate profile intake action.
 This is not account-wide candidate browsing or automatic profile synchronization.
@@ -358,6 +459,40 @@ not acceptance against a real employer Greenhouse account.
 
 ## Read-only ATS stage visibility
 
+The hiring-stage authority panel also exposes the exact workflow mapping's
+selected application observation, independently of candidate-profile ingestion.
+Its `stageObservation` contract includes the provider, exact stage label, stage
+observation time and last saved check time. It does not infer a stage from an
+application status (including `hired`, `rejected`, or an unknown/custom label).
+The original import's successful read can establish a dated saved observation;
+neither import nor refresh proves the provider's current live stage.
+If a later check cannot return the record, this projection dates the retained
+stage only from a matching successful checkpoint (or the unchanged original
+import); it never uses the missing-record check's time as stage evidence.
+
+This view uses only the already approved Greenhouse `stage_name` field from
+selected-record imports/checkpoints. Additional providers or fields require
+explicit employer-approved read scope; no new field discovery or account-wide
+browsing is performed. It rechecks current job/workflow/candidate/privacy
+visibility and current employer handoff/binding authority in a locked local
+transaction, and matches tenant, account, job, application and external person.
+Revoked read scope hides saved labels; missing records remain missing, not a
+native rejection or withdrawal. Disconnect never releases external ownership.
+
+The panel polls local state every 15 seconds while foregrounded, refetches on
+focus and ages its label every minute, without initiating provider reads.
+Session/tenant/role/job/workflow changes create isolated review contexts.
+Failed reads (including background failures) hide retained values. Successful
+ownership notices follow current permission/version state, and delayed mutation
+responses cannot refill the stage cache. A failed local poll is not a failed
+provider observation; unsuccessful provider reads do not create a new verified
+checkpoint. Existing manual/scheduled refresh history remains authoritative.
+
+Source-backed checks: `node scripts/test-ats-refresh-isolated.mjs` exercises the
+production stage reader and real ATS DDL in disposable PostgreSQL.
+`WorkflowAtsObservation.test.ts` covers escaped custom labels, revocation,
+missing fields and time-based stale/unknown display.
+
 Each imported application displays its saved Greenhouse stage and raw external
 application status, explicitly separate from the native Lexy workflow. This
 reuses the authorized imported-record read and existing manual/scheduled refresh
@@ -377,8 +512,9 @@ Existing per-record history remains available for dated evidence. Invalid or
 future-skewed timestamps cannot establish freshness.
 
 This feature creates no application, stage transition, offer or provider write.
-It requires no new API contract or database migration. Focused display/render
-tests are local evidence, not live Greenhouse acceptance.
+The authority endpoint now projects the optional `stageObservation` contract;
+no database migration is required. Focused display/render tests are local
+evidence, not live Greenhouse acceptance.
 
 ## Release handoff checkpoint
 
@@ -545,6 +681,35 @@ execute the entire generated script through that same identified development
 handle in one call. Never split the transaction across database-tool calls,
 remove the target guard/rollback, or substitute an unconfirmed application or
 production connection.
+
+#### Expanded PostgreSQL regression evidence — 2026-11-28
+
+The current fixture passed **178 deliberate defects** against the explicitly
+identified development database, using the unchanged combined operational ATS
+catalog query and all **236 expected checks**. It now explicitly checks the
+intact fixture immediately before and after every negative-case subtransaction:
+**358 intact checkpoints**, including the initial state and the request-role
+probe's restored state.
+
+Both application and sourced-candidate stage-ownership triggers have independent
+missing/disabled/replica-only, wrong-function, same-name wrong-schema,
+event/column, timing, condition and argument counterexamples. Every ATS unique
+index also has a same-name nonunique replacement case, alongside the existing
+missing-index and active-run predicate cases. Function cases cover security
+mode, exact search path/configuration, restricted owners, public/request-role
+execution grants, body drift and signature/schema decoys.
+
+The generated SQL remains below the 96 KiB transport budget (95,483 bytes).
+The wrong-fingerprint execution failed before schema creation. An independent
+catalog query confirmed both namespaces absent for both the successful run and
+the rejected run. Only empty private tables and harmless fixture functions were
+created, and all changes were rolled back; application objects, global roles,
+candidate records, production and provider connections were untouched.
+
+This is nonblocking regression hardening, not evidence that installed protections
+failed, proof of trigger business behavior, a fresh whole-release-gate run, or
+an additional integration prerequisite. The generator/safety tests remain in
+the existing gate-plumbing group; the SQL experiment is separate evidence.
 
 ### Release-gate failure-reporting regression — 2026-10-28
 

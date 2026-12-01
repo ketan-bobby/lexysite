@@ -80,6 +80,9 @@ export function greenhouseOfferWorkspace({
   const store = greenhouseOfferStore(database);
   async function context(handle: Handle, scope: WorkflowScope, id: string, visible: Visible) {
     const ctx = await atsHandoffContext(handle, scope, id, visible, false);
+    // Keep the server composition boundary scoped even when called outside HTTP.
+    if (ctx.row.id !== id || ctx.row.tenantId !== scope.tenantId || ctx.row.jobId !== scope.jobId)
+      conflict("Greenhouse offer workspace not found.", 404);
     const draft = ctx.final?.greenhouseOfferProposal;
     const active = ctx.authority.available.some((u) => u.id === scope.actorId);
     const designated =
@@ -134,8 +137,21 @@ export function greenhouseOfferWorkspace({
     scope: WorkflowScope,
     ctx: WorkspaceContext,
   ): Promise<OfferSnapshot | null> {
+    // Local employer authority must be current BEFORE consulting custody or
+    // remote evidence. A reader must not repair a stale human decision, packet
+    // or designation, and blocked reads must not expose cached provider terms.
+    if (
+      !ctx.draft ||
+      ctx.blockers.length ||
+      !ctx.snapshotHash ||
+      ctx.draft.contextHash !== ctx.snapshotHash ||
+      ![ctx.config?.ownerUserId, ctx.draft.approverId, ctx.draft.submitterId].every((id) =>
+        ctx.authority.available.some((u) => u.id === id),
+      )
+    )
+      return null;
     const proof = await evidence?.resolve(handle, scope, ctx);
-    if (!proof || !ctx.draft) return null;
+    if (!proof) return null;
     const mapping = ctx.record!.mapping;
     return offerSnapshotSchema.parse({
       ...proof,
@@ -276,6 +292,9 @@ export function greenhouseOfferWorkspace({
       input: GreenhouseOfferWorkspaceInput,
       visible: Visible,
     ) {
+      // Service-level defense: internal callers must not bypass the route's
+      // edit gate, including save replays and read-only recovery journaling.
+      if (scope.canEdit === false) conflict("Current employer edit authority is required.", 403);
       if (input.confirm !== true) conflict("Explicit human confirmation is required.", 400);
       z.uuid().parse(input.idempotencyKey);
       const initial = await context(database, scope, id, visible);

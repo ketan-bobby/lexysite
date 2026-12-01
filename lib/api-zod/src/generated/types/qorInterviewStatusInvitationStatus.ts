@@ -13,4 +13,7 @@ export const QorInterviewStatusInvitationStatus = {
   not_sent: "not_sent",
   ready_to_share: "ready_to_share",
   staff_reported_sent: "staff_reported_sent",
+  provider_accepted: "provider_accepted",
+  review_required: "review_required",
+  simulated: "simulated",
 } as const;

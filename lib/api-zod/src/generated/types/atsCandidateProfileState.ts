@@ -5,6 +5,7 @@
  * Lexy AI Hiring Platform API
  * OpenAPI spec version: 0.1.0
  */
+import type { AtsCandidateProfileReceipt } from "./atsCandidateProfileReceipt";
 
 export interface AtsCandidateProfileState {
   workflowRevision: number;
@@ -15,4 +16,5 @@ export interface AtsCandidateProfileState {
   candidateId: string | null;
   /** @nullable */
   importedAt: Date | null;
+  receipt?: AtsCandidateProfileReceipt | null;
 }

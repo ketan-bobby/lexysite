@@ -10,6 +10,7 @@
  * a verdict and never surfaces raw internal risk internals.
  */
 import { jsPDF } from "jspdf";
+import { claimEvidencePdfLines } from "./claim-evidence";
 import type { EvaluationContent, RecommendationBand } from "./evaluation-types";
 
 // ── Palette ─────────────────────────────────────────────────────────────────
@@ -205,6 +206,14 @@ export async function buildEvaluationReportPdfDoc(
   doc.setTextColor(...bc);
   doc.text(statusLabel, margin + 20, y + 40);
   y += bannerH + 6;
+
+  sectionHeader("Narrative Answer Evidence");
+  for (const line of claimEvidencePdfLines(content.claimEvidenceReview)) {
+    paragraph(line, { size: 9 });
+  }
+  for (const warning of content.assessmentQualityWarnings ?? []) {
+    paragraph(`Human evaluation review required: ${warning}`);
+  }
 
   // ── Headline + executive summary ──────────────────────────────────────────
   if (content.headline) {

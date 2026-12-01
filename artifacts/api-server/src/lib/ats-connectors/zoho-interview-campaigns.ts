@@ -8,6 +8,7 @@ import {
   zohoImportedJobsTable as importedJobs,
   zohoInterviewCampaignsTable as campaigns,
   zohoCampaignRecipientsTable as recipients,
+  candidatesTable as people,
 } from "@workspace/db";
 import { zohoReviewedImport } from "./zoho-reviewed-import";
 import { zohoIntakeFailure } from "./zoho-intake-record";
@@ -19,6 +20,7 @@ import type { z } from "zod/v4";
 import type { campaignSelection, campaignAction } from "./zoho-campaign-policy";
 import { CalendarError } from "../outlook-calendar-core";
 import { campaignDeliveryEvidence } from "./zoho-campaign-delivery-evidence";
+import { applyCandidateHardExclusions, applyCandidatePrivacyFilter } from "../../routes/candidates";
 
 export type CampaignTx = Parameters<Parameters<typeof dbAdmin.transaction>[0]>[0];
 export type Campaign = typeof campaigns.$inferSelect;
@@ -107,13 +109,43 @@ export function zohoInterviewCampaigns({
         reason: recipients.reason,
         messageId: recipients.messageId,
         updatedAt: recipients.updatedAt,
-        sessionId: recipients.sessionId,
+        sessionId: sessions.id,
         interviewStatus: sessions.status,
+        inviteSentAt: sessions.inviteSentAt,
+        person: people,
+        localCandidateId: recipients.candidateId,
+        // Only the email sender's exact campaign/session audit can corroborate acceptance.
+        // Offer/calendar webhook receipts have different identities and cannot prove delivery here.
+        auditMessageIds: sql<string[]>`ARRAY(
+          SELECT DISTINCT a.metadata->>'messageId' FROM audit_logs a
+          WHERE a.tenant_id = ${actor.tenantId} AND a.channel = 'email'
+            AND a.direction = 'outbound' AND a.action = 'interview.campaign.invite'
+            AND a.subject_type = 'candidate' AND a.subject_id = ${recipients.candidateId}
+            AND a.metadata->>'transport' = 'ses'
+            AND a.metadata->>'campaignId' = ${recipients.campaignId}
+            AND a.metadata->>'recipientId' = ${recipients.id}
+            AND a.metadata->>'sessionId' = ${sessions.id}
+            AND a.metadata->>'jobId' = ${row.jobId}
+            AND length(trim(a.metadata->>'messageId')) > 0
+          LIMIT 3
+        )`,
       })
       .from(recipients)
       .leftJoin(
         sessions,
-        and(eq(sessions.id, recipients.sessionId), eq(sessions.tenantId, actor.tenantId)),
+        and(
+          eq(sessions.id, recipients.sessionId),
+          eq(sessions.tenantId, actor.tenantId),
+          eq(sessions.candidateId, recipients.candidateId),
+          eq(sessions.planId, row.frozenPlanId ?? ""),
+          eq(sessions.applicationId, sql<string>`'ats-campaign:' || ${recipients.id}`),
+          sql`exists (select 1 from interview_plans p where p.id = ${sessions.planId}
+            and p.tenant_id = ${actor.tenantId} and p.job_id = ${row.jobId})`,
+        ),
+      )
+      .leftJoin(
+        people,
+        and(eq(people.id, recipients.candidateId), eq(people.tenantId, actor.tenantId)),
       )
       .where(
         and(
@@ -124,12 +156,40 @@ export function zohoInterviewCampaigns({
         ),
       )
       .orderBy(recipients.id);
+    const visible = new Set(
+      (
+        await applyCandidatePrivacyFilter(
+          applyCandidateHardExclusions(rows.flatMap((r) => (r.person ? [r.person] : []))),
+          actor.tenantId,
+        )
+      )
+        .filter((p) => p.tenantId === actor.tenantId && p.pool === "tenant")
+        .map((p) => p.id),
+    );
     return {
       campaign: await summary(row),
-      recipients: rows.map(({ messageId, updatedAt, ...recipient }) => ({
-        ...recipient,
-        deliveryEvidence: campaignDeliveryEvidence({ ...recipient, messageId, updatedAt }),
-      })),
+      recipients: rows
+        .filter((r) => !r.localCandidateId || visible.has(r.localCandidateId))
+        .map(
+          ({
+            messageId,
+            updatedAt,
+            inviteSentAt,
+            auditMessageIds,
+            person: _person,
+            localCandidateId: _local,
+            ...recipient
+          }) => ({
+            ...recipient,
+            deliveryEvidence: campaignDeliveryEvidence({
+              ...recipient,
+              messageId,
+              updatedAt,
+              inviteSentAt,
+              auditMessageIds,
+            }),
+          }),
+        ),
     };
   }
   return {

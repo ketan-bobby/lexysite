@@ -22,6 +22,7 @@ export function readOperation(value: unknown, schedule: InvitationSchedule): Op 
     v.scheduleId === schedule.id &&
     typeof v.version === "string" &&
     v.version.length > 0 &&
+    (v.connectionRevision === null || typeof v.connectionRevision === "string") &&
     (schedule.version === undefined || v.version === schedule.version) &&
     (v.kind === "reschedule" || v.kind === "cancel") &&
     STATUSES.includes(String(v.status)) &&
@@ -61,6 +62,7 @@ export function readOperation(value: unknown, schedule: InvitationSchedule): Op 
       !TOKEN.test(v.approvalToken) ||
       !v.reviewExpiresAt ||
       !v.organizerEmail ||
+      !v.connectionRevision ||
       !v.sourceEtag ||
       !v.previousStart ||
       !v.previousEnd ||
@@ -81,6 +83,7 @@ export function sameDetails(a: Op, b: Op): boolean {
     a.provider === b.provider &&
     a.scheduleId === b.scheduleId &&
     a.version === b.version &&
+    a.connectionRevision === b.connectionRevision &&
     a.kind === b.kind &&
     a.recipientEmail === b.recipientEmail &&
     JSON.stringify(a.panelRecipientEmails ?? []) === JSON.stringify(b.panelRecipientEmails ?? []) &&

@@ -24,6 +24,14 @@ test("preview normalizes allowlisted metadata only", () => {
   ]);
   assert.deepEqual(previewApplications([], "101"), []);
 });
+test("unknown custom stage labels are preserved without interpreting outcomes", () => {
+  for (const stage_name of ["Employer custom review", "Offer accepted", "Hired", "Rejected"]) {
+    const [result] = previewApplications([{ ...app, stage_name }], "101");
+    assert.equal(result.stageName, stage_name);
+    assert.equal(result.status, "in_process");
+  }
+  assert.equal(previewApplications([{ ...app, stage_name: null }], "101")[0].stageName, null);
+});
 test("preview fails closed on wrong jobs, prospects, duplicates, excess rows and malformed records", () => {
   for (const records of [
     [app, app],

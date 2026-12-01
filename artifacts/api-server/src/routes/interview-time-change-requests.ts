@@ -1,6 +1,10 @@
 import { Router } from "express";
-import { and, desc, eq, isNull } from "drizzle-orm";
-import { dbAdmin, interviewTimeChangeRequestsTable as requests } from "@workspace/db";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import {
+  dbAdmin,
+  interviewSchedulesTable,
+  interviewTimeChangeRequestsTable as requests,
+} from "@workspace/db";
 import { z } from "zod";
 import {
   RequestCandidateTimeChangeBody,
@@ -20,6 +24,7 @@ import { isJobApprovedForInterview } from "../lib/job-approval";
 import { recordInterviewTimeConfirmation } from "../lib/interview-confirmation-notifications";
 import { BOOKING_TOKEN_PATTERN } from "../lib/interview-booking-link";
 import { rateLimit } from "../middlewares/rateLimit";
+import { scheduleSnapshotPredicate } from "../lib/coordinator-schedule-version";
 
 const router = Router();
 type Tx = Parameters<Parameters<typeof dbAdmin.transaction>[0]>[0];
@@ -27,12 +32,16 @@ type Row = Awaited<ReturnType<typeof ownedSchedule>>;
 const input = RequestCandidateTimeChangeBody.extend({
   confirm: z.literal(true),
   expectedVersion: z.string().regex(/^v1_[a-f0-9]{64}$/),
+  availabilityNotes: z.string().max(1000).trim().optional(),
 }).strict();
 const reviewInput = ReviewStaffTimeChangeRequestBody.extend({
   requestId: z.string().min(1).max(100),
 }).strict();
 const tokenInput = z.object({ token: z.string().regex(BOOKING_TOKEN_PATTERN) }).strict();
-const publicInput = input.extend({ token: tokenInput.shape.token }).strict();
+const publicInput = input
+  .omit({ availabilityNotes: true })
+  .extend({ token: tokenInput.shape.token })
+  .strict();
 const withdrawalInput = WithdrawCandidateTimeChangeBody.extend({
   confirm: z.literal(true),
   requestId: z.string().min(1).max(100),
@@ -65,13 +74,18 @@ function requestable(row: Row) {
     row.schedule.scheduledAt.getTime() > row.now
   );
 }
-export async function timeChangeView(tx: Tx, row: Row, staff = false) {
+export async function timeChangeView(tx: Tx, row: Row, _staff = false) {
   const version = candidateTimeVersion(row.schedule);
   const [request] = await tx
     .select()
     .from(requests)
-    .where(and(scope(row), staff ? undefined : eq(requests.proposalVersion, version)))
-    .orderBy(desc(requests.requestedAt), desc(requests.id))
+    .where(scope(row))
+    // A restored proposal must recover its original receipt, not a later request.
+    .orderBy(
+      desc(eq(requests.proposalVersion, version)),
+      desc(requests.requestedAt),
+      desc(requests.id),
+    )
     .limit(1);
   return {
     scheduleId: row.schedule.id,
@@ -92,17 +106,48 @@ export async function timeChangeView(tx: Tx, row: Row, staff = false) {
           reviewedAt: request.reviewedAt?.toISOString() ?? null,
           withdrawnAt: request.withdrawnAt?.toISOString() ?? null,
           currentProposal: request.proposalVersion === version,
+          availabilityNotes: request.availabilityNotes,
         }
       : null,
     appointmentChanged: false as const,
     invitationSent: false as const,
   };
 }
-export async function requestTimeChange(tx: Tx, row: Row, expectedVersion: string) {
+// A booking capability can read fixed-purpose status, not candidate-authored
+// free text supplied through a signed-in portal session.
+function publicView(view: Awaited<ReturnType<typeof timeChangeView>>) {
+  return {
+    ...view,
+    request: view.request ? { ...view.request, availabilityNotes: null } : null,
+  };
+}
+export async function requestTimeChange(
+  tx: Tx,
+  row: Row,
+  expectedVersion: string,
+  availabilityNotes?: string,
+) {
   if (!requestable(row) || candidateTimeVersion(row.schedule) !== expectedVersion)
     throw new CandidateConfirmationError(
       409,
       "This interview changed or is no longer upcoming. Reload before requesting a different time.",
+    );
+  // ownedSchedule holds schedule + ownership/approval locks. Compare the entire
+  // native snapshot as well, without changing the proposed time or status.
+  const [unchanged] = await tx
+    .update(interviewSchedulesTable)
+    .set({ status: row.schedule.status })
+    .where(
+      and(
+        scheduleSnapshotPredicate(row.schedule),
+        gt(interviewSchedulesTable.scheduledAt, sql`clock_timestamp()`),
+      ),
+    )
+    .returning({ id: interviewSchedulesTable.id });
+  if (!unchanged)
+    throw new CandidateConfirmationError(
+      409,
+      "This interview changed. Reload before requesting a different time.",
     );
   const [saved] = await tx
     .insert(requests)
@@ -111,6 +156,7 @@ export async function requestTimeChange(tx: Tx, row: Row, expectedVersion: strin
       candidateId: row.candidateId,
       applicationId: row.schedule.applicationId,
       proposalVersion: expectedVersion,
+      availabilityNotes: availabilityNotes?.trim() || null,
     })
     .onConflictDoNothing()
     .returning({ id: requests.id });
@@ -125,15 +171,32 @@ async function candidate(req: import("express").Request) {
   if (!id) throw new CandidateConfirmationError(401, "Candidate sign-in required.");
   return id;
 }
-async function withdrawTimeChange(tx: Tx, row: Row, body: z.infer<typeof withdrawalInput>) {
+async function withdrawTimeChange(
+  tx: Tx,
+  row: Row,
+  body: z.infer<typeof withdrawalInput>,
+  capabilityExpiresAt?: Date,
+) {
   if (!requestable(row) || candidateTimeVersion(row.schedule) !== body.expectedVersion)
     throw new CandidateConfirmationError(409, "This interview changed. Reload before withdrawing.");
   const [existing] = await tx
     .select()
     .from(requests)
     .where(and(scope(row), eq(requests.id, body.requestId)))
-    .limit(1);
+    .limit(1)
+    .for("update");
   if (!existing) throw new CandidateConfirmationError(404, "Time-change request not found.");
+  // The request lock can wait independently of the schedule lock. Recheck the
+  // database clock after that wait, including on idempotent capability retries.
+  const clock = await tx.execute(sql`SELECT clock_timestamp() AS now`);
+  const now = new Date(clock.rows[0].now as string | Date).getTime();
+  if (capabilityExpiresAt && capabilityExpiresAt.getTime() <= now)
+    throw new CandidateConfirmationError(
+      404,
+      "This booking link is unavailable. Ask your recruiter for a new link.",
+    );
+  if (row.schedule.scheduledAt.getTime() <= now)
+    throw new CandidateConfirmationError(409, "This interview changed. Reload before withdrawing.");
   if (existing.proposalVersion !== body.expectedVersion || existing.reviewedAt)
     throw new CandidateConfirmationError(
       409,
@@ -142,7 +205,7 @@ async function withdrawTimeChange(tx: Tx, row: Row, body: z.infer<typeof withdra
   if (!existing.withdrawnAt) {
     const [changed] = await tx
       .update(requests)
-      .set({ withdrawnAt: new Date(row.now) })
+      .set({ withdrawnAt: new Date(now) })
       .where(
         and(
           scope(row),
@@ -150,13 +213,17 @@ async function withdrawTimeChange(tx: Tx, row: Row, body: z.infer<typeof withdra
           eq(requests.proposalVersion, body.expectedVersion),
           isNull(requests.reviewedAt),
           isNull(requests.withdrawnAt),
+          sql`${row.schedule.scheduledAt}::timestamptz > clock_timestamp()`,
+          capabilityExpiresAt
+            ? sql`${capabilityExpiresAt}::timestamptz > clock_timestamp()`
+            : undefined,
         ),
       )
       .returning({ id: requests.id });
     if (!changed) throw new CandidateConfirmationError(409, "This request changed. Reload status.");
     await recordInterviewTimeConfirmation(tx, row.schedule, row.candidateId, "change_withdrawn");
   }
-  return timeChangeView(tx, row);
+  return timeChangeView(tx, { ...row, now });
 }
 router.post(`${candidatePath}/withdraw`, async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
@@ -185,9 +252,10 @@ router.post(
     try {
       const body = publicWithdrawalInput.parse(req.body);
       res.json(
-        await dbAdmin.transaction(async (tx) =>
-          withdrawTimeChange(tx, (await resolveLink(tx, body.token, true)).row, body),
-        ),
+        await dbAdmin.transaction(async (tx) => {
+          const found = await resolveLink(tx, body.token, true);
+          return publicView(await withdrawTimeChange(tx, found.row, body, found.grant.expiresAt));
+        }),
       );
     } catch (e) {
       failure(e, res, next);
@@ -221,6 +289,7 @@ router.post(candidatePath, async (req, res, next) => {
           tx,
           await ownedSchedule(tx, String(req.params.scheduleId), id, true, false),
           body.expectedVersion,
+          body.availabilityNotes,
         ),
       ),
     );
@@ -298,13 +367,15 @@ for (const write of [false, true]) {
         res.json(
           await dbAdmin.transaction(async (tx) => {
             const found = await resolveLink(tx, body.token, true);
-            return write
-              ? requestTimeChange(
-                  tx,
-                  found.row,
-                  (body as z.infer<typeof publicInput>).expectedVersion,
-                )
-              : timeChangeView(tx, found.row);
+            return publicView(
+              await (write
+                ? requestTimeChange(
+                    tx,
+                    found.row,
+                    (body as z.infer<typeof publicInput>).expectedVersion,
+                  )
+                : timeChangeView(tx, found.row)),
+            );
           }),
         );
       } catch (e) {

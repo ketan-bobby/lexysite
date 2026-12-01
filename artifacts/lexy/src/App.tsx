@@ -34,6 +34,7 @@ import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import CandidateRegistrations from "@/pages/admin/candidate-registrations";
 import MailHolds from "@/pages/admin/mail-holds";
+import QorOperations from "@/pages/admin/qor";
 
 import Login from "@/pages/login";
 import MicrosoftCallback from "@/pages/auth-microsoft-callback";
@@ -209,6 +210,7 @@ function Router() {
       <Route path="/communication"><ProtectedRoute component={Communication} roles={recruiterRoles} /></Route>
       <Route path="/analytics"><ProtectedRoute component={Analytics} roles={recruiterRoles} /></Route>
       <Route path="/market-intelligence"><ProtectedRoute component={MarketIntelligence} roles={recruiterRoles} /></Route>
+      <Route path="/qor"><ProtectedRoute component={QorOperations} roles={["tenant_admin"]} /></Route>
       <Route path="/linx/queue"><ProtectedRoute component={LinxQueue} roles={adminRoles} /></Route>
       <Route path="/engagement"><ProtectedRoute component={Engagement} roles={recruiterRoles} /></Route>
       <Route path="/verify"><ProtectedRoute component={Verify} roles={recruiterRoles} /></Route>

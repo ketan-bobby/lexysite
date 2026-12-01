@@ -61,5 +61,11 @@ export function rescheduleUpdate(
   if (Date.parse(timing.scheduledAt) <= now) throw new Error("Choose a future interview time.");
   if (hasRequestedTiming(schedule, draft, originalStart))
     throw new Error("Choose a different time or duration.");
-  return { ...timing, status: "rescheduled" as const, expectedVersion };
+  // Panel-bound timing changes publish a new proposal for candidate agreement.
+  // An opaque removal revision is also a new proposal, not the old confirmation.
+  return {
+    ...timing,
+    status: schedule.panelRevision ? ("pending" as const) : ("rescheduled" as const),
+    expectedVersion,
+  };
 }

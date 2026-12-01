@@ -1355,6 +1355,11 @@ test("native providers: PDL and Serp discovery seed deduplicated EnrichLayer req
   assert.equal((await command(job.id, input, "recruiter")).status, 403);
   assert.equal((await command(job.id, input, "foreign")).status, 404);
   assert.equal(sequence.length, 0);
+  for (const actor of ["peer", "interviewer", "candidate", null] as const) {
+    const denied = await command(job.id, input, actor);
+    assert.ok([401, 403, 404].includes(denied.status), `${actor}: ${denied.status}`);
+  }
+  assert.equal(sequence.length, 0);
   assert.equal((await command(job.id, input)).status, 200);
   assert.deepEqual(sequence.slice(0, 2), ["pdl", "serp"]);
   assert.equal(sequence.length, 5);
@@ -1365,6 +1370,78 @@ test("native providers: PDL and Serp discovery seed deduplicated EnrichLayer req
   assert.equal(state.costOperations.length, 0);
   assert.equal((await command(job.id, { ...input, idempotencyKey: key() })).status, 200);
   assert.equal(sequence.length, 5);
+});
+
+test("native providers: approved GitHub scope cannot be silently dropped from a mixed run", async (t) => {
+  const { NATIVE_SOURCING_ADAPTERS: ports } = await import("../lib/sourcing-providers");
+  t.mock.method(ports.pdl, "isConfigured", () => true);
+  t.mock.method(ports.pdl, "isEnabled", () => true);
+  let calls = 0;
+  t.mock.method(ports.pdl, "invoke", async () => {
+    calls++;
+    return { profiles: [] };
+  });
+  const job = await configured({
+    ...limits,
+    allowExternal: true,
+    providers: ["pdl", "github"],
+  });
+  const held = await reserve(job);
+  const readiness = (await read(job.id)).body.externalDispatch;
+  assert.equal(readiness?.ready, false);
+  assert.ok(readiness?.blockers.some((reason) => reason.includes("GitHub")));
+  assert.equal(
+    (
+      await command(job.id, {
+        action: "start_external",
+        reservationId: held.body.id,
+        expectedRevision: 1,
+        idempotencyKey: key(),
+      })
+    ).status,
+    409,
+  );
+  assert.equal(calls, 0);
+});
+
+test("native providers: PDL alone seeds enrichment without Serp, and empty results stay empty", async (t) => {
+  const { NATIVE_SOURCING_ADAPTERS: ports } = await import("../lib/sourcing-providers");
+  const url = "https://www.linkedin.com/in/pdl-only-fixture";
+  const sequence: string[] = [];
+  for (const id of ["pdl", "enrichlayer"] as const) {
+    t.mock.method(ports[id], "isConfigured", () => true);
+    t.mock.method(ports[id], "isEnabled", () => true);
+  }
+  t.mock.method(ports.serp, "invoke", async () => {
+    assert.fail("Unapproved SerpAPI must not be invoked");
+  });
+  t.mock.method(ports.pdl, "invoke", async () => {
+    sequence.push("pdl");
+    return { profiles: [{ title: "Synthetic fixture", url, snippet: "" }] };
+  });
+  t.mock.method(ports.enrichlayer, "invoke", async (request: CostRequest) => {
+    sequence.push("enrichlayer");
+    assert.deepEqual(request.request, { url });
+    return { profiles: [] };
+  });
+  const job = await configured({
+    ...limits,
+    allowExternal: true,
+    providers: ["pdl", "enrichlayer"],
+  });
+  const held = await reserve(job);
+  const input = {
+    action: "start_external",
+    reservationId: held.body.id,
+    expectedRevision: 1,
+    idempotencyKey: key(),
+  };
+  assert.equal((await command(job.id, input)).status, 200);
+  const runs = (await read(job.id)).body.externalRuns!;
+  assert.deepEqual(sequence, ["pdl", "enrichlayer"]);
+  assert.equal(runs.find((run) => run.provider === "enrichlayer")?.profiles.length, 0);
+  assert.equal((await command(job.id, { ...input, idempotencyKey: key() })).status, 200);
+  assert.deepEqual(sequence, ["pdl", "enrichlayer"]);
 });
 
 test("native providers: missing PDL credentials are visible and do not block configured Serp discovery", async (t) => {
@@ -1498,8 +1575,12 @@ test("native enrichment: foreign-run seeds and out-of-scope extra profiles never
       ],
     }),
   });
-  await dispatchInternalNativeSourcing(scope, lease, input, new AbortController().signal, invoke);
+  const duplicate = await Promise.all([
+    dispatchInternalNativeSourcing(scope, lease, input, new AbortController().signal, invoke),
+    dispatchInternalNativeSourcing(scope, lease, input, new AbortController().signal, invoke),
+  ]);
   assert.equal(calls, 1);
+  assert.equal(duplicate.filter((result) => result.status === "claimed").length, 1);
   await assert.rejects(
     dispatchInternalNativeSourcing(
       scope,

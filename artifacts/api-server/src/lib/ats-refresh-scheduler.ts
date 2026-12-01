@@ -6,14 +6,12 @@ import {
   usersTable,
   atsRefreshSchedulesTable as schedules,
   atsRefreshRunsTable as runs,
-  atsImportedApplicationsTable as imports,
 } from "@workspace/db";
 import { resolveWorkflowJobAccess, candidateAllowed } from "../routes/recruiting-workflows";
 import { WorkflowConflict } from "./recruiting-workflows";
 import { lock } from "./ats-imports";
 import { authorizedAtsPreview } from "./ats-verification";
-import { atsPreviewIdentity } from "./ats-preview";
-import { scheduleAdmin } from "./ats-refresh-schedules";
+import { scheduleAdmin, scheduleRecordAuthority } from "./ats-refresh-schedules";
 import { refreshAtsImport } from "./ats-import-refresh";
 import { greenhouseGateway, type GreenhouseGateway } from "./ats-connectors/greenhouse-gateway";
 import { logger } from "./logger";
@@ -92,28 +90,18 @@ async function execute(s: Schedule, gateway: GreenhouseGateway, lease: () => Pro
       const [current] = await tx.select().from(schedules).where(scheduleWhere(s));
       if (!current || current.revision !== s.revision || current.status !== "enabled")
         throw new WorkflowConflict("Schedule changed");
-      const allocation = await authorizedAtsPreview(tx, scope, s.workflowId, visible, {
-        expectedWorkflowRevision: s.workflowRevision,
-        expectedBindingRevision: s.bindingRevision,
-      });
-      if (
-        atsPreviewIdentity(scope, s.workflowId, s.workflowRevision, allocation) !== s.authorityHash
-      )
-        throw new WorkflowConflict("Authority changed");
-      const selected = await tx
-        .select()
-        .from(imports)
-        .where(
-          and(
-            eq(imports.tenantId, s.tenantId),
-            eq(imports.jobId, s.jobId),
-            eq(imports.accountRef, allocation.binding.accountRef),
-            eq(imports.externalJobId, allocation.mapping.externalJobId),
-            inArray(imports.id, s.recordIds),
-          ),
-        );
-      if (selected.length !== s.recordIds.length || !selected.length || selected.length > 10)
-        throw new WorkflowConflict("Selected records changed");
+      const authority = await scheduleRecordAuthority(
+        tx,
+        scope,
+        s.workflowId,
+        {
+          recordIds: s.recordIds,
+          expectedWorkflowRevision: s.workflowRevision,
+          expectedBindingRevision: s.bindingRevision,
+        },
+        visible,
+      );
+      if (authority.hash !== s.authorityHash) throw new WorkflowConflict("Authority changed");
       const [claimed] = await tx
         .insert(runs)
         .values({
@@ -126,7 +114,7 @@ async function execute(s: Schedule, gateway: GreenhouseGateway, lease: () => Pro
           status: "running",
           items: s.recordIds.map((id) => ({
             recordId: id,
-            expectedRevision: selected.find((r) => r.id === id)!.refreshRevision,
+            expectedRevision: authority.records.find((r) => r.id === id)!.refreshRevision,
             status: "pending" as const,
             checkedAt: null,
           })),
@@ -155,6 +143,19 @@ async function execute(s: Schedule, gateway: GreenhouseGateway, lease: () => Pro
     )
       throw new WorkflowConflict("Schedule paused or run interrupted");
     await scheduleAdmin(h, scope, s.workflowId, visible);
+    const authority = await scheduleRecordAuthority(
+      h,
+      scope,
+      s.workflowId,
+      {
+        recordIds: s.recordIds,
+        expectedWorkflowRevision: s.workflowRevision,
+        expectedBindingRevision: s.bindingRevision,
+      },
+      visible,
+    );
+    if (authority.hash !== s.authorityHash)
+      throw new WorkflowConflict("Approved ATS record identities changed");
   };
   let failed = false;
   for (const item of run.items) {

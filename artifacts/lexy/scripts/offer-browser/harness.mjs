@@ -61,6 +61,8 @@ export async function startHarness() {
       entries: [
         path.join(root, "src/test-fixtures/controlled-offer-browser.tsx"),
         path.join(root, "src/test-fixtures/human-decision-browser.tsx"),
+        path.join(root, "src/test-fixtures/offer-routing-browser.tsx"),
+        path.join(root, "src/test-fixtures/offer-workflow-navigation-browser.tsx"),
       ],
     },
     plugins: [react(), tailwindcss()],
@@ -81,6 +83,8 @@ export async function startHarness() {
     await Promise.all([
       server.warmupRequest("/src/test-fixtures/controlled-offer-browser.tsx"),
       server.warmupRequest("/src/test-fixtures/human-decision-browser.tsx"),
+      server.warmupRequest("/src/test-fixtures/offer-routing-browser.tsx"),
+      server.warmupRequest("/src/test-fixtures/offer-workflow-navigation-browser.tsx"),
     ]);
     await server.waitForRequestsIdle();
     console.log("Offer harness: preparing fixture HTML");
@@ -98,6 +102,22 @@ export async function startHarness() {
       <script type="module">
         import { mountHumanDecisionFixture } from "/src/test-fixtures/human-decision-browser.tsx";
         window.mountFixture = mountHumanDecisionFixture;
+      </script></body></html>`,
+    );
+    const routingHtml = await server.transformIndexHtml(
+      "/__routing-regression",
+      `<!doctype html><html><body><div id="root"></div>
+      <script type="module">
+        import { mountRoutingFixture } from "/src/test-fixtures/offer-routing-browser.tsx";
+        window.mountFixture = mountRoutingFixture;
+      </script></body></html>`,
+    );
+    const navigationHtml = await server.transformIndexHtml(
+      "/__navigation-regression",
+      `<!doctype html><html><body><div id="root"></div>
+      <script type="module">
+        import { mountOfferWorkflowNavigation } from "/src/test-fixtures/offer-workflow-navigation-browser.tsx";
+        window.mountFixture = mountOfferWorkflowNavigation;
       </script></body></html>`,
     );
     let executablePath = puppeteer.executablePath();
@@ -124,6 +144,22 @@ export async function startHarness() {
         rmSync(cacheDir, { recursive: true, force: true });
       },
       async open(initial, allowedActions = [], width = 1100, mode = "offer") {
+        const fixtures = {
+          routing: { path: "/__routing-regression", html: routingHtml, target: "offer-routing" },
+          navigation: {
+            path: "/__navigation-regression",
+            html: navigationHtml,
+            target: "workflow-navigation",
+          },
+          decision: {
+            path: "/__decision-regression",
+            html: decisionHtml,
+            target: "human-decision",
+          },
+          offer: { path: "/__offer-regression", html, target: "controlled-offer" },
+        };
+        const fixture = fixtures[mode];
+        assert.ok(fixture, `Unknown fixture mode: ${mode}`);
         const context = await browser.createBrowserContext();
         const page = await context.newPage();
         page.setDefaultTimeout(10_000);
@@ -150,26 +186,49 @@ export async function startHarness() {
               body: JSON.stringify(body),
             });
           try {
-            if (
-              url.origin === origin &&
-              url.pathname ===
-                (mode === "decision" ? "/__decision-regression" : "/__offer-regression")
-            )
+            if (url.origin === origin && url.pathname === fixture.path)
               return await request.respond({
                 status: 200,
                 contentType: "text/html",
-                body: mode === "decision" ? decisionHtml : html,
+                body: fixture.html,
               });
             // Browser interception is installed before navigation. No API requests
             // are forwarded, including reads, auth, providers and email delivery.
             if (url.pathname.startsWith("/api/")) {
               const match = url.pathname.match(
-                /^\/api\/jobs\/(offer-ui-fixture-[\w-]+)\/candidate-workflows\/(offer-ui-fixture-[\w-]+)\/offer$/,
+                /^\/api\/jobs\/(offer-ui-fixture-[\w-]+)\/candidate-workflows\/(offer-ui-fixture-[\w-]+)\/offer(-routing)?$/,
               );
               const key = match && `${match[1]}/${match[2]}`;
               const current = snapshots.get(key);
               if (url.origin !== origin || !current)
                 throw new Error(`Unexpected API request: ${request.method()} ${url.pathname}`);
+              if (mode === "routing") {
+                if (request.method() === "GET")
+                  return await reply(match[3] ? current.routingState : current.offerState);
+                assert.equal(request.method(), "POST");
+                assert.equal(match[3], "-routing");
+                assert.ok(allowedActions.includes("recover_ownership"));
+                const body = JSON.parse(request.postData());
+                assert.equal(body.expectedRevision, current.routingState.workflowRevision);
+                assert.equal(body.acknowledgeOwnershipRecovery, true);
+                assert.ok(body.idempotencyKey?.length);
+                posts.push({ key, body });
+                const saved = clone(current);
+                saved.routingState.workflowRevision++;
+                saved.routingState.recovery = null;
+                saved.routingState.configuration = {
+                  ...saved.routingState.configuration,
+                  ownerUserId: body.ownerUserId,
+                  approverUserId: body.approverUserId,
+                  senderUserId: body.senderUserId,
+                  configuredAt: "2026-02-01T00:00:00Z",
+                };
+                if (["approved", "review_required"].includes(saved.offerState.offer.status))
+                  saved.offerState.offer.status = "draft";
+                snapshots.set(key, saved);
+                return await reply(saved.routingState);
+              }
+              assert.equal(match[3], undefined);
               if (request.method() === "GET") return await reply(current);
               assert.equal(request.method(), "POST");
               const body = JSON.parse(request.postData());
@@ -206,25 +265,22 @@ export async function startHarness() {
               } else if (body.action === "reconcile_delivery") {
                 assert.equal(body.deliveryAttemptId, current.offer.deliveryAttemptId);
                 assert.ok(current.canReconcile);
-                const settling = body.deliveryResolution === "confirmed_not_sent";
-                if (settling) {
-                  assert.ok(body.reason?.trim().length >= 10);
-                  assert.ok(body.evidenceReference?.trim().length >= 10);
-                  assert.equal(body.acknowledgeNoDelivery, true);
-                  saved.offer.status = "draft";
-                  delete saved.offer.approvedBy;
-                  delete saved.offer.approvedAt;
-                } else {
-                  assert.equal(body.deliveryResolution, "check_provider");
-                }
+                assert.equal(body.offerId, current.offer.id);
+                assert.equal(body.expectedVersion, current.offer.version);
+                assert.equal(body.acknowledgeReconciliation, true);
+                assert.ok(body.reason?.trim().length >= 10);
+                assert.equal(body.deliveryResolution, "check_provider");
+                const receipt = current.offer.providerDelivery?.messageId;
+                if (receipt) saved.offer.status = "sent";
                 saved.offer.deliveryReconciliation = {
-                  outcome: settling ? "confirmed_not_sent" : "uncertain",
+                  outcome: receipt ? "provider_accepted" : "uncertain",
                   checkedAt: "2026-01-02T00:00:00Z",
                   checkedBy: "synthetic-owner",
-                  reason: settling
-                    ? body.reason
-                    : "Synthetic original attempt has no acceptance receipt.",
-                  ...(settling ? { evidenceReference: body.evidenceReference } : {}),
+                  reason: body.reason,
+                  deliveryAttemptId: body.deliveryAttemptId,
+                  offerId: body.offerId,
+                  version: body.expectedVersion,
+                  receiptIds: receipt ? [receipt] : [],
                 };
               }
               // POST response and subsequent GET must agree; stale replay data
@@ -248,17 +304,12 @@ export async function startHarness() {
           }
         });
         try {
-          await page.goto(
-            `${origin}/${mode === "decision" ? "__decision-regression" : "__offer-regression"}`,
-            { waitUntil: "domcontentloaded" },
-          );
+          await page.goto(`${origin}${fixture.path}`, { waitUntil: "domcontentloaded" });
           await page.waitForFunction(() => typeof window.mountFixture === "function");
           await page.evaluate((initial) => {
             window.fixture = window.mountFixture(document.getElementById("root"), initial);
           }, initial);
-          await page.waitForSelector(
-            tid(mode === "decision" ? "human-decision" : "controlled-offer"),
-          );
+          await page.waitForSelector(tid(fixture.target));
         } catch (error) {
           await context.close();
           throw new Error(

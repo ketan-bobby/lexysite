@@ -6,6 +6,7 @@ import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   dbAdmin,
+  pool,
   tenantsTable,
   usersTable,
   candidatesTable,
@@ -26,9 +27,11 @@ const tenantIds = ["own", "child", "foreign", "small"].map(id);
 const jobIds = ["own", "unassigned", "child", "foreign", "small"].map(id);
 const users = [
   { key: "admin", role: "tenant_admin", tenant: "own" },
+  { key: "childAdmin", role: "tenant_admin", tenant: "child" },
   { key: "foreignAdmin", role: "tenant_admin", tenant: "foreign" },
   { key: "smallAdmin", role: "tenant_admin", tenant: "small" },
   { key: "candidate", role: "candidate", tenant: "own" },
+  { key: "interviewer", role: "interviewer", tenant: "own" },
   { key: "recruiter", role: "recruiter", tenant: "own" },
   { key: "manager", role: "hiring_manager", tenant: "own" },
   { key: "recruiterAdmin", role: "recruiter_admin", tenant: "own" },
@@ -49,6 +52,7 @@ const records = [
 const candidateIds = records.map((record) => id(record.key));
 let server: Server;
 let base: string;
+let fixtureVerified = false;
 function token(key: (typeof users)[number]["key"]) {
   const user = users.find((entry) => entry.key === key)!;
   return issueToken({ userId: id(key), role: user.role, tenantId: id(user.tenant) });
@@ -78,6 +82,17 @@ async function cleanup() {
   await dbAdmin.delete(tenantsTable).where(inArray(tenantsTable.id, tenantIds));
 }
 before(async () => {
+  // Fail before any fixture writes, including when invoked outside the runner.
+  const expected = process.env.COMPLIANCE_FIXTURE_DATA_DIRECTORY;
+  assert.ok(expected?.includes("/compliance-analytics-"), "Use test:compliance-analytics");
+  const {
+    rows: [identity],
+  } = await pool.query(
+    "SELECT current_setting('data_directory') AS directory, inet_server_addr() AS address",
+  );
+  assert.equal(identity.directory, expected);
+  assert.equal(identity.address, null, "Fixture must use a private Unix socket");
+  fixtureVerified = true;
   await dbAdmin.insert(tenantsTable).values([
     { id: id("own"), name: "Analytics own", slug: id("own"), plan: "enterprise" },
     {
@@ -164,6 +179,14 @@ before(async () => {
     decisionType: "shortlist",
     label: "FOREIGN_JOB_SENTINEL",
   });
+  await dbAdmin.insert(aiDecisionLogTable).values({
+    id: id("foreignTenantDecision"),
+    tenantId: id("foreign"),
+    jobId: id("own"),
+    candidateId: id("own_0"),
+    decisionType: "shortlist",
+    label: "FOREIGN_DECISION_SENTINEL",
+  });
   await dbAdmin.insert(applicationsTable).values([
     {
       id: id("foreignJobApp"),
@@ -217,8 +240,12 @@ before(async () => {
   base = `http://127.0.0.1:${address.port}`;
 });
 after(async () => {
-  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-  await cleanup();
+  try {
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (fixtureVerified) await cleanup();
+  } finally {
+    await pool.end();
+  }
 });
 
 const diversity = z.object({
@@ -234,6 +261,7 @@ test("all compliance surfaces deny anonymous callers and candidates", async () =
   ]) {
     assert.equal((await request(path)).status, 401);
     assert.equal((await request(path, "candidate")).status, 403, path);
+    assert.equal((await request(path, "interviewer")).status, 403, path);
     const staleAdminClaim = issueToken({
       userId: id("candidate"),
       role: "platform_admin",
@@ -305,7 +333,13 @@ test("AEDT export seals the decision, job and application-stage joins", async ()
   assert.equal(lines.length, 16); // header + 15 compliant decisions
   assert.ok(csv.includes(id("decision_own_0")));
   assert.ok(csv.includes(id("decision_child_0")));
-  for (const value of ["FOREIGN_JOB_SENTINEL", id("foreign"), id("dnc"), id("erased")]) {
+  for (const value of [
+    "FOREIGN_JOB_SENTINEL",
+    "FOREIGN_DECISION_SENTINEL",
+    id("foreign"),
+    id("dnc"),
+    id("erased"),
+  ]) {
     assert.equal(csv.includes(value), false, value);
   }
   assert.equal(
@@ -317,14 +351,26 @@ test("AEDT export seals the decision, job and application-stage joins", async ()
 });
 const adverse = z.object({
   totalAnalyzed: z.number(),
-  demographicCoverage: z.object({ totalUnits: z.number() }),
+  population: z.object({ key: z.string() }),
+  demographicCoverage: z.object({
+    totalUnits: z.number(),
+    withDemographics: z.number(),
+    sufficient: z.boolean(),
+  }),
   attributes: z.array(
     z.object({
       key: z.string(),
       milestones: z.array(
         z.object({
           milestone: z.string(),
-          groups: z.array(z.object({ appliedN: z.number(), reachedN: z.number() })),
+          insufficientData: z.boolean(),
+          groups: z.array(
+            z.object({
+              appliedN: z.number(),
+              reachedN: z.number(),
+              impactRatio: z.number().nullable(),
+            }),
+          ),
         }),
       ),
     }),
@@ -366,6 +412,7 @@ test("platform auditors retain explicit cross-employer job access", async () => 
   assert.equal(adverse.parse(await report.json()).totalAnalyzed, 5);
 });
 test("suspension invalidates a previously issued admin token on all three surfaces", async () => {
+  const previouslyIssued = token("admin");
   try {
     await dbAdmin
       .update(usersTable)
@@ -376,12 +423,271 @@ test("suspension invalidates a previously issued admin token on all three surfac
       "/analytics/adverse-impact",
       "/analytics/aedt-export",
     ]) {
-      assert.equal((await request(path, "admin")).status, 403);
+      const response = await fetch(base + path, {
+        headers: { authorization: `Bearer ${previouslyIssued}` },
+      });
+      assert.equal(response.status, 403);
     }
   } finally {
     await dbAdmin
       .update(usersTable)
       .set({ status: "active" })
       .where(eq(usersTable.id, id("admin")));
+  }
+});
+
+test("child and foreign administrators cannot read the parent's reports", async () => {
+  for (const key of ["childAdmin", "foreignAdmin"] as const) {
+    const ownKey = key === "childAdmin" ? "child" : "foreign";
+    const csv = await (await request("/analytics/aedt-export", key)).text();
+    assert.equal(csv.trim().split("\n").length, 6);
+    assert.ok(csv.includes(id(`decision_${ownKey}_0`)));
+    assert.equal(csv.includes(id("decision_own_0")), false);
+    const report = adverse.parse(await (await request("/analytics/adverse-impact", key)).json());
+    assert.equal(report.totalAnalyzed, 5);
+    for (const path of ["/analytics/aedt-export", "/analytics/adverse-impact"]) {
+      const response = await request(`${path}?jobId=${id("own")}`, key);
+      assert.equal(response.status, 200);
+      if (path.endsWith("export")) {
+        assert.equal((await response.text()).trim().split("\n").length, 1);
+      } else {
+        const empty = adverse.parse(await response.json());
+        assert.equal(empty.totalAnalyzed, 0);
+        assert.equal(empty.demographicCoverage.totalUnits, 0);
+      }
+    }
+  }
+});
+
+test("existing tokens obey current tenant and role changes", async () => {
+  const previouslyIssued = token("admin");
+  const read = (path: string) =>
+    fetch(base + path, {
+      headers: { authorization: `Bearer ${previouslyIssued}` },
+    });
+  try {
+    await dbAdmin
+      .update(usersTable)
+      .set({ tenantId: id("foreign") })
+      .where(eq(usersTable.id, id("admin")));
+    assert.equal(diversity.parse(await (await read("/analytics/diversity")).json()).total, 5);
+    const csv = await (await read("/analytics/aedt-export")).text();
+    assert.ok(csv.includes(id("decision_foreign_0")));
+    assert.equal(csv.includes(id("decision_own_0")), false);
+    assert.equal(
+      adverse.parse(await (await read("/analytics/adverse-impact")).json()).totalAnalyzed,
+      5,
+    );
+    await dbAdmin
+      .update(usersTable)
+      .set({ role: "candidate", tenantId: id("own") })
+      .where(eq(usersTable.id, id("admin")));
+    for (const path of [
+      "/analytics/diversity",
+      "/analytics/aedt-export",
+      "/analytics/adverse-impact",
+    ]) {
+      assert.equal((await read(path)).status, 403);
+    }
+  } finally {
+    await dbAdmin
+      .update(usersTable)
+      .set({ role: "tenant_admin", tenantId: id("own") })
+      .where(eq(usersTable.id, id("admin")));
+  }
+});
+
+test("diversity hides rare attribute labels and sources, not only small totals", async () => {
+  try {
+    await dbAdmin
+      .update(candidateDemographicsTable)
+      .set({
+        gender: "non_binary",
+        raceEthnicity: ["RARE_DEMOGRAPHIC_SENTINEL"],
+      })
+      .where(eq(candidateDemographicsTable.candidateId, id("own_0")));
+    await dbAdmin
+      .update(candidatesTable)
+      .set({ source: "RARE_SOURCE_SENTINEL" })
+      .where(eq(candidatesTable.id, id("own_0")));
+    const response = await request("/analytics/diversity", "admin");
+    assert.equal(response.status, 200);
+    const raw = await response.json();
+    const data = diversity.parse(raw);
+    assert.equal(data.total, 15);
+    assert.ok(data.gender.some((group) => group.label === "not_enough_data" && group.count === 1));
+    const serialized = JSON.stringify(raw);
+    for (const value of [
+      "non_binary",
+      "RARE_DEMOGRAPHIC_SENTINEL",
+      "RARE_SOURCE_SENTINEL",
+      id("own_0"),
+      `${id("own_0")}@example.test`,
+    ]) {
+      assert.equal(serialized.includes(value), false, value);
+    }
+  } finally {
+    await dbAdmin
+      .update(candidateDemographicsTable)
+      .set({ gender: "female", raceEthnicity: null })
+      .where(eq(candidateDemographicsTable.candidateId, id("own_0")));
+    await dbAdmin
+      .update(candidatesTable)
+      .set({ source: id("own") })
+      .where(eq(candidatesTable.id, id("own_0")));
+  }
+});
+
+test("AEDT excludes non-AEDT jobs while retaining approved raw demographic fields", async () => {
+  const response = await request(`/analytics/aedt-export?jobId=${id("own")}`, "admin");
+  assert.equal(response.status, 200);
+  const lines = (await response.text()).trim().split("\n");
+  assert.equal(lines.length, 6);
+  assert.equal(lines[1].split(",")[10], "female", "Positive raw-demographics control");
+  try {
+    await dbAdmin
+      .update(jobsTable)
+      .set({ aedtEnabled: false })
+      .where(eq(jobsTable.id, id("own")));
+    const filtered = await request(`/analytics/aedt-export?jobId=${id("own")}`, "admin");
+    assert.equal(filtered.status, 200);
+    assert.equal((await filtered.text()).trim().split("\n").length, 1);
+  } finally {
+    await dbAdmin
+      .update(jobsTable)
+      .set({ aedtEnabled: true })
+      .where(eq(jobsTable.id, id("own")));
+  }
+});
+
+test("recursive subtree scope includes grandchildren but never the foreign employer", async () => {
+  try {
+    await dbAdmin
+      .update(tenantsTable)
+      .set({ parentId: id("child") })
+      .where(eq(tenantsTable.id, id("small")));
+    for (const [key, total] of [
+      ["admin", 16],
+      ["childAdmin", 6],
+      ["foreignAdmin", 5],
+    ] as const) {
+      const response = await request("/analytics/diversity", key);
+      assert.equal(response.status, 200);
+      assert.equal(diversity.parse(await response.json()).total, total);
+      const report = await request("/analytics/adverse-impact", key);
+      assert.equal(report.status, 200);
+      const data = adverse.parse(await report.json());
+      assert.equal(data.totalAnalyzed, total);
+      assert.equal(data.demographicCoverage.totalUnits, total);
+      const exported = await request("/analytics/aedt-export", key);
+      assert.equal(exported.status, 200);
+      const csv = await exported.text();
+      assert.equal(csv.trim().split("\n").length, total + 1);
+      assert.equal(csv.includes(id("decision_small_0")), key !== "foreignAdmin");
+    }
+  } finally {
+    await dbAdmin
+      .update(tenantsTable)
+      .set({ parentId: null })
+      .where(eq(tenantsTable.id, id("small")));
+  }
+});
+
+test("non-disclosure is not invented or silently dropped from coverage and audit exports", async () => {
+  try {
+    await dbAdmin
+      .delete(candidateDemographicsTable)
+      .where(eq(candidateDemographicsTable.candidateId, id("own_0")));
+    const report = await request(`/analytics/adverse-impact?jobId=${id("own")}`, "admin");
+    assert.equal(report.status, 200);
+    const data = adverse.parse(await report.json());
+    assert.equal(data.totalAnalyzed, 4);
+    assert.equal(data.demographicCoverage.totalUnits, 5);
+    assert.equal(data.demographicCoverage.withDemographics, 4);
+    assert.equal(data.demographicCoverage.sufficient, false);
+    for (const attribute of data.attributes) {
+      for (const milestone of attribute.milestones) {
+        assert.equal(milestone.insufficientData, true);
+        for (const group of milestone.groups) {
+          assert.equal(group.impactRatio, null);
+        }
+      }
+    }
+    const exported = await request(`/analytics/aedt-export?jobId=${id("own")}`, "admin");
+    assert.equal(exported.status, 200);
+    const lines = (await exported.text()).trim().split("\n");
+    assert.equal(lines.length, 6, "Non-disclosers remain in the named-admin audit");
+    const row = lines.find((line) => line.startsWith(id("decision_own_0") + ","))!.split(",");
+    assert.deepEqual(row.slice(10, 14), ["", "", "", ""]);
+  } finally {
+    await dbAdmin.insert(candidateDemographicsTable).values({
+      id: id("demo_own_0"),
+      candidateId: id("own_0"),
+      region: "us",
+      consentVersion: "test",
+      gender: "female",
+    });
+  }
+});
+
+test("formal and sourced reports retain their own authorized populations", async () => {
+  try {
+    await dbAdmin
+      .update(applicationsTable)
+      .set({ entryType: "sourced" })
+      .where(inArray(applicationsTable.id, [id("app_own_0"), id("app_foreign_0")]));
+    for (const [population, total] of [
+      ["formal", 4],
+      ["sourced", 1],
+    ] as const) {
+      const response = await request(
+        `/analytics/adverse-impact?population=${population}&jobId=${id("own")}`,
+        "admin",
+      );
+      assert.equal(response.status, 200);
+      const data = adverse.parse(await response.json());
+      assert.equal(data.population.key, population);
+      assert.equal(data.totalAnalyzed, total);
+      assert.equal(data.demographicCoverage.totalUnits, total);
+      const denied = await request(
+        `/analytics/adverse-impact?population=${population}&jobId=${id("foreign")}`,
+        "admin",
+      );
+      assert.equal(denied.status, 200);
+      assert.equal(adverse.parse(await denied.json()).totalAnalyzed, 0);
+    }
+  } finally {
+    await dbAdmin
+      .update(applicationsTable)
+      .set({ entryType: "applied" })
+      .where(inArray(applicationsTable.id, [id("app_own_0"), id("app_foreign_0")]));
+  }
+});
+
+test("suspended platform auditors and recruiters lose their previously authorized views", async () => {
+  for (const key of ["platform", "recruiter"] as const) {
+    const paths =
+      key === "platform"
+        ? ["/analytics/diversity", "/analytics/aedt-export", "/analytics/adverse-impact"]
+        : ["/analytics/diversity"];
+    const previouslyIssued = token(key);
+    for (const path of paths) assert.equal((await request(path, key)).status, 200);
+    try {
+      await dbAdmin
+        .update(usersTable)
+        .set({ status: "suspended" })
+        .where(eq(usersTable.id, id(key)));
+      for (const path of paths) {
+        const response = await fetch(base + path, {
+          headers: { authorization: `Bearer ${previouslyIssued}` },
+        });
+        assert.equal(response.status, 403);
+      }
+    } finally {
+      await dbAdmin
+        .update(usersTable)
+        .set({ status: "active" })
+        .where(eq(usersTable.id, id(key)));
+    }
   }
 });

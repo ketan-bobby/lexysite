@@ -16,6 +16,7 @@ const preview: InvitationChange = {
   organizerEmail: "staff@example.invalid",
   previousScheduledAt: "2035-11-01T10:00:00.000Z",
   previousEndAt: "2035-11-01T10:30:00.000Z",
+  panelRecipients: [],
 };
 test("Outlook preview requires complete explicit approval details", () => {
   assert.deepEqual(readInvitationChange(preview, "test"), preview);
@@ -29,6 +30,21 @@ test("Outlook preview requires complete explicit approval details", () => {
   }
   assert.throws(() => readInvitationChange(preview, "foreign"));
   assert.throws(() => readInvitationChange({ ...preview, scheduledAt: "invalid" }, "test"));
+});
+test("panel roster changes invalidate time-update approval and malformed rosters fail closed", () => {
+  const panel = { userId: "staff", name: "Panelist", email: "panel@example.invalid" };
+  const reviewed = { ...preview, panelRecipients: [panel] };
+  assert.deepEqual(readInvitationChange(reviewed, "test"), reviewed);
+  assert.equal(sameChange(reviewed, { ...reviewed, panelRecipients: [] }), false);
+  assert.equal(
+    sameChange(reviewed, {
+      ...reviewed,
+      panelRecipients: [{ ...panel, email: "changed@example.invalid" }],
+    }),
+    false,
+  );
+  for (const invalid of [undefined, null, {}, [panel, panel], [{ userId: "staff" }]])
+    assert.throws(() => readInvitationChange({ ...preview, panelRecipients: invalid }, "test"));
 });
 test("review snapshot invalidates on recipient, organizer, time and provider revision changes", () => {
   assert.ok(sameChange(preview, { ...preview }));

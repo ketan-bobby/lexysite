@@ -50,3 +50,18 @@ export function parseLinkCreated(v: unknown): {
 }
 
 export const isStaffVersion = (v: unknown): v is string => typeof v === "string" && VERSION.test(v);
+
+/** Never keep displaying an address whose current grant cannot be verified. */
+export function canRetainBookingUrl(
+  displayedVersion: string | null,
+  current: { version: string | null; active: boolean; expiresAt: string | null },
+  now = Date.now(),
+): boolean {
+  return (
+    !!displayedVersion &&
+    current.active &&
+    current.version === displayedVersion &&
+    current.expiresAt !== null &&
+    Date.parse(current.expiresAt) > now
+  );
+}

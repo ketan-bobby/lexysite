@@ -19,17 +19,31 @@ const adviceSchema = z.object({
   notes: z.string().trim().min(1),
 });
 
-export async function assertNoWorkflowIdentityRecord(candidateId: string, ownerTenantId: string) {
-  const [existing] = await db
+type IdentityHandle = Pick<typeof db, "select">;
+function hasCanonicalIdentityActivity(candidate: typeof candidatesTable.$inferSelect) {
+  return (
+    candidate.verificationStatus !== "unverified" ||
+    !!(
+      candidate.verificationResult &&
+      Object.keys(candidate.verificationResult).some((key) => key !== "syntheticFixture")
+    )
+  );
+}
+
+export async function assertNoWorkflowIdentityRecord(
+  candidateId: string,
+  ownerTenantId: string,
+  handle: IdentityHandle = db,
+) {
+  const [candidate] = await handle
+    .select()
+    .from(candidatesTable)
+    .where(and(eq(candidatesTable.id, candidateId), eq(candidatesTable.tenantId, ownerTenantId)));
+  const [existing] = await handle
     .select({ id: verificationRecordsTable.id })
     .from(verificationRecordsTable)
-    .where(
-      and(
-        eq(verificationRecordsTable.candidateId, candidateId),
-        eq(verificationRecordsTable.tenantId, ownerTenantId),
-      ),
-    );
-  if (existing)
+    .where(and(eq(verificationRecordsTable.candidateId, candidateId)));
+  if (!candidate || existing || hasCanonicalIdentityActivity(candidate))
     throw new WorkflowConflict(
       "Identity activity already exists. Review or resolve it instead of repeating the AI check.",
       409,
@@ -51,7 +65,10 @@ export async function persistWorkflowIdentityAdvice(
       .from(candidatesTable)
       .where(and(eq(candidatesTable.id, candidateId), eq(candidatesTable.tenantId, ownerTenantId)))
       .for("update");
-    if (!candidate) throw new WorkflowConflict("Candidate ownership changed.", 409);
+    if (!candidate || candidate.dataErasedAt || candidate.doNotContact)
+      throw new WorkflowConflict("Candidate ownership or consent changed.", 409);
+    if (hasCanonicalIdentityActivity(candidate))
+      throw new WorkflowConflict("Existing identity evidence must not be replaced.", 409);
     // No upsert: never overwrite existing verified, flagged or unresolved evidence.
     const [record] = await tx
       .insert(verificationRecordsTable)
@@ -61,7 +78,7 @@ export async function persistWorkflowIdentityAdvice(
         status: "pending",
         riskScore: 50, // neutral internal placeholder, not a measured fraud score
         identityVerified: false,
-        flags: ["Uncorroborated AI advice — human resolution required"],
+        flags: ["Uncorroborated AI advice — human resolution required", ...parsed.riskFlags],
         reviewNotes: `${note}\nModel advice: ${parsed.notes}`,
       })
       .onConflictDoNothing({ target: verificationRecordsTable.candidateId })

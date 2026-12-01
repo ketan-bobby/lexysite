@@ -37,6 +37,7 @@ import { logger } from "./lib/logger";
 import { startOutreachScheduler } from "./lib/outreach-scheduler";
 import { startOfferNotificationScheduler } from "./lib/offer-notifications";
 import { startZoomLinkAlertScheduler } from "./lib/zoom-link-alerts";
+import { startInterviewConfirmationNotificationScheduler } from "./lib/interview-confirmation-notifications";
 import { startErasureCleanupScheduler } from "./lib/erasure-cleanup";
 import { startAntiGhostScheduler } from "./lib/anti-ghost-scheduler";
 import { startExternalClickScheduler } from "./lib/external-click-scheduler";
@@ -49,6 +50,8 @@ import { startPlatformRecommendationScheduler } from "./lib/platform-recommendat
 import { startCandidateReengagementScheduler } from "./lib/candidate-reengagement-scheduler";
 import { startPeerPercentileScheduler } from "./lib/peer-percentile-scheduler";
 import { startGraphReplyPollScheduler } from "./lib/graph-reply-sync";
+import { startOutlookCalendarSyncScheduler } from "./lib/outlook-calendar-sync";
+import { startGoogleMeetReconciliationScheduler } from "./lib/google-meet-reconciliation-scheduler";
 import { startWeeklyDigestScheduler } from "./lib/weekly-digest-scheduler";
 import { startSttAlertScheduler } from "./lib/stt-alert-scheduler";
 import { startSttRetentionScheduler } from "./lib/stt-retention-scheduler";
@@ -273,6 +276,7 @@ server.on("listening", () => {
       startOutreachScheduler();
       startOfferNotificationScheduler();
       startZoomLinkAlertScheduler();
+      startInterviewConfirmationNotificationScheduler();
       startErasureCleanupScheduler();
       startAntiGhostScheduler();
       startExternalClickScheduler();
@@ -304,6 +308,8 @@ server.on("listening", () => {
         logger.info("[status-checkin-scheduler] Disabled (STATUS_CHECKIN_ENABLED=false)");
       }
       startGraphReplyPollScheduler();
+      startOutlookCalendarSyncScheduler();
+      startGoogleMeetReconciliationScheduler();
     } else {
       logger.info("Schedulers disabled on this replica (SCHEDULER_LEADER=false)");
     }

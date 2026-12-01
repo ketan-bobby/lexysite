@@ -403,7 +403,7 @@ export function createControlledOffersRouter(
       if (!gate) return;
       res.json(
         GetCandidateAtsStageOwnershipResponse.parse(
-          await readAtsStageOwnership(dbAdmin, gate.scope, String(req.params.workflowId), (h, id) =>
+          await readAtsStageOwnership(gate.scope, String(req.params.workflowId), (h, id) =>
             candidateAllowed(h, gate, id),
           ),
         ),
@@ -866,4 +866,19 @@ export function createControlledOffersRouter(
   );
   return router;
 }
+/**
+ * Explicit server startup composition, not an HTTP configuration endpoint.
+ * The default exported router deliberately retains unavailable financial writes.
+ */
+export async function createGreenhouseControlledOffersRouter(
+  bindings: import("../lib/greenhouse-offer-bootstrap").GreenhouseOfferServerBindings,
+) {
+  const { configuredGreenhouseOfferWorkspace } = await import("../lib/greenhouse-offer-bootstrap");
+  return createControlledOffersRouter(
+    undefined,
+    undefined,
+    configuredGreenhouseOfferWorkspace(bindings),
+  );
+}
+
 export default createControlledOffersRouter();

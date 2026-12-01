@@ -98,12 +98,59 @@ export function toLocalInput(iso: string): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** Local datetime-local strings to sorted unique ISO instants, or an error message. */
+/** All instants for a browser-local minute, including non-hour DST folds.
+ * Probe offsets on both sides of the date, then round-trip every candidate.
+ * Never let Date's default fold/gap disambiguation decide the submitted time.
+ */
+export function localTimeOccurrences(local: string): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local)) return [];
+  const wall = Date.parse(`${local}:00.000Z`);
+  if (!Number.isFinite(wall)) return [];
+  const offsets = new Set<number>();
+  for (let hours = -48; hours <= 48; hours++) {
+    offsets.add(new Date(wall + hours * 3_600_000).getTimezoneOffset());
+  }
+  return [...offsets]
+    .map((offset) => new Date(wall + offset * 60_000).toISOString())
+    .filter((iso) => toLocalInput(iso) === local)
+    .sort();
+}
+
+export function resolveAlternative(
+  local: string,
+  selectedInstant?: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  const occurrences = localTimeOccurrences(local);
+  if (!occurrences.length)
+    return {
+      ok: false,
+      error:
+        "Enter a valid local date and time. This time may not exist because the clocks move forward.",
+    };
+  // A row owns its exact saved/selected instant. A stale choice must fail, not
+  // fall back to another occurrence or a different row's matching wall minute.
+  if (selectedInstant !== undefined) {
+    if (!validInstant(selectedInstant) || toLocalInput(selectedInstant) !== local)
+      return {
+        ok: false,
+        error: "The saved occurrence no longer matches. Re-enter the time and choose again.",
+      };
+    return { ok: true, value: new Date(selectedInstant).toISOString() };
+  }
+  if (occurrences.length > 1)
+    return {
+      ok: false,
+      error: "This clock time occurs twice. Choose an occurrence and UTC offset.",
+    };
+  return { ok: true, value: occurrences[0] };
+}
+
+/** Local rows to sorted unique instants. Exact choices are bound by row index. */
 export function normalizeAlternatives(
   locals: string[],
   originalIso: string,
   now = Date.now(),
-  anchors: string[] = [],
+  selectedInstants: (string | undefined)[] = [],
 ): { ok: true; value: string[] } | { ok: false; error: string } {
   const filled = locals.map((s) => s.trim());
   if (filled.some((s) => !s))
@@ -111,24 +158,10 @@ export function normalizeAlternatives(
   if (filled.length > MAX_ALTERNATIVES)
     return { ok: false, error: "Offer at most four alternatives." };
   const times: number[] = [];
-  for (const s of filled) {
-    // Preserve exact UTC instants for unchanged inputs, including milliseconds
-    // and DST-fold offsets. Ambiguous saved wall times require deliberate edits.
-    const matches = anchors.filter((anchor) => toLocalInput(anchor) === s);
-    if (matches.length > 1)
-      return {
-        ok: false,
-        error:
-          "Two saved times share this local clock time. Remove or change an alternative before publishing.",
-      };
-    const parsed = new Date(s);
-    if (!Number.isFinite(parsed.getTime()))
-      return { ok: false, error: "Enter a valid date and time for every alternative." };
-    if (toLocalInput(parsed.toISOString()) !== s)
-      return { ok: false, error: "This local time does not exist. Choose another time." };
-    const t = matches.length ? Date.parse(matches[0]) : parsed.getTime();
-    if (!Number.isFinite(t))
-      return { ok: false, error: "Enter a valid date and time for every alternative." };
+  for (const [i, s] of filled.entries()) {
+    const resolved = resolveAlternative(s, selectedInstants[i]);
+    if (!resolved.ok) return resolved;
+    const t = Date.parse(resolved.value);
     if (t <= now) return { ok: false, error: "Alternatives must be in the future." };
     if (t === Date.parse(originalIso))
       return { ok: false, error: "An alternative matches the original time." };

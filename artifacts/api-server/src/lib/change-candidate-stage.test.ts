@@ -26,8 +26,13 @@ import {
   sourcedCandidatesTable,
   candidateEventsTable,
   auditLogsTable,
+  recruitingWorkflowsTable,
+  recruitingJourneysTable,
+  jobsTable,
+  candidatesTable,
 } from "@workspace/db";
 import { changeCandidateStage } from "./change-candidate-stage.js";
+import { AtsStageOwnershipConflict, atsStageOwnershipConflict, atsOwnedCandidateIds } from "./ats-stage-owner.js";
 
 interface Seed {
   tenantId: string;
@@ -60,11 +65,139 @@ async function seed(): Promise<Seed> {
 }
 
 async function cleanup(tenantId: string): Promise<void> {
+  await db.delete(recruitingWorkflowsTable).where(eq(recruitingWorkflowsTable.tenantId, tenantId));
   await db.delete(auditLogsTable).where(eq(auditLogsTable.tenantId, tenantId)).catch(() => {});
   await db.delete(candidateEventsTable).where(eq(candidateEventsTable.tenantId, tenantId)).catch(() => {});
   await db.delete(sourcedCandidatesTable).where(eq(sourcedCandidatesTable.tenantId, tenantId)).catch(() => {});
   await db.delete(applicationsTable).where(eq(applicationsTable.tenantId, tenantId)).catch(() => {});
+  await db.delete(recruitingJourneysTable).where(eq(recruitingJourneysTable.tenantId, tenantId));
+  await db.delete(jobsTable).where(eq(jobsTable.tenantId, tenantId));
+  await db.delete(candidatesTable).where(eq(candidatesTable.tenantId, tenantId));
 }
+
+async function declareExternal(s: Seed) {
+  await db.insert(jobsTable).values({
+    id: s.jobId, tenantId: s.tenantId, title: "Isolated ATS stage fixture",
+    description: "Synthetic ownership regression only", status: "draft",
+  });
+  await db.insert(candidatesTable).values({
+    id: s.candidateId, tenantId: s.tenantId, firstName: "ATS", lastName: "Fixture",
+    email: `${s.candidateId}@stage-fixture.invalid`, pool: "tenant",
+  });
+  const [journey] = await db.insert(recruitingJourneysTable).values({
+    tenantId: s.tenantId, jobId: s.jobId, version: 1, briefHash: "fixture",
+    brief: {}, interviewPath: "ai", steps: [], createdById: "ats_stage_fixture",
+  }).returning();
+  const [row] = await db.insert(recruitingWorkflowsTable).values({
+    tenantId: s.tenantId,
+    jobId: s.jobId,
+    candidateId: s.candidateId,
+    journeyId: journey.id,
+    journeyVersion: 1,
+    interviewPath: "ai",
+    createdById: "ats_stage_fixture",
+    // Cancellation must not implicitly release the persistent declaration.
+    status: "cancelled",
+    steps: [{
+      key: "hiring_decision", label: "Human hiring decision", authority: "human_review",
+      status: "pending", evidence: null,
+      atsStageOwnership: {
+        status: "external", revision: 1, bindingRevision: 1,
+        declaredBy: "ats_stage_fixture", declaredAt: new Date().toISOString(),
+        reason: "Fixture employer explicitly retained ATS hiring-stage authority.",
+        mapping: {
+          system: "Greenhouse", accountRef: "fixture-account", externalJobId: "101",
+          externalCandidateId: "202", externalApplicationId: "303",
+          mappedBy: "ats_stage_fixture", mappedAt: new Date().toISOString(),
+        },
+      },
+    }],
+  }).returning();
+  return row;
+}
+
+test("ATS ownership rejects every actor and native stage command before patches, events or audit writes", async () => {
+  const s = await seed();
+  const native = await seed();
+  try {
+    await declareExternal(s);
+    const owned = await atsOwnedCandidateIds(db, [s.candidateId, native.candidateId, s.candidateId], s.jobId);
+    assert.deepEqual([...owned], [s.candidateId], "board policy exposes only the owned candidate, deduplicated");
+    for (const type of ["user", "hiring_manager", "agent", "system", "candidate"] as const) {
+      // Direct/manual skip-automation, agent moves, restore, hiring outcomes,
+      // corrections and same-stage commands all share this canonical boundary.
+      for (const to of ["applied", "screening", "interview", "offer_extended", "hired", "started", "rejected", "withdrawn"]) {
+        await assert.rejects(changeCandidateStage({
+          ...s, to, actor: { type }, source: "ats_stage_fixture",
+          applicationPatch: { notes: "must not be saved" },
+          sourcedRawDataPatch: { changedByBlockedCommand: true },
+        }), AtsStageOwnershipConflict);
+      }
+    }
+    for (const ids of [
+      { applicationId: s.applicationId },
+      { sourcedId: s.sourcedId },
+      { applicationId: s.applicationId, sourcedId: s.sourcedId },
+    ]) {
+      await assert.rejects(changeCandidateStage({
+        tenantId: "different_application_row_tenant", candidateId: s.candidateId,
+        jobId: s.jobId, ...ids, to: "applied", actor: { type: "user" },
+      }), AtsStageOwnershipConflict, "ownership is pair-bound, not application-tenant-bound");
+    }
+    const [app] = await db.select().from(applicationsTable).where(eq(applicationsTable.id, s.applicationId));
+    const [sc] = await db.select().from(sourcedCandidatesTable).where(eq(sourcedCandidatesTable.id, s.sourcedId));
+    assert.equal(app.stage, "applied");
+    assert.equal(app.notes, null);
+    assert.deepEqual(sc.rawData, { stage: "applied", jobId: s.jobId });
+    assert.equal((await db.select().from(candidateEventsTable).where(eq(candidateEventsTable.tenantId, s.tenantId))).length, 0);
+    assert.equal((await db.select().from(auditLogsTable).where(eq(auditLogsTable.tenantId, s.tenantId))).length, 0);
+
+    for (const type of ["user", "agent", "system", "candidate"] as const) {
+      const result = await changeCandidateStage({ ...native, to: type === "user" ? "screening" : type === "agent" ? "interview" : type === "system" ? "hired" : "withdrawn", actor: { type } });
+      assert.equal(result.changed, true, "unrelated native workflows retain existing behavior");
+    }
+  } finally {
+    await cleanup(s.tenantId);
+    await cleanup(native.tenantId);
+  }
+});
+
+test("ATS ownership fences bulk/import inserts and normalization; unrelated metadata remains editable", async () => {
+  const s = await seed();
+  try {
+    const [unlinked] = await db.insert(sourcedCandidatesTable).values({
+      tenantId: s.tenantId, source: "internal", rawData: { jobId: s.jobId, stage: "sourced" },
+    }).returning();
+    const owner = await declareExternal(s);
+    const blocked = (error: unknown) => Boolean(atsStageOwnershipConflict(error));
+    for (const stage of ["applied", "rejected", "hired"] as const) {
+      await assert.rejects(db.insert(applicationsTable).values({
+        tenantId: s.tenantId, candidateId: s.candidateId, jobId: s.jobId, stage,
+      }), blocked);
+      await assert.rejects(db.insert(sourcedCandidatesTable).values({
+        tenantId: s.tenantId, source: "internal", normalizedCandidateId: s.candidateId,
+        rawData: { jobId: s.jobId, stage },
+      }), blocked);
+    }
+    await assert.rejects(db.update(sourcedCandidatesTable).set({
+      normalizedCandidateId: s.candidateId,
+    }).where(eq(sourcedCandidatesTable.id, unlinked.id)), blocked);
+    await db.update(applicationsTable).set({ notes: "Evidence remains editable" }).where(eq(applicationsTable.id, s.applicationId));
+    await db.update(sourcedCandidatesTable).set({
+      rawData: { jobId: s.jobId, stage: "applied", privateFixtureNote: "Evidence only" },
+    }).where(eq(sourcedCandidatesTable.id, s.sourcedId));
+    assert.equal((await db.select().from(applicationsTable).where(eq(applicationsTable.tenantId, s.tenantId))).length, 1);
+    const released = owner.steps.map(step => ({
+      ...step, atsStageOwnership: step.atsStageOwnership ? { ...step.atsStageOwnership, status: "released" as const } : undefined,
+    }));
+    await db.update(recruitingWorkflowsTable).set({ steps: released }).where(eq(recruitingWorkflowsTable.id, owner.id));
+    assert.equal((await atsOwnedCandidateIds(db, [s.candidateId], s.jobId)).size, 0);
+    const result = await changeCandidateStage({ ...s, to: "screening", actor: { type: "agent" } });
+    assert.equal(result.changed, true, "release restores the ordinary native automation rules");
+  } finally {
+    await cleanup(s.tenantId);
+  }
+});
 
 test("happy path — stage + sourced mirror + STAGE_CHANGED + audit pointer all land synchronized", async () => {
   const s = await seed();

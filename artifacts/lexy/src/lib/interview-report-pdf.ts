@@ -1,4 +1,5 @@
 import { interviewEvaluationWarning } from "./interview-turn-policy";
+import { claimEvidencePdfLines, type ClaimEvidenceReview } from "./claim-evidence";
 
 /**
  * interview-report-pdf.ts — Client-shareable "Interview Performance" PDF.
@@ -24,6 +25,7 @@ export interface InterviewQuestionScore {
 }
 
 export interface InterviewReportPdfData {
+  claimEvidenceReview?: ClaimEvidenceReview;
   candidate: {
     name: string;
     title?: string | null;
@@ -447,6 +449,12 @@ export async function generateInterviewReportPdf(data: InterviewReportPdfData): 
   if (data.aiSummary) {
     paragraph(data.aiSummary, { color: INK });
     y += 6;
+  }
+
+  sectionHeading("Narrative Answer Evidence");
+  for (const line of claimEvidencePdfLines(data.claimEvidenceReview)) {
+    paragraph(line, { size: 9, color: INK });
+    y += 5;
   }
 
   // ── Recruiter comments ─────────────────────────────────────────────────────

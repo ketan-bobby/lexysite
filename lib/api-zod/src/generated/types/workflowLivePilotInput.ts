@@ -8,6 +8,9 @@
 import type { WorkflowLivePilotInputAction } from "./workflowLivePilotInputAction";
 import type { WorkflowLivePilotInputStepKey } from "./workflowLivePilotInputStepKey";
 
+/**
+ * Explicit single-step isolated internal permit, not sourcing-meter authority. Verification requires unchanged human-reviewed saved screening evidence and a current active staff inbox, even when candidate-login test permission exists. Identity advice stays pending for human resolution; no job-fit scoring or outreach is authorized.
+ */
 export interface WorkflowLivePilotInput {
   /**
    * @minLength 8

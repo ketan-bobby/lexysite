@@ -5,6 +5,28 @@ type InboxPage<T> = {
   failureReason?: unknown;
 };
 
+/** A reloaded boundary must not reuse a response from an earlier cursor chain. */
+export function offerInboxPageKey(baseKey: readonly unknown[], session: string, requestId: number) {
+  return [...baseKey, { inboxSession: session, pageRequest: requestId }] as const;
+}
+
+const failed = (page: InboxPage<unknown>) => page.isError || !!page.error || !!page.failureReason;
+
+export type OfferInboxDenial = { updatedAt: number; error: unknown } | null;
+
+/** Explicit refetch clears TanStack's errors before it clears cached data. */
+export function retainOfferInboxDenial(
+  previous: OfferInboxDenial,
+  view: { accessDenied: boolean; accessError: unknown },
+  first: { dataUpdatedAt: number; isError: boolean; isFetching: boolean },
+): OfferInboxDenial {
+  if (view.accessDenied)
+    return previous ?? { updatedAt: first.dataUpdatedAt, error: view.accessError };
+  if (previous && !first.isError && !first.isFetching && first.dataUpdatedAt > previous.updatedAt)
+    return null;
+  return previous;
+}
+
 /** A failed refresh is not permission to keep presenting its cached offer rows. */
 export function offerInboxPages<T extends { workflowId: string }>(
   first: InboxPage<T>,
@@ -17,7 +39,7 @@ export function offerInboxPages<T extends { workflowId: string }>(
     // Authorization failure must hide cached rows even during automatic retries.
     return status === 401 || status === 403;
   });
-  const unavailable = !!denied || first.isError || !first.data;
+  const unavailable = !!denied || failed(first) || !first.data;
   // Only stitch together pages fetched from the currently returned boundaries.
   // Check denials above against ALL queries, including a now-disconnected suffix.
   const linked = [first];
@@ -26,7 +48,7 @@ export function offerInboxPages<T extends { workflowId: string }>(
   if (requestedCursors) {
     for (let i = 0; i < additional.length; i++) {
       const parent = linked[linked.length - 1];
-      if (!parent.data) break;
+      if (!parent.data || failed(parent)) break;
       const expected = parent.data.nextCursor;
       if (!expected || requestedCursors[i] !== expected || acceptedCursors.includes(expected)) {
         paginationChanged = true;
@@ -44,7 +66,7 @@ export function offerInboxPages<T extends { workflowId: string }>(
   const rows: T[] = [];
   if (!unavailable) {
     for (const page of linked) {
-      if (page.isError) continue;
+      if (failed(page)) continue;
       for (const row of page.data?.items ?? []) {
         if (seen.has(row.workflowId)) continue;
         seen.add(row.workflowId);
@@ -60,8 +82,15 @@ export function offerInboxPages<T extends { workflowId: string }>(
     paginationChanged,
     paginationLoop,
     retainedCursorCount: acceptedCursors.length,
+    // Null continuation alone can also mean a pending, failed or reset page.
+    complete:
+      !unavailable &&
+      !paginationChanged &&
+      !paginationLoop &&
+      linked.every((page) => !failed(page) && page.data) &&
+      !lastCursor,
     nextCursor:
-      !unavailable && !paginationLoop && linked.every((page) => !page.isError && page.data)
+      !unavailable && !paginationLoop && linked.every((page) => !failed(page) && page.data)
         ? lastCursor
         : null,
   };

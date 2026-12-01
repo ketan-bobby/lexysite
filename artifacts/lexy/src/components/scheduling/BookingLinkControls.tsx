@@ -8,7 +8,12 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Copy, Link2 } from "lucide-react";
-import { buildBookingUrl, parseLinkCreated, parseLinkStatus } from "@/lib/booking-link";
+import {
+  buildBookingUrl,
+  canRetainBookingUrl,
+  parseLinkCreated,
+  parseLinkStatus,
+} from "@/lib/booking-link";
 import { formatInterviewInstant as fmt } from "@/lib/interview-time-display";
 
 async function errorOf(res: Response, fallback: string): Promise<string> {
@@ -39,6 +44,7 @@ export function BookingLinkControls({
   const [confirming, setConfirming] = useState(false);
   const seq = useRef(0);
   const lock = useRef(false);
+  const displayedVersion = useRef<string | null>(null);
   const offerVersionRef = useRef(offer?.proposal.offerVersion ?? null);
   const staffVersionRef = useRef(offer?.version ?? null);
 
@@ -63,9 +69,10 @@ export function BookingLinkControls({
       if (mine !== seq.current) return;
       setStatus(next);
       setReadError(null);
-      if (!next.active) setUrl(null);
+      if (!canRetainBookingUrl(displayedVersion.current, next)) setUrl(null);
     } catch (e) {
       if (mine !== seq.current) return;
+      setUrl(null);
       setStatus(null);
       setReadError(e instanceof Error ? e.message : "Link status could not be loaded.");
     }
@@ -109,6 +116,7 @@ export function BookingLinkControls({
       const value: unknown = await res.json().catch(() => null);
       if (method === "POST") {
         const created = parseLinkCreated(value);
+        displayedVersion.current = created.version;
         setUrl(buildBookingUrl(window.location.origin, import.meta.env.BASE_URL, created.token));
         setStatus({ version: created.version, active: true, expiresAt: created.expiresAt });
       } else {
@@ -152,8 +160,11 @@ export function BookingLinkControls({
       <p className="text-xs text-muted-foreground">
         Anyone holding this link can choose a time for this schedule only. It does not prove who the
         person is, so share it only with the intended candidate. It expires within 7 days or at the
-        earliest offered time, and stops working if the offered times change. No availability is
-        checked and no calendar event, invitation or email is created.
+        earliest offered time, and stops working if the offered times change. Creating a link
+        approves these times against your own connected Outlook calendar, or the saved panel's
+        reviewed calendars. Availability is checked again when booking (no extra buffer for a single
+        interviewer). Lexy blocks overlapping bookings made through these links, but does not
+        reserve Outlook or email anyone.
       </p>
       {readError && (
         <div role="alert" className="space-y-2 text-destructive">
@@ -210,7 +221,7 @@ export function BookingLinkControls({
             <p className="w-full text-xs">
               {status?.active
                 ? "This invalidates the earlier link immediately."
-                : "This creates a link that lets its holder choose a time."}
+                : "Approve these times against your Outlook calendar or reviewed panel. Another assigned interviewer or panel coordinator must create their own link."}
             </p>
             <Button size="sm" disabled={!ready} onClick={() => void mutate("POST")}>
               {busy ? "Working…" : status?.active ? "Replace link" : "Create link"}

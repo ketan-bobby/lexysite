@@ -17,48 +17,64 @@ export const reconciliationScenarios = [
       await page.click(tid("reconcile-open-check"));
       await disabled(page, tid("reconcile-submit"));
       assert.equal(posts.length, 0);
+      await fill(page, tid("reconcile-reason"), "Review this original synthetic delivery attempt.");
       await page.click(tid("reconcile-check-confirm"));
       await page.click(tid("reconcile-submit"));
       await page.waitForSelector(tid("delivery-reconcile-result"));
       assert.equal(posts.length, 1);
       assert.equal(posts[0].body.deliveryResolution, "check_provider");
       assert.equal(posts[0].body.deliveryAttemptId, "synthetic-delivery-attempt");
+      assert.equal(posts[0].body.offerId, "synthetic-offer");
+      assert.equal(posts[0].body.expectedVersion, 1);
+      assert.equal(posts[0].body.acknowledgeReconciliation, true);
       await absent(page, tid("offer-action-send"));
       assert.match(
         await page.$eval(tid("delivery-reconcile-result"), (el) => el.textContent),
-        /Still uncertain. Do not resend./,
+        /Still uncertain.*Do not resend./,
       );
     },
   },
   {
-    name: "Human settlement requires reason, evidence and acknowledgements, then clears approval",
-    initial: () => uncertain(),
+    name: "Corroborated reconciliation preserves approval and never exposes claim release or resend",
+    initial: () => {
+      const snapshot = uncertain();
+      snapshot.offer.providerDelivery = {
+        provider: "ses",
+        messageId: "synthetic-provider-receipt",
+        deliveryAttemptId: snapshot.offer.deliveryAttemptId,
+        status: "delivered",
+        occurredAt: "2026-01-02T00:00:00Z",
+        receivedAt: "2026-01-02T00:00:00Z",
+        events: [
+          { id: "synthetic-event", status: "delivered", occurredAt: "2026-01-02T00:00:00Z" },
+        ],
+      };
+      return snapshot;
+    },
     actions: ["reconcile_delivery"],
     async run({ page, posts }) {
-      await page.click(tid("reconcile-open-settle"));
+      await absent(page, tid("reconcile-open-settle"));
+      await absent(page, tid("offer-action-withdraw"));
+      await page.click(tid("reconcile-open-check"));
+      await page.click(tid("reconcile-check-confirm"));
       await disabled(page, tid("reconcile-submit"));
-      await fill(
-        page,
-        tid("reconcile-reason"),
-        "Synthetic provider confirmed request never accepted.",
-      );
-      await fill(page, tid("reconcile-evidence"), "Synthetic provider case reference.");
-      await disabled(page, tid("reconcile-submit"));
-      await page.click(tid("reconcile-ack"));
+      await fill(page, tid("reconcile-reason"), "Review corroborated synthetic provider receipt.");
       await disabled(page, tid("reconcile-submit"));
       assert.equal(posts.length, 0);
-      await page.click(tid("reconcile-review"));
-      await page.waitForSelector(tid("reconcile-confirm-dialog"));
+      await page.click(tid("reconcile-check-confirm"));
       await page.click(tid("reconcile-submit"));
-      await page.waitForSelector(tid("offer-action-submit_review"));
+      await page.waitForSelector(tid("delivery-reconcile-result"));
       assert.equal(posts.length, 1);
-      assert.equal(posts[0].body.deliveryResolution, "confirmed_not_sent");
-      assert.equal(posts[0].body.acknowledgeNoDelivery, true);
+      assert.equal(posts[0].body.deliveryResolution, "check_provider");
       await absent(page, tid("offer-action-send"));
       await absent(page, tid("offer-action-approve"));
-      assert.doesNotMatch(
+      assert.match(
         await page.$eval(tid("controlled-offer-approval"), (el) => el.textContent),
-        /approved by/,
+        /approved by synthetic-approver/,
+      );
+      assert.match(
+        await page.$eval(tid("delivery-reconcile-result"), (el) => el.textContent),
+        /provider accepted/,
       );
     },
   },

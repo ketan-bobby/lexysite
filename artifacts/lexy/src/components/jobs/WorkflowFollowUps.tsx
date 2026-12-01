@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ErrorLine, errText } from "./workflow-shared";
+import { ErrorLine, errText, useIdempotency } from "./workflow-shared";
 
 const localTime = (iso: string) => {
   const date = new Date(iso);
@@ -38,6 +38,7 @@ export function WorkflowFollowUps({
     },
   });
   const mutation = useControlWorkflowFollowUp({});
+  const idempotency = useIdempotency();
   const [editor, setEditor] = useState(false);
   const [editing, setEditing] = useState<WorkflowFollowUp | null>(null);
   const [subject, setSubject] = useState("");
@@ -45,8 +46,8 @@ export function WorkflowFollowUps({
   const [schedule, setSchedule] = useState("");
   const [ackId, setAckId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const data = query.data;
-  const blocked = wf.status !== "ready" || wf.stale || !!data?.blockedReason;
+  const data = query.error || query.failureReason ? undefined : query.data;
+  const blocked = !data || wf.status !== "ready" || wf.stale || !!data.blockedReason;
   const begin = (
     value?: WorkflowFollowUp,
     held?: { subject: string | null; body: string | null },
@@ -68,11 +69,12 @@ export function WorkflowFollowUps({
         data: {
           ...input,
           expectedRevision: wf.revision,
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: idempotency.get(JSON.stringify({ ...input, revision: wf.revision })),
         },
       },
       {
         onSuccess: () => {
+          idempotency.clear();
           setEditor(false);
           setEditing(null);
           setAckId(null);
@@ -102,7 +104,13 @@ export function WorkflowFollowUps({
         </p>
       )}
       {query.error && (
-        <ErrorLine message={errText(query.error)} testId={`followup-read-error-${wf.id}`} />
+        <p
+          role="alert"
+          className="text-sm text-destructive"
+          data-testid={`followup-read-error-${wf.id}`}
+        >
+          {errText(query.error)} Reload or wait for the next refresh to retry this read.
+        </p>
       )}
       {data && (
         <>

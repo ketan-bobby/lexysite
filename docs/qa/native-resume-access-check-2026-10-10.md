@@ -1,5 +1,10 @@
 # Native résumé import and private access
 
+**Update:** See the [completed development verification](private-resume-verification-2026-11-27.md).
+Native and external PDF/DOCX upload/import and access now pass against real S3
+in development after the user-approved importer authorization repair.
+The historical failures below remain part of the audit trail.
+
 ## Implemented
 
 - Server-minted private résumé uploads carry verified uploader/tenant custody.

@@ -119,10 +119,13 @@ test(
         }),
       );
       const message = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          child.kill("SIGKILL");
-          reject(new Error("Isolated worker checkpoint timed out"));
-        }, 20_000);
+        const timer = setTimeout(
+          () => {
+            child.kill("SIGKILL");
+            reject(new Error("Isolated worker checkpoint timed out"));
+          },
+          mode === "authority" ? 90_000 : 20_000,
+        );
         child.once("message", (value) => {
           clearTimeout(timer);
           if (value.kind === "error") reject(new Error(value.error));
@@ -224,16 +227,28 @@ test(
       await check("stage and combined source fences serialize concurrent changes", async () => {
         assert.deepEqual(await run(snapshot(), "authority"), {
           barrier: {
-            cases: 11,
-            checks: 22,
+            cases: 23,
+            checks: 46,
             actualRequestRole: false,
             liveProvider: false,
           },
           combined: {
-            cases: 9,
-            checks: 18,
+            cases: 28,
+            checks: 84,
             unchangedControl: true,
-            actualRequestRole: false,
+            uncertainty: {
+              cases: 23,
+              checks: 23,
+              providerOutcomes: 3,
+              actualRequestRecovery: true,
+            },
+            requestRole: {
+              role: "lexy_app",
+              bypassRls: false,
+              privateTablesDenied: 5,
+              tenantVisibilityControls: 2,
+              privilegedControl: true,
+            },
           },
         });
       });

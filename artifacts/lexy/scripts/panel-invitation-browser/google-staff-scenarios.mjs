@@ -275,6 +275,9 @@ export const googleStaffScenarios = [
         (_b, r) => ({ endAt: new Date(new Date(r.endAt).getTime() + 60000).toISOString() }),
         () => ({ reserved: undefined }),
         () => ({ status: "__proto__" }),
+        () => ({ checkedAt: "invalid" }),
+        () => ({ checkedAt: new Date(Date.now() - 60_001).toISOString() }),
+        () => ({ checkedAt: new Date(Date.now() + 60_000).toISOString() }),
       ];
       for (const c of cases) {
         f.staff.state.receipt = c;
@@ -283,6 +286,78 @@ export const googleStaffScenarios = [
         assert.match(t, /availability check failed/);
         assert.equal(/Free for this interval/.test(t), false);
       }
+    },
+  },
+  {
+    name: "Staff Google hides cached account and late availability after status denial until recovery",
+    options: { allowSend: true },
+    async run(f) {
+      await readyCard(f);
+      await fillInterval(f);
+      await runCheck(f);
+      assert.match(await body(f), /Free for this interval/);
+      const gate = f.staff.hold("check");
+      await f.page.locator(check).click();
+      await gate.started;
+      f.staff.state.failNext.status = 403;
+      await f.page.evaluate(() => window.fixture.refetchStatus());
+      await f.page.waitForFunction(() =>
+        document.body.textContent.includes("status could not be loaded"),
+      );
+      gate.release();
+      await settle();
+      assert.doesNotMatch(await body(f), /staff\.own@example\.invalid|Free for this interval/);
+      assert.equal(await f.page.$(check), null);
+      // A pending recovery is not authority to restore the old private cache.
+      const recovery = f.staff.hold("status");
+      await f.page.locator(`${card} button`).click();
+      await recovery.started;
+      assert.doesNotMatch(await body(f), /staff\.own@example\.invalid|Free for this interval/);
+      f.staff.state.status = {
+        ...statuses.connected,
+        revision: REV2,
+        accountEmail: "new@example.invalid",
+      };
+      recovery.release();
+      await f.page.waitForFunction(() => document.body.textContent.includes("new@example.invalid"));
+      assert.doesNotMatch(await body(f), /staff\.own@example\.invalid|Free for this interval/);
+    },
+  },
+  {
+    name: "Staff Google availability expires without another provider read and reload requires rechecking",
+    options: { allowSend: true },
+    async run(f) {
+      await readyCard(f);
+      await fillInterval(f);
+      await runCheck(f);
+      assert.match(await body(f), /Free for this interval/);
+      const checks = f.staff.state.checks.length;
+      await f.page.evaluate(() => window.fixture.advanceClock(61_000));
+      await f.page.waitForFunction(
+        () => !document.body.textContent.includes("Free for this interval"),
+      );
+      assert.equal(f.staff.state.checks.length, checks);
+      await f.reload();
+      await readyCard(f);
+      assert.match(await body(f), /staff\.own@example\.invalid/);
+      assert.doesNotMatch(await body(f), /Free for this interval/);
+      assert.equal(f.staff.state.checks.length, checks);
+    },
+  },
+  {
+    name: "Staff Google can disconnect saved access when workspace OAuth setup is unavailable",
+    options: { allowSend: true, staff: "reconnect" },
+    async run(f) {
+      await readyCard(f);
+      f.staff.state.status = { ...statuses.reconnect, configured: false };
+      await f.page.evaluate(() => window.fixture.refetchStatus());
+      await f.page.waitForFunction(() => document.body.textContent.includes("not set up"));
+      await f.page.locator(disconnect).click();
+      assert.match(await body(f), /removes Lexy’s saved access/);
+      await f.page.locator(disconnect).click();
+      await f.page.waitForFunction(() => document.body.textContent.includes("Not connected"));
+      assert.equal(f.staff.state.disconnects.length, 1);
+      assert.equal(f.staff.state.checks.length, 0);
     },
   },
   {

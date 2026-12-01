@@ -18,6 +18,9 @@ Requirements:
 - Current personal working hours and a fresh Google availability check.
 - Google Meet supported on the account's primary calendar.
 - No previous invitation attempt for this schedule, including an Outlook one.
+- Recorded candidate agreement to the exact current proposal, checked under
+  the schedule lock before the durable claim and again before event creation.
+  Staff-set confirmed status alone does not establish that agreement.
 
 This first Google path is **candidate and organizer only**. Saved panels are
 rejected rather than silently dropped or authorized through Outlook consent.
@@ -58,6 +61,10 @@ Explicit status refresh reads the original event by deterministic ID; it never
 lists calendars, inserts a replacement, resends or patches an event. Failed
 recovery rechecks current staff/candidate visibility before returning details.
 
+The staff UI accepts a historical ready-conference status with a withheld URL
+when the invitation needs review. It keeps that state read-only and does not
+render a link or enable approval. A URL on a non-accepted receipt is rejected.
+
 **Google acceptance is not email delivery, guest RSVP, attendance, hiring or a
 guaranteed reservation.** There is no cross-system exactly-once claim.
 
@@ -84,10 +91,28 @@ DDL before publishing code that requires these columns.
   The separately reviewed [Google operation controls](google-interview-operations.md)
   now handle time changes and cancellation of the original event. Never
   delete/reset the original send claim to work around an uncertain outcome.
-- Google Meet is present in Google's invitation and the staff receipt. This
-  phase does not rewrite native location/link fields or add a candidate-portal
-  fallback. A future candidate appointment read may expose only the verified,
-  current, matching accepted Meet URL—not private receipt/account metadata.
+- Candidate appointments and signed-in booking receipts have a read-only Join
+  control backed by `/portal/interview-schedules/:scheduleId/google-meet`.
+  Canonical candidate self-authorization and the current application/schedule
+  must match a stored, provider-verified accepted receipt and its booking
+  snapshot, including the latest accepted reschedule. Unknown, failed, pending,
+  cancelled, erased/DNC, malformed and conflicting evidence hides the URL.
+  Only the safe Meet URL and the public appointment id/time/duration/status
+  leave the server; never account data, staff digests, panels or calendar contents.
+- Candidate reads do not contact Google, refresh credentials, mutate receipts,
+  or rewrite native location/link fields or schedule revisions. A staff status
+  refresh can verify pending Meet creation and save its ready receipt; candidate
+  polling/focus and Join-time local revalidation then pick it up. This is stored
+  acceptance evidence, **not** proof that an external actor has not subsequently
+  edited/deleted the Google event, email delivery or guest RSVP.
+- An explicit native location different from the exact derived Meet URL hides
+  the derived control, even if that location contains a link in free text.
+  Staff must deliberately resolve the native details and review the current
+  invitation using the existing controls; candidates cannot choose a provider
+  or repair conflicts. No preference is silently inferred.
+- Public booking bearer tokens alone never authorize a Meet receipt. The
+  booking receipt control uses the same signed-in canonical candidate resolver
+  as the portal and returns nothing for anonymous or foreign candidates.
 - No Google panel-sharing consent, panel invitation, RSVP sync, background
   reconciliation, recurring events or external ATS writes are implemented here.
 

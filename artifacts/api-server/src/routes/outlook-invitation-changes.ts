@@ -13,10 +13,13 @@ import {
   utcInstant,
   assertCalendarAvailable,
   type CalendarRequest,
-  type GraphEvent,
 } from "../lib/outlook-calendar-core";
 import { outlookCalendarRequest } from "../lib/outlook-calendar";
-import { invitationRecipientHash, invitedCandidate } from "../lib/outlook-candidate-invitation";
+import { invitationRecipientHash, invitedRecipients } from "../lib/outlook-candidate-invitation";
+import { panelInvitationSnapshot } from "./outlook-panel-invitations";
+import { assertSavedPanel } from "../lib/interview-schedule-panel";
+import { sameInvitationPanel, updateInvitationTime } from "../lib/outlook-invitation-update";
+import type { PanelTx } from "../lib/calendar-panel-access";
 import { visibleSchedule } from "./outlook-calendar";
 import {
   eligible,
@@ -40,6 +43,7 @@ type ChangeView = {
   organizerEmail: string | null;
   previousScheduledAt: string | null;
   previousEndAt: string | null;
+  panelRecipients: Array<{ userId: string; name: string; email: string }>;
 };
 const router = Router();
 function conflict() {
@@ -69,12 +73,12 @@ function base(row: Visible): ChangeView {
     organizerEmail: null,
     previousScheduledAt: null,
     previousEndAt: null,
+    panelRecipients: [],
   };
 }
 function owns(row: Visible, attempt: Attempt | undefined, caller: Staff): attempt is Attempt {
   return (
     !!attempt &&
-    !attempt.panelSnapshot &&
     attempt.status === "accepted" &&
     !!attempt.eventId &&
     attempt.organizerId === caller.id &&
@@ -83,7 +87,31 @@ function owns(row: Visible, attempt: Attempt | undefined, caller: Staff): attemp
     attempt.recipientHash === invitationRecipientHash(row.candidate.email)
   );
 }
-async function remoteSnapshot(graph: CalendarRequest, row: Visible, attempt: Attempt) {
+async function remoteSnapshot(
+  graph: CalendarRequest,
+  row: Visible,
+  attempt: Attempt,
+  caller: Staff,
+  tx?: PanelTx,
+) {
+  const panel = attempt.panelSnapshot
+    ? await (tx
+        ? panelInvitationSnapshot(tx, caller, row, false)
+        : dbAdmin.transaction((h) => panelInvitationSnapshot(h, caller, row, false)))
+    : null;
+  if (
+    attempt.panelSnapshot &&
+    (!panel || !sameInvitationPanel(attempt.panelSnapshot, panel.evidence))
+  )
+    throw conflict();
+  // A newly attached panel cannot reuse a candidate-only meeting receipt.
+  if (!attempt.panelSnapshot && row.schedule.panelRevision) {
+    const details = tx
+      ? await panelInvitationSnapshot(tx, caller, row, false)
+      : await dbAdmin.transaction((h) => panelInvitationSnapshot(h, caller, row, false));
+    if (details) throw conflict();
+  }
+  const emails = [row.candidate.email, ...(panel?.panelEmails ?? [])];
   // The request closure pins the delegated token. Bind approval to that mailbox,
   // not merely the Lexy user whose Outlook connection can be replaced.
   const mailbox = await graph<{ id: string; mail?: string; userPrincipalName?: string }>(
@@ -99,7 +127,7 @@ async function remoteSnapshot(graph: CalendarRequest, row: Visible, attempt: Att
     !event ||
     event.id !== attempt.eventId ||
     !event["@odata.etag"] ||
-    !invitedCandidate(event, row.candidate.email, utcInstant(event.start), utcInstant(event.end))
+    !invitedRecipients(event, emails, utcInstant(event.start), utcInstant(event.end), !!panel)
   )
     throw conflict();
   const start = utcInstant(event.start),
@@ -122,6 +150,7 @@ async function remoteSnapshot(graph: CalendarRequest, row: Visible, attempt: Att
           start,
           end,
           target(row),
+          panel?.approvalToken ?? null,
         ]),
       )
       .digest("hex");
@@ -132,6 +161,10 @@ async function remoteSnapshot(graph: CalendarRequest, row: Visible, attempt: Att
     start,
     end,
     approvalVersion,
+    panelRecipients:
+      panel?.recipients.map(({ userId, name, email }) => ({ userId, name, email })) ?? [],
+    emails,
+    panel: !!panel,
   };
 }
 function callerIdentity(attempt: Attempt) {
@@ -150,14 +183,14 @@ async function receipt(
   const result = base(row);
   if (!owns(row, attempt, caller)) return result;
   try {
-    eligible(row);
+    eligible(row, true);
   } catch {
     return result;
   }
   const latest = attempt.changes.at(-1);
   let remote: Awaited<ReturnType<typeof remoteSnapshot>>;
   try {
-    remote = await remoteSnapshot(graph, row, attempt);
+    remote = await remoteSnapshot(graph, row, attempt, caller);
   } catch {
     return { ...result, status: "needs_review" };
   }
@@ -166,6 +199,7 @@ async function receipt(
     organizerEmail: remote.organizerEmail,
     previousScheduledAt: remote.start,
     previousEndAt: remote.end,
+    panelRecipients: remote.panelRecipients,
   };
   if (latest && !latest.acceptedAt) {
     if (
@@ -179,7 +213,7 @@ async function receipt(
     // Reads only against Graph. A saved target observed after a lost reply is
     // not permission to PATCH again and is not evidence of email delivery.
     attempt = await dbAdmin.transaction(async (tx) => {
-      await lockCurrent(tx, caller, row);
+      await lockCurrent(tx, caller, row, false, true);
       const stored = await readAttempt(tx, row.schedule.id);
       if (!stored || stored.changes.at(-1)?.id !== latest.id) throw conflict();
       const changes = stored.changes.map((c) =>
@@ -238,7 +272,7 @@ router.post("/outlook-calendar/schedules/:scheduleId/invitation/change", async (
     const input = parsed.data;
     const caller = await calendarStaff(getAuthUserId(req));
     const row = await visibleSchedule(caller, String(req.params.scheduleId));
-    eligible(row);
+    eligible(row, true);
     if (scheduleVersion(row.schedule) !== input.expectedVersion) throw conflict();
     await dbAdmin.transaction((tx) => requireAttemptStorage(tx));
     const graph = await outlookCalendarRequest(caller.id);
@@ -248,14 +282,14 @@ router.post("/outlook-calendar/schedules/:scheduleId/invitation/change", async (
     const id = randomUUID();
     // Commit the immutable intent BEFORE contacting Graph with a mutation.
     await dbAdmin.transaction(async (tx) => {
-      const current = await lockCurrent(tx, caller, row);
+      const current = await lockCurrent(tx, caller, row, false, true);
       const attempt = await readAttempt(tx, current.schedule.id);
       if (
         !owns(current, attempt, caller) ||
         attempt.changes.some((c) => !c.acceptedAt || c.version === input.expectedVersion)
       )
         throw conflict();
-      const remote = await remoteSnapshot(graph, current, attempt);
+      const remote = await remoteSnapshot(graph, current, attempt, caller, tx);
       if (remote.approvalVersion !== input.approvalVersion) throw conflict();
       await tx
         .update(attempts)
@@ -280,37 +314,32 @@ router.post("/outlook-calendar/schedules/:scheduleId/invitation/change", async (
         .where(eq(attempts.scheduleId, current.schedule.id));
     });
     await dbAdmin.transaction(async (tx) => {
-      const current = await lockCurrent(tx, caller, row);
+      const current = await lockCurrent(tx, caller, row, false, true);
       const attempt = await readAttempt(tx, current.schedule.id);
       const change = attempt?.changes.at(-1);
       if (!owns(current, attempt, caller) || !change || change.id !== id || change.acceptedAt)
         throw conflict();
-      const remote = await remoteSnapshot(graph, current, attempt);
+      const remote = await remoteSnapshot(graph, current, attempt, caller, tx);
       if (
         remote.approvalVersion !== change.approvalVersion ||
         remote.mailboxId !== change.mailboxId
       )
         throw conflict();
       await assertCalendarAvailable(graph, change.start, change.end, change.eventId);
+      await assertSavedPanel(tx, current.schedule);
+      // Provider availability reads can take time. Recheck the future-time,
+      // staff and scope gates at the actual mutation boundary as well.
+      await lockCurrent(tx, caller, row, false, true);
       // Time-only PATCH to the SAME immutable ID. Do not recreate the event,
       // rewrite attendees/body, add panelists, or use email fallback.
-      const event = await graph<GraphEvent>(`/me/events/${encodeURIComponent(change.eventId)}`, {
-        method: "PATCH",
-        headers: { "If-Match": change.sourceEtag },
-        body: JSON.stringify({
-          start: { dateTime: change.start, timeZone: "UTC" },
-          end: { dateTime: change.end, timeZone: "UTC" },
-        }),
+      await updateInvitationTime(graph, {
+        eventId: change.eventId,
+        sourceEtag: change.sourceEtag,
+        start: change.start,
+        end: change.end,
+        emails: remote.emails,
+        panel: remote.panel,
       });
-      if (
-        event?.id !== change.eventId ||
-        !invitedCandidate(event, current.candidate.email, change.start, change.end)
-      )
-        throw new CalendarError(
-          503,
-          "invitation_change_uncertain",
-          "Outlook may have updated the invitation. Reload status; do not send again.",
-        );
       await tx
         .update(attempts)
         .set({

@@ -30,7 +30,7 @@ constraints and later function definitions.
 
 | Location | Treatment |
 | --- | --- |
-| `lib/db/drizzle/NNNN_*.sql` without `rollback` | Canonical numbered forward changes, `0000` through `0115` inclusive: 116 files. |
+| `lib/db/drizzle/NNNN_*.sql` without `rollback` | Canonical numbered forward changes, `0000` through `0118` inclusive: 119 files. |
 | Dated forward files in `scripts/sql/` listed below | Supplemental changes; these are not all covered by the numbered chain. |
 | Any filename containing `rollback` | Do not run during installation or upgrade. Some delete tables/data. |
 | `lib/db/prod-apply/rls_up_consolidated.sql` and `scripts/sql/rls_up_consolidated.sql` | Historical consolidated RLS alternative, overlapping numbered migrations. Do not append these to the sequence below. |
@@ -80,7 +80,7 @@ lib/db/drizzle/0000_rls_pilot.sql
 lib/db/drizzle/0076_usage_economics_labels.sql
 ```
 
-There are no missing numbers between `0000` and `0115` in the reviewed source.
+There are no missing numbers between `0000` and `0118` in the reviewed source.
 Do not use a directory wildcard to execute files: it also selects rollbacks.
 
 ### 3. October supplemental privacy changes — BEFORE `0077`
@@ -168,6 +168,32 @@ blindly send all three to every regional database; confirm connection routing.
 Stop API processes, workers and schedulers before migrating. After the reviewed
 changes succeed, start every API instance on the same compatible source version.
 Do not allow mixed old/new API versions to issue sessions or change passwords.
+
+### 6. QOR partner intake and retained-request erasure
+
+After the shared erasure-barrier prerequisite in phase 3 and the numbered
+migrations above, apply:
+
+```text
+lib/db/drizzle/0116_qor_interview_requests.sql
+lib/db/drizzle/0117_qor_erasure_write_barrier.sql
+lib/db/drizzle/0118_qor_invitation_dispatch.sql
+```
+
+`0116` creates server-private QOR tables; `0117` installs their erasure trigger
+and updates the shared function without changing other tables' rules. Both can
+be retried. Do not attach the older generic barrier alone: it rejects the
+intentional scrub after a candidate has been marked erased. Keep the reviewed
+supplemental barrier SQL at the same source version as `0117`.
+
+`0118` adds nullable draft-setup references and durable invitation-attempt
+receipts. Apply it before the QOR operations API/UI source version, and keep the
+matching erasure scrubber, which clears all new fields. It does not provision
+credentials, approve jobs, send mail or activate production access.
+
+Production here is externally hosted. The team must apply the reviewed migration
+there through its normal process; a development check or publish is not evidence
+that the production trigger exists.
 
 ## Listing the exact numbered files without running them
 

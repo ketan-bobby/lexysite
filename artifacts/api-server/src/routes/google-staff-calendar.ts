@@ -1,7 +1,7 @@
 import { Router, type Request } from "express";
 import { z } from "zod/v4";
 import { getAuthUserId } from "../lib/auth-token";
-import { calendarStaff } from "../lib/calendar-staff";
+import { googleStaffActor as staffActor } from "../lib/google-staff-actor";
 import { CalendarError } from "../lib/outlook-calendar-core";
 import { googleStaffConfig, googleStaffFailure } from "../lib/google-staff-config";
 import { googleStaffProvider } from "../lib/google-staff-provider";
@@ -15,12 +15,6 @@ const cookieOptions = {
   sameSite: "lax" as const,
   path: "/api/google-calendar",
 };
-async function staffActor(id: string | null): Promise<GoogleStaffActor> {
-  const user = await calendarStaff(id);
-  if (!user.tenantId && user.role !== "platform_admin")
-    throw googleStaffFailure("staff_employer_required", 403);
-  return { id: user.id, tenantId: user.tenantId ?? "" };
-}
 const ownConsent = z
   .object({
     confirmOwnCalendar: z.literal(true),

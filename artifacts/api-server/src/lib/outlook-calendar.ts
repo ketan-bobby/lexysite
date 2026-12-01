@@ -63,6 +63,7 @@ export async function outlookCalendarRequest(userId: string): Promise<CalendarRe
             : status === 429
               ? "Outlook is throttling calendar requests. Please try again later."
               : "Outlook did not confirm this operation. Refresh before retrying.",
+        status,
       );
     }
     if (response.status === 204 || response.headers.get("content-length") === "0")

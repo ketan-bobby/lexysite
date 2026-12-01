@@ -12,6 +12,7 @@ import ts from "typescript";
 import { issueToken } from "../lib/auth-token";
 import { resolveCandidateId } from "../lib/portal-auth";
 import { withTenantContext } from "../middlewares/withTenantContext";
+import { currentRoleOpenEvents } from "../lib/role-alert-policy";
 
 const { dbAdmin } = tables;
 const prefix = `export_${crypto.randomUUID().slice(0, 8)}_`;
@@ -88,6 +89,7 @@ runInNewContext(compiled, {
     },
   },
   getCandidateId: resolveCandidateId,
+  currentRoleOpenEvents,
   eq: (await import("drizzle-orm")).eq,
   and: (await import("drizzle-orm")).and,
   inArray,

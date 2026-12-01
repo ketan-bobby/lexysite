@@ -37,6 +37,14 @@ import {
 } from "./staff-zoom-link";
 import { CalendarError } from "./outlook-calendar-core";
 import { retireZoomLinkAlerts } from "./zoom-link-alerts";
+import {
+  zoomJoinEligible,
+  matchesZoomEvidence,
+  readVerifiedCandidateZoom,
+  type CandidateZoomRead,
+} from "./candidate-zoom-meeting";
+import { zoomStaffAccountService } from "./zoom-staff-account";
+import { zoomAppConfig, zoomProvider } from "./zoom-provider";
 
 type Saved = typeof links.$inferSelect;
 type Draft = ReturnType<typeof zoomDraft.parse>;
@@ -52,10 +60,15 @@ async function state(tx: PanelTx, row: PanelSchedule) {
     .where(eq(attempts.scheduleId, row.schedule.id));
   return { saved, hasInvitation: !!attempt };
 }
-function currentLink(row: PanelSchedule, saved: Saved | undefined, hasInvitation: boolean) {
+function currentLink(
+  row: PanelSchedule,
+  saved: Saved | undefined,
+  hasInvitation: boolean,
+  joining = false,
+) {
   if (
     !saved?.joinUrl ||
-    zoomLinkReason(row, hasInvitation) ||
+    (joining ? hasInvitation || !zoomJoinEligible(row) : zoomLinkReason(row, hasInvitation)) ||
     saved.applicationId !== row.application.id ||
     saved.candidateId !== row.candidate.id ||
     saved.snapshotHash !== zoomSnapshot(row)
@@ -231,104 +244,137 @@ export async function candidateZoomLink(
   self: CandidateSession,
   id: string,
 ): Promise<CandidateZoomLinkView | null> {
-  return dbAdmin.transaction(async (tx) => {
-    await storage(tx, "interview_zoom_links");
-    const [row] = await tx
-      .select({
-        schedule: schedules,
-        application: applications,
-        candidate: candidates,
-        job: jobs,
-        saved: links,
-        publisher: users,
-        managed: managedMeetings,
-      })
-      .from(schedules)
-      .innerJoin(applications, eq(applications.id, schedules.applicationId))
-      .innerJoin(candidates, eq(candidates.id, applications.candidateId))
-      .innerJoin(jobs, eq(jobs.id, applications.jobId))
-      .leftJoin(links, eq(links.scheduleId, schedules.id))
-      .leftJoin(managedMeetings, eq(managedMeetings.scheduleId, schedules.id))
-      .leftJoin(users, eq(users.id, links.publisherId))
-      .where(
-        and(
-          eq(schedules.id, id),
-          eq(applications.candidateId, self.candidateId),
-          eq(candidates.userId, self.userId),
-          isNull(candidates.dataErasedAt),
-          compliantCandidatePredicate(),
-          or(eq(schedules.tenantId, applications.tenantId), eq(schedules.tenantId, jobs.tenantId)),
-        ),
-      )
-      .limit(1)
-      .for("share", { of: [schedules, applications, candidates, jobs] });
-    if (!row) return null;
-    const managed = row.managed;
-    if (
-      managed?.status === "confirmed" &&
-      managed.joinUrl &&
-      managed.candidateId === self.candidateId &&
-      managed.tenantId === row.schedule.tenantId &&
-      managed.snapshotHash === zoomSnapshot(row) &&
-      !zoomLinkReason(row, false)
-    ) {
-      const [host] = await tx.select().from(users).where(eq(users.id, managed.hostUserId)).limit(1);
-      if (host?.status === "active" && !host.accountErasedAt) {
-        const { assertPanelCoordinator } = await import("./interview-schedule-panel");
-        try {
-          await assertPanelCoordinator(host, row, tx);
-          return {
-            scheduleId: id,
-            status: "available",
-            joinUrl: zoomJoinUrl(managed.joinUrl),
-            providerVerified: true,
-            source: "zoom_api",
-          };
-        } catch {
-          // Former coordinators' meeting links are not candidate-visible.
+  const read = (): Promise<CandidateZoomRead | null> =>
+    dbAdmin.transaction(async (tx) => {
+      await storage(tx, "interview_zoom_links");
+      await storage(tx, "interview_zoom_meetings");
+      const [row] = await tx
+        .select({
+          schedule: schedules,
+          application: applications,
+          candidate: candidates,
+          job: jobs,
+          saved: links,
+          publisher: users,
+          managed: managedMeetings,
+        })
+        .from(schedules)
+        .innerJoin(applications, eq(applications.id, schedules.applicationId))
+        .innerJoin(candidates, eq(candidates.id, applications.candidateId))
+        .innerJoin(jobs, eq(jobs.id, applications.jobId))
+        .leftJoin(links, eq(links.scheduleId, schedules.id))
+        .leftJoin(managedMeetings, eq(managedMeetings.scheduleId, schedules.id))
+        .leftJoin(users, eq(users.id, links.publisherId))
+        .where(
+          and(
+            eq(schedules.id, id),
+            eq(applications.candidateId, self.candidateId),
+            eq(candidates.userId, self.userId),
+            isNull(candidates.dataErasedAt),
+            compliantCandidatePredicate(),
+            or(
+              eq(schedules.tenantId, applications.tenantId),
+              eq(schedules.tenantId, jobs.tenantId),
+            ),
+          ),
+        )
+        .limit(1)
+        .for("share", { of: [schedules, applications, candidates, jobs] });
+      if (!row) return null;
+      const managed = row.managed;
+      if (
+        managed?.status === "confirmed" &&
+        managed.joinUrl &&
+        managed.candidateId === self.candidateId &&
+        managed.tenantId === row.schedule.tenantId &&
+        managed.snapshotHash === zoomSnapshot(row) &&
+        managed.acceptedAt &&
+        zoomJoinEligible(row)
+      ) {
+        const [host] = await tx
+          .select()
+          .from(users)
+          .where(eq(users.id, managed.hostUserId))
+          .limit(1);
+        if (host?.status === "active" && !host.accountErasedAt) {
+          const { assertPanelCoordinator } = await import("./interview-schedule-panel");
+          try {
+            await assertPanelCoordinator(host, row, tx);
+            return {
+              view: {
+                scheduleId: id,
+                status: "available",
+                joinUrl: zoomJoinUrl(managed.joinUrl),
+                providerVerified: true,
+                source: "zoom_api",
+              },
+              proof: { row, saved: managed },
+            };
+          } catch {
+            // Former coordinators' meeting links are not candidate-visible.
+          }
         }
       }
-    }
-    if (managed && managed.status !== "cancelled") {
-      return {
-        scheduleId: id,
-        status: "unavailable",
-        joinUrl: null,
-        providerVerified: false,
-        source: "staff_provided",
-      };
-    }
-    const { hasInvitation } = await state(tx, row);
-    let url = currentLink(row, row.saved ?? undefined, hasInvitation);
-    // Publication belongs to a currently active, authorized coordinating staff member.
-    if (
-      !row.publisher ||
-      row.publisher.accountErasedAt ||
-      row.publisher.status !== "active" ||
-      ![
-        "platform_admin",
-        "tenant_admin",
-        "recruiter_admin",
-        "recruiter",
-        "hiring_manager",
-        "interviewer",
-      ].includes(row.publisher.role)
-    )
-      url = null;
-    if (url && row.publisher) {
-      const { assertPanelCoordinator } = await import("./interview-schedule-panel");
-      try {
-        await assertPanelCoordinator(row.publisher, row, tx);
-      } catch {
-        url = null;
+      if (managed && managed.status !== "cancelled") {
+        return {
+          view: {
+            scheduleId: id,
+            status: "unavailable",
+            joinUrl: null,
+            providerVerified: false,
+            source: "zoom_api",
+          },
+        };
       }
-    }
-    return {
-      scheduleId: id,
-      status: url ? "available" : "unavailable",
-      joinUrl: url,
-      providerVerified: false,
-      source: "staff_provided",
-    };
+      const { hasInvitation } = await state(tx, row);
+      let url = currentLink(row, row.saved ?? undefined, hasInvitation, true);
+      // Publication belongs to a currently active, authorized coordinating staff member.
+      if (
+        !row.publisher ||
+        row.publisher.accountErasedAt ||
+        row.publisher.status !== "active" ||
+        ![
+          "platform_admin",
+          "tenant_admin",
+          "recruiter_admin",
+          "recruiter",
+          "hiring_manager",
+          "interviewer",
+        ].includes(row.publisher.role)
+      )
+        url = null;
+      if (url && row.publisher) {
+        const { assertPanelCoordinator } = await import("./interview-schedule-panel");
+        try {
+          await assertPanelCoordinator(row.publisher, row, tx);
+        } catch {
+          url = null;
+        }
+      }
+      return {
+        view: {
+          scheduleId: id,
+          status: url ? "available" : "unavailable",
+          joinUrl: url,
+          providerVerified: false,
+          source: "staff_provided",
+        },
+      };
+    });
+  return readVerifiedCandidateZoom(read, async (proof) => {
+    const cfg = zoomAppConfig();
+    if (!cfg) return false;
+    const host = await calendarStaff(proof.saved.hostUserId);
+    if (!host.tenantId) return false;
+    const actor = { id: host.id, tenantId: host.tenantId };
+    const account = zoomStaffAccountService();
+    const status = await account.status(actor);
+    if (!status.connected || !status.revision) return false;
+    const grant = await account.access(actor, status.revision);
+    if (grant.zoomUserId !== proof.saved.hostZoomId) return false;
+    return matchesZoomEvidence(
+      proof,
+      await zoomProvider(cfg).inspect(grant.accessToken, proof.saved.meetingId!),
+    );
   });
 }

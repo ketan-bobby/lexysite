@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { WorkflowAssessmentNotice } from "./WorkflowAssessmentNotice";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   getGetCandidateWorkflowOfferQueryKey,
@@ -102,7 +103,8 @@ function TermsView({ o, id }: { o: ControlledOffer; id: string }) {
 }
 
 type OfferProps = {
-  wf: Pick<PlannedCandidateWorkflow, "id">;
+  wf: Pick<PlannedCandidateWorkflow, "id"> &
+    Partial<Pick<PlannedCandidateWorkflow, "steps" | "runtimeEvidence">>;
   jobId: string;
 };
 
@@ -335,10 +337,7 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
       form.frequency !== offer.terms.frequency ||
       form.startDate !== offer.terms.startDate ||
       form.expiresAt !== toLocal(offer.terms.expiresAt));
-  const list = [
-    ...(offer ? [offer] : []),
-    ...st.history.filter((h) => !offer || h.id !== offer.id || h.version !== offer.version),
-  ];
+  const list = [...(offer ? [offer] : []), ...st.history];
 
   return (
     <section
@@ -346,6 +345,7 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
       data-testid={`controlled-offer-${wf.id}`}
       aria-label="Controlled offer"
     >
+      <WorkflowAssessmentNotice wf={wf} />
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-sm font-medium">Controlled offer</p>
         {offer && (
@@ -398,6 +398,12 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
       {offer?.responseReason && (
         <p className="text-xs [overflow-wrap:anywhere]">Candidate reason: {offer.responseReason}</p>
       )}
+      {!!offer?.conflictingDeliveryReceiptIds?.length && (
+        <p role="alert" className="text-xs text-destructive">
+          Conflicting provider receipts require investigation. No resend or ownership recovery is
+          permitted. Any recorded candidate response is unchanged.
+        </p>
+      )}
       {offer?.deliveryAttemptId && (
         <p
           className="text-xs text-muted-foreground"
@@ -449,11 +455,12 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
           Offer preparation, review and sending unavailable: {st.reason}
         </p>
       )}
-      {offer?.deliveryReconciliation && status !== "send_uncertain" && (
+      {offer?.deliveryReconciliation && !["sending", "send_uncertain"].includes(status!) && (
         <ReconciliationSummary rec={offer.deliveryReconciliation} id={wf.id} />
       )}
-      {offer && status === "send_uncertain" && (
+      {offer && ["sending", "send_uncertain"].includes(status!) && (
         <DeliveryReconcilePanel
+          key={`${wf.id}:${offer.id}:${offer.version}`}
           wfId={wf.id}
           jobId={jobId}
           offer={offer}
@@ -553,7 +560,7 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
             btn("send", "Send to candidate", hasUnsaved)}
           {st.canWithdraw &&
             offer &&
-            ["draft", "review_required", "approved", "sent", "send_uncertain"].includes(status!) &&
+            ["draft", "review_required", "approved", "sent"].includes(status!) &&
             btn("withdraw", "Withdraw", !reasonOk && false)}
           <Button
             size="sm"
@@ -589,7 +596,7 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
 
       {st.canWithdraw &&
         offer &&
-        ["draft", "review_required", "approved", "sent", "send_uncertain"].includes(status!) && (
+        ["draft", "review_required", "approved", "sent"].includes(status!) && (
           <label className="block space-y-0.5 text-xs">
             <span>Withdraw reason (10 or more characters, required to withdraw)</span>
             <textarea
@@ -681,9 +688,9 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
       {list.length > 0 && (
         <div className="space-y-1" data-testid={`controlled-offer-history-${wf.id}`}>
           <p className="text-xs font-medium">Offer history</p>
-          {list.map((h) => (
+          {list.map((h, index) => (
             <details
-              key={`${h.id}-${h.version}`}
+              key={`${h.id}-${h.version}-${index}`}
               className="rounded-md border border-border p-2 text-xs"
             >
               <summary className="cursor-pointer">
@@ -692,6 +699,12 @@ function ControlledOfferEditor({ wf, jobId }: OfferProps) {
                 {h.testOnly && " · TEST ONLY"}
               </summary>
               <TermsView o={h} id={`${wf.id}-${h.version}`} />
+              {h.deliveryReconciliation && (
+                <ReconciliationSummary
+                  rec={h.deliveryReconciliation}
+                  id={`${wf.id}-history-${index}`}
+                />
+              )}
             </details>
           ))}
         </div>

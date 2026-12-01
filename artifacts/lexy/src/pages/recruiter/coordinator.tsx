@@ -236,7 +236,7 @@ function ScheduleDialog({ open, onClose, onCreated, initialSlot }: {
         title: result.replayed ? "Existing schedule recovered" : "Interview scheduled in Lexy",
         description: result.replayed
           ? `The existing ${result.status} schedule was recovered; no second interview, Outlook hold or candidate invitation was created.`
-          : "No Outlook hold or candidate invitation was created. Use the schedule’s Outlook controls to add a personal hold.",
+          : "No Outlook hold or candidate invitation was created. Use Offer times → Create link to approve candidate self-booking, or use Outlook controls for a private hold.",
       });
       setForm(EMPTY_FORM);
       setSearch("");

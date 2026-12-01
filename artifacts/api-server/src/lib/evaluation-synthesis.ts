@@ -19,6 +19,7 @@
  *     internal risk internals are never exposed.
  */
 import { db } from "@workspace/db";
+import { reviewAssessmentClaims } from "./assessment-claim-evidence";
 import {
   candidatesTable,
   jobsTable,
@@ -96,6 +97,7 @@ export interface EvalVerification {
 }
 
 export interface EvaluationContent {
+  claimEvidenceReview?: import("./assessment-claim-evidence").ClaimEvidenceReview;
   headline: string;
   executiveSummary: string;
   roleAlignment: string;
@@ -124,6 +126,47 @@ export interface EvaluationContent {
   };
 }
 
+/** Recompute for the displayed (possibly edited) narrative, not a stale AI draft.
+ * Used only on authorised employer reads; never saved into historical content. */
+export function evaluationClaimReview(
+  content: EvaluationContent & { recruiterComments?: string },
+  answers: unknown,
+  sessionId: string | null,
+) {
+  const fields: [string, unknown][] = [
+    ["headline", content.headline],
+    ["executiveSummary", content.executiveSummary],
+    ["roleAlignment", content.roleAlignment],
+    ["recommendation.rationale", content.recommendation.rationale],
+    ["riskAssessment.concerns", content.riskAssessment.concerns],
+    ["riskAssessment.toValidate", content.riskAssessment.toValidate],
+    ["recruiterComments", content.recruiterComments],
+  ];
+  content.competencies.forEach((c, i) => {
+    fields.push(
+      [`competencies.${i}.evidence`, c.evidence],
+      [`competencies.${i}.rationale`, c.rationale],
+    );
+  });
+  content.behavioralInsights.forEach((b, i) =>
+    fields.push([`behavioralInsights.${i}`, b.descriptor]),
+  );
+  content.observations.forEach((o, i) =>
+    fields.push(
+      [`observations.${i}`, o.observed],
+      [`observations.${i}.whyItMatters`, o.whyItMatters],
+      [`observations.${i}.followUps`, o.followUps],
+    ),
+  );
+  content.developmentOpportunities.forEach((d, i) =>
+    fields.push(
+      [`developmentOpportunities.${i}`, d.area],
+      [`developmentOpportunities.${i}.coaching`, d.coaching],
+    ),
+  );
+  return reviewAssessmentClaims(fields, answers, sessionId);
+}
+
 /* ── Gathered inputs ───────────────────────────────────────────────────────── */
 
 interface EvaluationInputs {
@@ -146,6 +189,7 @@ export async function gatherEvaluationInputs(
   jobId: string,
   candidateId: string,
   scope: TenantScope,
+  evidenceSessionId?: string | null,
 ): Promise<EvaluationInputs | null> {
   const [candidate] = await db
     .select()
@@ -211,7 +255,9 @@ export async function gatherEvaluationInputs(
   // is usable only when its linked application OR its plan proves this exact
   // job. Missing provenance fails closed.
   const match = sessionRows.find(
-    (r) => (r.appJobId === jobId && r.appCandidateId === candidateId) || r.planJobId === jobId,
+    (r) =>
+      (evidenceSessionId === undefined || r.session.id === evidenceSessionId) &&
+      ((r.appJobId === jobId && r.appCandidateId === candidateId) || r.planJobId === jobId),
   );
   if (match) {
     interview = { session: match.session, summary: match.summary ?? null };
@@ -691,6 +737,7 @@ export function mergeEvaluation(
 
   return {
     headline: he.headline ?? aiContent.headline,
+    assessmentQualityWarnings: aiContent.assessmentQualityWarnings ?? [],
     executiveSummary: he.executiveSummary ?? aiContent.executiveSummary,
     roleAlignment: he.roleAlignment ?? aiContent.roleAlignment,
     competencies,

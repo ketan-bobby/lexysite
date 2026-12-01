@@ -12,7 +12,7 @@ import { recruiterOwnsResource } from "./ownership";
 import { CalendarError, calendarEvents } from "./outlook-calendar-core";
 import { outlookCalendarRequest } from "./outlook-calendar";
 import { workingHoursPolicy } from "./calendar-working-hours";
-import type { visibleSchedule } from "../routes/outlook-calendar";
+import type { visibleSchedule } from "./outlook-calendar-access";
 
 export type PanelCaller = Awaited<ReturnType<typeof calendarStaff>>;
 export type PanelSchedule = Awaited<ReturnType<typeof visibleSchedule>>;
@@ -48,7 +48,8 @@ export async function memberAllowed(
   const allowed = await getDataScopeTenantIds(member, reader);
   if (allowed !== null && !allowed.includes(row.job.tenantId)) return false;
   if (member.role === "hiring_manager") return row.job.assignedHiringManagerId === member.id;
-  if (["interviewer", "tenant_admin", "platform_admin"].includes(member.role)) return true;
+  if (member.role === "interviewer") return row.schedule.interviewerId === member.id;
+  if (["tenant_admin", "platform_admin"].includes(member.role)) return true;
   return recruiterOwnsResource(member, { kind: "jobId", value: row.job.id }, reader);
 }
 export async function members(
@@ -90,7 +91,7 @@ export async function members(
       "The panel directory is too large. Contact your administrator.",
     );
   const result: typeof rows = [];
-  for (const entry of rows) if (await memberAllowed(entry.member, row)) result.push(entry);
+  for (const entry of rows) if (await memberAllowed(entry.member, row, tx)) result.push(entry);
   return result;
 }
 export async function panelCalendars(

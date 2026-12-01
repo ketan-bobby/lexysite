@@ -12,11 +12,16 @@ import { Clock, Loader2, Plus, Trash2 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 
 type Win = { day: number; start: string; end: string };
-type Stored = { version: string | null; timeZone: string | null; windows: Win[] };
+type Stored = {
+  version: string | null;
+  timeZone: string | null;
+  windows: Win[];
+  preferenceStatus: "unknown" | "no_preference" | "configured";
+};
 type Interval = { start: string; end: string };
 type Draft = {
   baseVersion: string | null;
-  mode: "default" | "custom";
+  mode: "unknown" | "default" | "custom";
   zone: string;
   days: Interval[][];
   confirm: boolean;
@@ -64,6 +69,13 @@ function parseStored(raw: unknown): Stored | null {
   if (r.timeZone === null && r.windows.length > 0) return null;
   if (r.version === null && r.timeZone !== null) return null;
   if (r.timeZone !== null && !zoneValid(r.timeZone as string)) return null;
+  if (
+    !["unknown", "no_preference", "configured"].includes(r.preferenceStatus ?? "") ||
+    (r.preferenceStatus === "unknown" && (r.timeZone !== null || r.windows.length > 0)) ||
+    (r.preferenceStatus === "no_preference" && (r.version === null || r.timeZone !== null)) ||
+    (r.preferenceStatus === "configured" && r.timeZone === null)
+  )
+    return null;
   const sorted = sortWins(r.windows);
   if (
     sorted.some(
@@ -75,6 +87,7 @@ function parseStored(raw: unknown): Stored | null {
     version: r.version as string | null,
     timeZone: r.timeZone as string | null,
     windows: r.windows,
+    preferenceStatus: r.preferenceStatus!,
   };
 }
 
@@ -92,7 +105,7 @@ function toDays(windows: Win[]): Interval[][] {
 function draftFrom(s: Stored): Draft {
   return {
     baseVersion: s.version,
-    mode: s.timeZone === null ? "default" : "custom",
+    mode: s.preferenceStatus === "unknown" ? "unknown" : s.timeZone === null ? "default" : "custom",
     zone: s.timeZone ?? "",
     days: toDays(s.windows),
     confirm: false,
@@ -106,6 +119,8 @@ function draftWindows(d: Draft): Win[] {
 
 function validate(d: Draft): string[] {
   const errs: string[] = [];
+  if (d.mode === "unknown")
+    return ["Choose no preference or set your own working hours before saving."];
   if (d.mode === "default") return errs;
   if (!zoneValid(d.zone.trim()))
     errs.push("Enter a valid IANA time zone, for example Europe/London.");
@@ -143,7 +158,10 @@ function timeOptions(kind: "start" | "end", current: string) {
 }
 
 function summary(s: Stored) {
-  if (s.timeZone === null) return "No custom hours. Only your calendar is checked.";
+  if (s.preferenceStatus === "unknown")
+    return "Working preferences unknown: you have not saved a choice for this organisation. Only your calendar is checked; this does not confirm your working hours.";
+  if (s.timeZone === null)
+    return "You explicitly chose no working-hour preference. Only your calendar is checked.";
   if (s.windows.length === 0)
     return `Closed all week (${s.timeZone}). You will not be suggested for any panel time.`;
   const d = toDays(s.windows);
@@ -310,9 +328,11 @@ function Inner({ userId }: { userId: string }) {
         <p className="text-sm text-muted-foreground">
           Optional and private to you. When set, a suggested panel time is only offered if the whole
           meeting plus buffers fits inside these hours in your time zone, daylight saving included.
-          Without them, only your calendar is checked. These hours do not publish times, opt you in,
-          reserve your calendar, move appointments or send invitations, and candidates never see
-          them. Saved panels are rechecked against your latest hours when saved or confirmed.
+          Unset preferences are unknown, not a choice to work at any time. You can explicitly save
+          no preference; either way, calendar-only suggestions do not confirm working hours. These
+          hours do not publish times, opt you in, reserve your calendar, move appointments or send
+          invitations, and candidates never see them. Saved panels are rechecked against your latest
+          hours when saved or confirmed.
         </p>
 
         {readFailed ? (
@@ -339,11 +359,13 @@ function Inner({ userId }: { userId: string }) {
           <div className="space-y-4">
             <div className="rounded-lg border p-3 space-y-1" data-testid="text-hours-saved">
               <Badge variant="outline">
-                {stored.timeZone === null
-                  ? "Not configured"
-                  : stored.windows.length
-                    ? "Custom hours"
-                    : "Closed all week"}
+                {stored.preferenceStatus === "unknown"
+                  ? "Unknown — not configured"
+                  : stored.timeZone === null
+                    ? "No preference"
+                    : stored.windows.length
+                      ? "Custom hours"
+                      : "Closed all week"}
               </Badge>
               <p className="text-sm">{summary(stored)}</p>
             </div>
@@ -382,6 +404,12 @@ function Inner({ userId }: { userId: string }) {
               <fieldset disabled={locked} className="space-y-4 min-w-0">
                 <legend className="text-sm font-medium mb-2">Edit hours</legend>
                 <div className="flex gap-4 flex-wrap text-sm">
+                  {draft.mode === "unknown" && (
+                    <label className="flex items-center gap-2">
+                      <input type="radio" name="hours-mode" checked disabled readOnly />
+                      Unknown (no saved choice)
+                    </label>
+                  )}
                   <label className="flex items-center gap-2">
                     <input
                       type="radio"
@@ -390,7 +418,7 @@ function Inner({ userId }: { userId: string }) {
                       onChange={() => edit((d) => ({ ...d, mode: "default" }))}
                       data-testid="radio-hours-default"
                     />
-                    No custom hours (calendar only)
+                    No working-hour preference (calendar only)
                   </label>
                   <label className="flex items-center gap-2">
                     <input
@@ -443,7 +471,10 @@ function Inner({ userId }: { userId: string }) {
 
                     <p className="text-xs text-muted-foreground">
                       For an overnight shift, end the first day at 24:00 and start the next day at
-                      00:00. Split shifts are allowed. A day with no intervals is off.
+                      00:00, including Saturday into Sunday. Split shifts are allowed. A day with no
+                      intervals is off. DST gaps contain no real times; both occurrences of a
+                      repeated hour are included if they fit your hours. Meeting lengths and buffers
+                      use real elapsed minutes.
                     </p>
                     <ul className="space-y-2">
                       {DAYS.map((name, day) => {

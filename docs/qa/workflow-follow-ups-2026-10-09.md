@@ -1,5 +1,10 @@
 # Separately approved workflow follow-ups
 
+Later isolated acceptance and suppression fixes are recorded in
+[the follow-up acceptance report](workflow-followups-acceptance-2026-11-27.md).
+The browser limitation below describes the original run, not that later
+component-fixture verification.
+
 ## Scope
 
 An isolated-pilot check-in path now exists alongside the held legacy contact

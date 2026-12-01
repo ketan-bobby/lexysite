@@ -125,6 +125,8 @@ SELECT 'trigger:'||e.table_name,
     JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
     WHERE c.relname=e.table_name AND t.tgname='lexy_erasure_write_barrier'
       AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgtype=23
+      -- UPDATE OF would let other writes bypass the erasure barrier.
+      AND t.tgattr=''::pg_catalog.int2vector
       AND t.tgqual IS NULL AND t.tgargs=decode(e.args_hex,'hex')
       AND n.nspname=$2 AND p.proname='lexy_erasure_write_barrier'
   )

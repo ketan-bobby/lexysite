@@ -17,4 +17,9 @@ export type InterviewTimeChangeViewRequest = {
   /** @nullable */
   withdrawnAt: Date | null;
   currentProposal: boolean;
+  /**
+   * @maxLength 1000
+   * @nullable
+   */
+  availabilityNotes: string | null;
 } | null;

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { pool, schema } from "@workspace/db";
-import { meteredFetch, persistUsageAttempt } from "./vendor-usage";
+import { meteredFetch, persistUsageAttempt, vendorUsageScope, type Attempt } from "./vendor-usage";
 import { withUsageActivity } from "./vendor-usage-context";
 
 after(() => pool.end());
@@ -77,6 +77,83 @@ test("upgrade from original ledger persists fake receipts, freezes dimensions, a
     assert.equal(receipt.units.account_ref, "synthetic-account");
     assert.equal(receipt.cost_status, "unknown");
     assert.equal(JSON.stringify(receipt).includes("private-synthetic"), false);
+    let originalAttempt!: Attempt;
+    await vendorUsageScope.run(
+      {
+        tenantId: "child",
+        area: "workflow:sourcing-reservation-original:discovery",
+        nativeSourcingClaim: {
+          id: "original-claim",
+          reservationId: "original",
+          requestHash: "a".repeat(64),
+          operationKey: "original-operation",
+          provider: "pdl",
+          attemptToken: "original-attempt-token",
+        },
+      },
+      () =>
+        meteredFetch(
+          "pdl",
+          async () =>
+            Response.json(
+              {},
+              {
+                headers: { "x-request-id": "native-request", "x-call-credits-spent": "0" },
+              },
+            ),
+          async (attempt) => {
+            originalAttempt = structuredClone(attempt);
+            await persistUsageAttempt(attempt, database);
+          },
+        )("https://fixture.invalid/search"),
+    );
+    // A late writer may supply only new observations, not replacement ownership.
+    await persistUsageAttempt(
+      {
+        ...originalAttempt,
+        tenantId: "unrelated",
+        area: "unattributed",
+        provider: "enrichlayer",
+        operation: "enrichment",
+        model: "replacement-model",
+        createdAt: new Date(0),
+        units: {
+          ...originalAttempt.units,
+          native_claim_id: "replacement-claim",
+          native_reservation_id: "replacement-hold",
+          native_request_hash: "b".repeat(64),
+          native_attempt_token: "replacement-attempt",
+          observed_operation_key: "replacement-operation",
+          billing_root_id: "replacement-root",
+          billing_country: "XX",
+          billing_plan: "replacement",
+          provider_reported_credits: 3,
+        },
+      },
+      database,
+    );
+    const {
+      rows: [native],
+    } = await connection.query("SELECT * FROM vendor_usage_attempts WHERE id=$1", [
+      originalAttempt.id,
+    ]);
+    assert.equal(native.tenant_id, "child");
+    assert.equal(native.area, "workflow:sourcing-reservation-original:discovery");
+    assert.equal(native.provider, "pdl");
+    assert.equal(native.operation, "search");
+    assert.equal(native.model, null);
+    assert.notEqual(native.created_at.getTime(), 0);
+    assert.equal(native.units.native_claim_id, "original-claim");
+    assert.equal(native.units.native_reservation_id, "original");
+    assert.equal(native.units.native_request_hash, "a".repeat(64));
+    assert.equal(native.units.native_attempt_token, "original-attempt-token");
+    assert.equal(native.units.observed_operation_key, "original-operation");
+    assert.equal(native.units.billing_root_id, "root");
+    assert.equal(native.units.billing_country, "US");
+    assert.equal(native.units.billing_plan, "growth");
+    assert.equal(native.units.provider_reported_credits, 3);
+    assert.equal(native.units.provider_request_id, "native-request");
+    assert.equal(native.cost_status, "unknown");
     await connection.query("SAVEPOINT invalid_label");
     await assert.rejects(
       connection.query(

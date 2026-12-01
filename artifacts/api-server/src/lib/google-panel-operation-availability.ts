@@ -76,6 +76,7 @@ export async function prepareGooglePanelOperation(
       const actor = { id: c.userId, tenantId: c.tenantId };
       const token = await provider(cfg).refresh(
         openGoogleCredential(actor, "refresh", c.refreshTokenEnc),
+        c.userId === caller.id,
       );
       if (token.refreshToken) {
         const next = sealGoogleCredential(actor, "refresh", token.refreshToken);
@@ -117,14 +118,10 @@ export async function prepareGooglePanelOperation(
         endAt: new Date(Date.parse(d.endAt) + buffer * 60_000).toISOString(),
       };
       for (const c of connections) {
-        if (c.userId === caller.id && !buffer) continue; // already checked by the operation
-        await events.available(
-          tokens.get(c.userId)!,
-          interval,
-          c.userId === caller.id
-            ? undefined
-            : { source, email: c.accountEmail!.trim().toLowerCase() },
-        );
+        await events.available(tokens.get(c.userId)!, interval, {
+          source,
+          email: c.accountEmail!.trim().toLowerCase(),
+        });
         current(r);
       }
     },
