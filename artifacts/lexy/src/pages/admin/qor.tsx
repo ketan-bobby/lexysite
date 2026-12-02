@@ -32,6 +32,7 @@ import {
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useAuth } from "@/lib/auth-context";
 import { Button } from "@/components/ui/button";
+import { CreateInterviewPlan } from "@/components/qor/CreateInterviewPlan";
 import {
   Select,
   SelectContent,
@@ -531,15 +532,32 @@ function OperationDetail({
             </div>
             {isDraft && (
               <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-xs">
-                The auto-created work order is a draft. Approve it and set up an interview plan on
-                the work order page before preparing.
+                The auto-created work order is a draft. Approve it on the work order page, then
+                create an interview plan here before preparing.
               </p>
+            )}
+            {setup?.jobId && status.interview.status === "awaiting_review" && !isDraft && (
+              <CreateInterviewPlan
+                key={setup.jobId}
+                jobId={setup.jobId}
+                onAuthFailure={onAuthFailure}
+                onCreated={async (createdPlanId) => {
+                  const result = await detail.refetch();
+                  if (result.error) throw result.error;
+                  if (!result.data?.setup?.plans?.some((plan) => plan.id === createdPlanId))
+                    throw new Error("The saved plan is not visible yet. Reload this request.");
+                  setReviewing(false);
+                  setPlanId(createdPlanId);
+                  void refreshAll();
+                }}
+              />
             )}
             <div>
               <span className="stat-label">Saved interview plan</span>
               {plans.length === 0 ? (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  No saved plans on this work order yet. Create one from the work order page.
+                  No saved plans on this work order yet. Approve the work order if needed, then use
+                  Create interview plan above.
                 </p>
               ) : (
                 <Select
@@ -571,6 +589,13 @@ function OperationDetail({
             >
               Review preparation
             </Button>
+            {!binding && (
+              <p className="text-xs text-muted-foreground">
+                {plans.length === 0
+                  ? "Review preparation becomes available after a plan is saved and selected."
+                  : "Select a saved interview plan to enable Review preparation."}
+              </p>
+            )}
           </div>
         </Section>
       </div>

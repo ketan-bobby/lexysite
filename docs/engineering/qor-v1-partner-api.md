@@ -32,7 +32,10 @@ brief, draft setup, saved plans and three independent status axes.
   `{"action":"send_invitation","reviewHash":"<current review hash>","confirm":true}`.
 
 These staff routes use the native authenticated session, never a partner
-credential. The screen links to existing work-order approval and plan creation;
+credential. The screen links to existing work-order approval and provides
+**Create interview plan** for requests awaiting preparation after work-order
+approval. This uses the existing native plan-generation API, previews the saved
+questions and selects the saved plan; it creates no session and sends no mail.
 QOR's approval reference does not bypass native review. All external/contact/
 report actions require an explicit confirmation. Preparation sends no mail.
 Only the exact reviewed report can be shared; withdrawal remains separate.
@@ -60,8 +63,8 @@ No production migration, credential provisioning or live send is implied.
 
 ## L3XY reviewer workflow
 
-Use QOR Operations to review automatic draft setup, then the existing work-order,
-plan and Evaluation screens for native approval. The staff API, not the QOR
+Use QOR Operations to review automatic draft setup and create/select a plan, then
+the existing work-order and Evaluation screens for native approval. The staff API, not the QOR
 credential, controls preparation, contact and disclosure. It uses an active
 L3XY session for a `tenant_admin` of the exact employer. It is available at:
 
@@ -99,6 +102,14 @@ From the repository root:
 
 ```sh
 pnpm --filter @workspace/api-server run test:qor-sandbox
+```
+
+The plan-creation UI also has browserless, synthetic-response checks (no AI,
+database or email calls):
+
+```sh
+cd artifacts/lexy
+pnpm exec tsx --tsconfig tsconfig.json --test --test-force-exit src/lib/qor-plan-creation.test.ts
 ```
 
 The sandbox starts its own socket-only PostgreSQL instance, applies the actual QOR SQL, and runs two local HTTP listeners with two synthetic employers. It blocks outbound HTTP and does not inherit provider credentials. Native completion and assessment rows are synthetic fixtures, not a live AI interview. The tests exercise scope separation (including identical external IDs), eight concurrent submissions, zero sessions on intake, concurrent frozen-plan preparation, separate invitation and interview states, exact QOR disclosure and withdrawal, and credential revocation and candidate erasure. It does not certify a production migration or live provider delivery.
