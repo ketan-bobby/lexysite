@@ -8,7 +8,7 @@ import {
   SubmitQorInterviewRequestHeader,
   SubmitQorInterviewRequestResponse,
 } from "@workspace/api-zod";
-import { dbAdmin } from "@workspace/db";
+import { dbAdmin, requestDbContext } from "@workspace/db";
 import { resolveUser } from "../middlewares/resolveUser";
 import { checkInterviewCreationAllowed, recordCreditEvent } from "../lib/plan-enforcement";
 import { interviewRoomUrl } from "../lib/interview-link-url";
@@ -234,7 +234,11 @@ export function createQorInterviewRouter({
           tenantId,
           input,
           key.data["Idempotency-Key"],
-          checkDraftAllowed,
+          () =>
+            requestDbContext.run(
+              { db: dbAdmin, tenantId, isPlatformAdmin: false },
+              () => checkDraftAllowed(tenantId),
+            ),
         );
       });
       res
