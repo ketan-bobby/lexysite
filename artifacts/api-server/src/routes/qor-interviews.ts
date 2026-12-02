@@ -63,6 +63,79 @@ const actions = z.discriminatedUnion("action", [
 ]);
 const invalid = () => new QorError(400, "invalid_request", "Invalid request data or approval.");
 
+/**
+ * Operator-only diagnostics. Never return these fields in an API response.
+ * Do not read error messages, stacks, SQL, parameters, details or request data.
+ */
+function safeQorErrorDiagnostics(error: unknown): {
+  failureCategory: string;
+  databaseCode?: string;
+} {
+  const databaseCategories: Record<string, string> = {
+    "42P01": "database_missing_table",
+    "42703": "database_missing_column",
+    "42883": "database_missing_function",
+    "42501": "database_permission_denied",
+    "23502": "database_required_value_missing",
+    "23503": "database_foreign_key_violation",
+    "23505": "database_unique_violation",
+    "23514": "database_check_violation",
+    "22P02": "database_invalid_value",
+    "22001": "database_value_too_long",
+    "28P01": "database_authentication_failed",
+    "28000": "database_authentication_failed",
+    "3D000": "database_not_found",
+    "08001": "database_connection_failed",
+    "08003": "database_connection_missing",
+    "08006": "database_connection_failed",
+    "53300": "database_connection_limit",
+    "57P03": "database_not_ready",
+    "40001": "database_serialization_failure",
+    "40P01": "database_deadlock",
+    "57014": "database_query_cancelled",
+  };
+  const runtimeCategories: Record<string, string> = {
+    TypeError: "runtime_type_error",
+    ReferenceError: "runtime_reference_error",
+    SyntaxError: "runtime_syntax_error",
+    RangeError: "runtime_range_error",
+    ZodError: "schema_validation_error",
+  };
+  const networkCategories: Record<string, string> = {
+    ECONNREFUSED: "connection_refused",
+    ECONNRESET: "connection_reset",
+    ETIMEDOUT: "connection_timeout",
+    ENOTFOUND: "dns_lookup_failed",
+    EAI_AGAIN: "dns_lookup_temporary_failure",
+  };
+  let failureCategory = "unexpected_error";
+  let current: unknown = error;
+  const visited = new Set<object>();
+  for (let depth = 0; depth < 5 && current !== null && typeof current === "object"; depth++) {
+    if (visited.has(current)) break;
+    visited.add(current);
+    try {
+      const item = current as { code?: unknown; name?: unknown; cause?: unknown };
+      const code = item.code;
+      if (typeof code === "string" && Object.prototype.hasOwnProperty.call(databaseCategories, code)) {
+        return { failureCategory: databaseCategories[code], databaseCode: code };
+      }
+      if (typeof code === "string" && Object.prototype.hasOwnProperty.call(networkCategories, code)) {
+        return { failureCategory: networkCategories[code] };
+      }
+      const name = item.name;
+      if (failureCategory === "unexpected_error" && typeof name === "string" && Object.prototype.hasOwnProperty.call(runtimeCategories, name)) {
+        failureCategory = runtimeCategories[name];
+      }
+      current = item.cause;
+    } catch {
+      // A malformed error/getter must not replace the original safe 503 response.
+      break;
+    }
+  }
+  return { failureCategory };
+}
+
 function endpoint<T>(handle: (req: Request, res: Response) => Promise<T>) {
   return async (req: Request, res: Response) => {
     res.set("Cache-Control", "private, no-store");
@@ -74,7 +147,10 @@ function endpoint<T>(handle: (req: Request, res: Response) => Promise<T>) {
         res.status(err.status).json({ code: err.code, error: err.message });
       } else {
         // Never log the request, parameters, binding, PG detail or provider text.
-        logger.error({ operation: req.method }, "QOR interview request unavailable");
+        logger.error(
+          { operation: req.method, ...safeQorErrorDiagnostics(err) },
+          "QOR interview request unavailable",
+        );
         res.status(503).json({ code: "unavailable", error: "QOR interview service unavailable." });
       }
     }
