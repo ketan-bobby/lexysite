@@ -38,6 +38,7 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { Readable } from "stream";
 import multer from "multer";
+import { boundedMulter } from "../lib/bounded-multer";
 import { randomUUID } from "crypto";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import {
@@ -252,27 +253,27 @@ async function requireCaller(req: Request, res: Response, next: NextFunction) {
 const router: IRouter = Router();
 const objectStorageService = new ObjectStorageService();
 
-const resumeUpload = multer({
+const resumeUpload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
 });
 
 /* Photo uploads (e.g. recruiter intro avatar). 8 MB matches the UI hint. */
-const imageUpload = multer({
+const imageUpload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 8 * 1024 * 1024 },
 });
 
 /* Larger limit for interview recordings — videos are big.
  * 500 MB is enough for ~45 min of 800 kbps webm. */
-const recordingUpload = multer({
+const recordingUpload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 500 * 1024 * 1024 },
 });
 
 /* Chunks must be >= 5 MB (S3 multipart minimum per-part size, last part exempt).
  * 6 MB multer limit gives headroom for multipart form overhead. */
-const chunkUpload = multer({
+const chunkUpload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 6 * 1024 * 1024 },
 });
@@ -280,7 +281,7 @@ const chunkUpload = multer({
 /* Screen recording parts — each part is a complete standalone object.
  * Screen recordings at 30s / 720p can reach ~30 MB per chunk; 50 MB limit
  * is generous headroom. */
-const partUpload = multer({
+const partUpload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 50 * 1024 * 1024 },
 });

@@ -90,7 +90,7 @@ const SourcingIngestBody = z
   .object({
     source: z.string().min(1),
     profileUrl: z.string().optional(),
-    rawData: z.record(z.unknown()).optional(),
+    rawData: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 

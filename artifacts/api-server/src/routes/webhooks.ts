@@ -41,6 +41,7 @@
  */
 import { Router, json, type IRouter } from "express";
 import multer from "multer";
+import { boundedMulter } from "../lib/bounded-multer";
 import { simpleParser, type ParsedMail, type Attachment as ParsedAttachment } from "mailparser";
 import { db } from "@workspace/db";
 import {
@@ -102,7 +103,7 @@ const router: IRouter = Router();
 // unauthenticated multipart request cannot pin much more memory than a single
 // valid SendGrid Inbound Parse delivery would. (Auth is also enforced before
 // multer runs — see `requireInboundSecret` mounted ahead of this middleware.)
-const inboundUpload = multer({
+const inboundUpload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 1024 * 1024,        // 1 MB per attachment (matches MAX_INLINE_IMAGE_BYTES below)

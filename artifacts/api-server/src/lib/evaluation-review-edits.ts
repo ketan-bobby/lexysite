@@ -57,6 +57,7 @@ export const EvaluationReviewEditsSchema = z
     verification: z.object({ summary: text.optional() }).strict().optional(),
     competencyOverrides: z
       .record(
+        z.string(),
         z
           .object({
             score: z.number().finite().min(0).max(100).nullable().optional(),

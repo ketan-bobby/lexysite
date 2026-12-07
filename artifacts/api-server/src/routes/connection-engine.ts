@@ -48,7 +48,7 @@ const ConnectionEventBody = z.object({
   jobId: z.string().optional(),
   employerId: z.string().optional(),
   eventValue: z.unknown().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 }).passthrough();
 
 const ConnectionScoreRecalcBody = z.object({

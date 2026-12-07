@@ -47,9 +47,14 @@ try {
     await g.page.type(tid("ats-handoff-receipt-reference-fixture"), "https://not-a-case.invalid");
     await g.page.click(tid("ats-handoff-receipt-ack-fixture"));
     assert(await g.page.$eval(button, (e) => e.disabled));
-    await g.page.click(tid("ats-handoff-receipt-reference-fixture"), { clickCount: 3 });
+    await g.page.click(tid("ats-handoff-receipt-reference-fixture"), { count: 3 });
     await g.page.keyboard.press("Backspace");
     await g.page.type(tid("ats-handoff-receipt-reference-fixture"), "HR-CASE-123");
+    assert.equal(
+      await g.page.$eval(tid("ats-handoff-receipt-reference-fixture"), (e) => e.value),
+      "HR-CASE-123",
+    );
+    assert.equal(await g.page.$eval(button, (e) => e.disabled), false);
     await g.page.click(button);
     await g.page.waitForSelector(tid("ats-handoff-receipt-fixture"));
     assert.deepEqual(await g.page.evaluate(() => window.fixture.records), ["HR-CASE-123"]);

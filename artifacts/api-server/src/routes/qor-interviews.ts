@@ -117,14 +117,24 @@ function safeQorErrorDiagnostics(error: unknown): {
     try {
       const item = current as { code?: unknown; name?: unknown; cause?: unknown };
       const code = item.code;
-      if (typeof code === "string" && Object.prototype.hasOwnProperty.call(databaseCategories, code)) {
+      if (
+        typeof code === "string" &&
+        Object.prototype.hasOwnProperty.call(databaseCategories, code)
+      ) {
         return { failureCategory: databaseCategories[code], databaseCode: code };
       }
-      if (typeof code === "string" && Object.prototype.hasOwnProperty.call(networkCategories, code)) {
+      if (
+        typeof code === "string" &&
+        Object.prototype.hasOwnProperty.call(networkCategories, code)
+      ) {
         return { failureCategory: networkCategories[code] };
       }
       const name = item.name;
-      if (failureCategory === "unexpected_error" && typeof name === "string" && Object.prototype.hasOwnProperty.call(runtimeCategories, name)) {
+      if (
+        failureCategory === "unexpected_error" &&
+        typeof name === "string" &&
+        Object.prototype.hasOwnProperty.call(runtimeCategories, name)
+      ) {
         failureCategory = runtimeCategories[name];
       }
       current = item.cause;
@@ -229,16 +239,10 @@ export function createQorInterviewRouter({
           )
         )
           throw invalid();
-        return submitQorRequest(
-          tx,
-          tenantId,
-          input,
-          key.data["Idempotency-Key"],
-          () =>
-            requestDbContext.run(
-              { db: dbAdmin, tenantId, isPlatformAdmin: false },
-              () => checkDraftAllowed(tenantId),
-            ),
+        return submitQorRequest(tx, tenantId, input, key.data["Idempotency-Key"], () =>
+          requestDbContext.run({ db: dbAdmin, tenantId, isPlatformAdmin: false }, () =>
+            checkDraftAllowed(tenantId),
+          ),
         );
       });
       res

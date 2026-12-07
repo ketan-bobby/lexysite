@@ -32,6 +32,7 @@
 import { Router, type IRouter } from "express";
 import { z } from "zod";
 import multer from "multer";
+import { boundedMulter } from "../lib/bounded-multer";
 import { createRequire } from "node:module";
 import nodeCrypto from "node:crypto";
 import mammoth from "mammoth";
@@ -59,7 +60,7 @@ const pdfParse: (buf: Uint8Array) => Promise<{ text: string }> = _require("pdf-p
 const storage = new ObjectStorageService();
 
 /* ── Multer — accept any single file in the "resume" field ──────────────── */
-const upload = multer({
+const upload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB max
 });

@@ -47,6 +47,7 @@ import { httpAccessLogMiddleware } from "./lib/http-access-log";
 import { withTenantContext } from "./middlewares/withTenantContext";
 import { rejectErasedAccount } from "./middlewares/rejectErasedAccount";
 import { csrfOriginGuard } from "./middlewares/requireSameOriginPost";
+import { requestValidationBudget } from "./middlewares/request-validation-budget";
 import { seedDemoData } from "./lib/seed";
 import { seedClientHierarchy } from "./lib/seedClients";
 
@@ -167,6 +168,9 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   });
 });
 app.use(express.urlencoded({ extended: true, limit: "12mb" }));
+// Bound parsed collections before route-local .parse/.safeParse calls, not
+// just routes using validate(). Never include rejected values in the response.
+app.use(requestValidationBudget);
 /* Cookie parser — required for the resumable interview-session cookie that
    binds candidate sessions to a fingerprint with HMAC + nonce. */
 app.use(cookieParser());

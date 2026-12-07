@@ -25,6 +25,8 @@ const baseline = JSON.parse(
 const { results, run, record, required, finish } = createAssistedBaselineRunner({ root, logs });
 
 const apiTests = [
+  "src/lib/zod-migration.test.ts",
+  "src/middlewares/request-validation-budget.test.ts",
   "src/lib/candidate-display-name.test.ts",
   "src/routes/portal-withdrawal-handler.test.ts",
   "src/lib/agents/orchestrator-runtime-regressions.test.ts",
@@ -379,6 +381,7 @@ required("meeting-notes-browser", "pnpm", [
   "scripts/check-meeting-notes-browser.mjs",
 ]);
 required("controlled-offer-browser", "pnpm", ["run", "test:offer-browser"]);
+required("qor-browser", "pnpm", ["run", "test:qor-browser"]);
 required("outlook-invitation-browser", "pnpm", ["run", "test:outlook-invitation-browser"]);
 required("session-handoff-browser", "pnpm", [
   "--filter",

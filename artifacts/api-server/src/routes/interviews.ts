@@ -166,7 +166,7 @@ const TtsBody = z.object({
 
 const ConverseBody = z
   .object({
-    history: z.array(z.record(z.unknown())).optional(),
+    history: z.array(z.record(z.string(), z.unknown())).optional(),
     questionNumber: z.number().optional(),
     totalQuestions: z.number().optional(),
   })

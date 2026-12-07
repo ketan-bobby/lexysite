@@ -183,6 +183,20 @@ test("the real baseline entry point completes successfully when every injected c
   );
   const f = fixture(t);
   assertAuditCommands(f);
+  const qor = f.calls.filter((call) => call.name === "qor-browser");
+  assert.equal(qor.length, 1, "QOR browser regression is a required baseline step");
+  assert.equal(qor[0].executable, "pnpm");
+  assert.deepEqual(qor[0].args, ["run", "test:qor-browser"]);
+  const readPackage = (file) =>
+    JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8")).scripts;
+  assert.equal(
+    readPackage("../package.json")["test:qor-browser"],
+    "pnpm --filter @workspace/lexy run test:qor-browser",
+  );
+  assert.equal(
+    readPackage("../artifacts/lexy/package.json")["test:qor-browser"],
+    "node --import ../../scripts/test-egress-guard.mjs scripts/check-qor-browser.mjs",
+  );
   assert.equal(f.result.status, 0, f.result.stderr);
   assert.equal(f.report.complete, true);
   assert.equal(f.report.status, "passed");
@@ -232,6 +246,22 @@ test("compliance acceptance uses its required sandbox while isolated career priv
   assert.equal(
     f.report.results.find((row) => row.name === "compliance-analytics-sandbox").passed,
     true,
+  );
+});
+
+test("a failed QOR browser check fails the baseline despite later passing checks", (t) => {
+  const f = fixture(t, { audit: "qor-browser", outcome: outcomes.error });
+  assert.equal(f.result.status, 1);
+  assert.equal(f.report.status, "failed");
+  assert.equal(f.report.failedChecks, 1);
+  assert.deepEqual(
+    f.report.results.filter((row) => !row.passed).map((row) => row.name),
+    ["qor-browser"],
+  );
+  assert.ok(
+    f.calls.findIndex((call) => call.name === "api-build-and-guards") >
+      f.calls.findIndex((call) => call.name === "qor-browser"),
+    "later checks still run without erasing the QOR failure",
   );
 });
 

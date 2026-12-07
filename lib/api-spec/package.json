@@ -7,6 +7,6 @@
     "check-codegen": "node ./scripts/check-codegen.mjs"
   },
   "devDependencies": {
-    "orval": "^8.5.2"
+    "orval": "~8.22.0"
   }
 }

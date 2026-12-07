@@ -53,7 +53,7 @@ const CandidateConnectionEventBody = z.object({
   jobId: z.string().optional(),
   employerId: z.string().optional(),
   eventValue: z.unknown().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   context: z.unknown().optional(),
 }).passthrough();
 

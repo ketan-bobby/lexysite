@@ -772,7 +772,7 @@ const scenarios = [
       await f.page.$eval("#gp-buf-s1", (n) => {
         n.focus();
       });
-      await f.page.click("#gp-buf-s1", { clickCount: 3 });
+      await f.page.click("#gp-buf-s1", { count: 3 });
       await f.page.keyboard.type("99");
       await click(f, "button-search-google-panel");
       await f.page.waitForSelector(T("text-google-panel-search-error"));

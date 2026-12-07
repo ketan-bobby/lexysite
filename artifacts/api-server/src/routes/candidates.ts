@@ -39,6 +39,7 @@
 import { Router, type IRouter } from "express";
 import { z } from "zod";
 import multer from "multer";
+import { boundedMulter } from "../lib/bounded-multer";
 import { logger } from "../lib/logger";
 import { recruiterLinkOrigin } from "../lib/sourcing-origin";
 import { controlDb, db } from "@workspace/db";
@@ -71,7 +72,7 @@ const CreateCandidateBody = z.object({
 }).passthrough();
 
 const BulkImportBody = z.object({
-  rows: z.array(z.record(z.unknown())).min(1),
+  rows: z.array(z.record(z.string(), z.unknown())).min(1),
   jobId: z.string().optional().nullable(),
   // When true, every imported row is flagged as a CURRENT EMPLOYEE (internal
   // mobility bench). Individual rows may also carry their own `isCurrentEmployee`
@@ -428,7 +429,7 @@ const CV_ALLOWED_MIME = new Set([
   "text/csv",
   "application/csv",
 ]);
-const upload   = multer({
+const upload   = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 20 },
   fileFilter: (_req, file, cb) => {
@@ -437,7 +438,7 @@ const upload   = multer({
     cb(null, ok);
   },
 });
-const cvUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1  } });
+const cvUpload = boundedMulter({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1  } });
 
 const router: IRouter = Router();
 

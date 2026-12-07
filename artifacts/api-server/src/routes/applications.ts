@@ -48,6 +48,7 @@ import {
 } from "@workspace/db";
 import { eq, count, desc, and, inArray } from "drizzle-orm";
 import { changeCandidateStage } from "../lib/change-candidate-stage.js";
+import { applicationSourceMirrorScope } from "../lib/application-source-mirror.js";
 import { AtsStageOwnershipConflict, assertNativeStageOwner, lockAtsStageOwner } from "../lib/ats-stage-owner";
 import { atsStageOwnershipErrorHandler } from "../middlewares/ats-stage-ownership";
 import { orchestrator } from "../lib/agents/orchestrator";
@@ -664,7 +665,7 @@ router.put(
       const [sc] = await db
         .select({ id: sourcedCandidatesTable.id })
         .from(sourcedCandidatesTable)
-        .where(eq(sourcedCandidatesTable.normalizedCandidateId, candidateId))
+        .where(applicationSourceMirrorScope(candidateId, existing.jobId ?? ""))
         .limit(1);
       try {
         await changeCandidateStage({

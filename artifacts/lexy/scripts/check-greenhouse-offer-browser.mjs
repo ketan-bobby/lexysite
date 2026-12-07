@@ -162,6 +162,7 @@ async function main() {
     browser = await puppeteer.launch({
       executablePath,
       headless: true,
+      pipe: true,
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-background-networking"],
     });
     context = await browser.createBrowserContext();
@@ -264,7 +265,7 @@ async function main() {
       await page.click(s);
     }
     async function setField(handle, value) {
-      await handle.click({ clickCount: 3 });
+      await handle.click({ count: 3 });
       await page.keyboard.press("Backspace");
       if (value) await handle.type(value);
     }

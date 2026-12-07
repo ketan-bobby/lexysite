@@ -73,7 +73,7 @@ const CreateEventBody = z.object({
   actorType:     z.string().optional(),
   actorId:       z.string().optional(),
   source:        z.string().optional(),
-  metadata:      z.record(z.unknown()).optional(),
+  metadata:      z.record(z.string(), z.unknown()).optional(),
 });
 
 router.post("/candidate-events", resolveUser, validate({ body: CreateEventBody }), enforceOwnership({ kinds: ["candidateId", "jobId"] }), async (req, res) => {

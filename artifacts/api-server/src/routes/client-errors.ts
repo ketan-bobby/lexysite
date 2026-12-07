@@ -47,7 +47,7 @@ const ClientErrorBody = z.object({
     .object({
       sessionId: z.string().max(200).optional(),
       phase: z.string().max(100).optional(),
-      extra: z.record(z.unknown()).optional(),
+      extra: z.record(z.string(), z.unknown()).optional(),
     })
     .optional(),
 });

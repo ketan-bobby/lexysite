@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { S3Client } from "@aws-sdk/client-s3";
+import { S3Client, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,3 +99,55 @@ test("installed AWS SDK sends streamed files with signed private metadata and ex
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+for (const denied of [false, true]) {
+  test(`installed S3 SDK preserves XML ${denied ? "access-denied errors" : "list response decoding"}`, async () => {
+    const sdk = new S3Client({
+      region: "us-east-1",
+      credentials: {
+        accessKeyId: "SYNTHETIC_FIXTURE_ACCESS_KEY",
+        secretAccessKey: "synthetic-fixture-secret-not-a-real-credential",
+      },
+      maxAttempts: 1,
+      requestHandler: {
+        async handle(request: { method: string }) {
+          assert.equal(request.method, "GET");
+          return {
+            response: {
+              statusCode: denied ? 403 : 200,
+              headers: { "content-type": "application/xml" },
+              body: Readable.from([
+                denied
+                  ? "<Error><Code>AccessDenied</Code><Message>Synthetic denied</Message></Error>"
+                  : '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated><Contents><Key>private/one.pdf</Key><Size>42</Size></Contents><Contents><Key>private/two.wav</Key><Size>84</Size></Contents></ListBucketResult>',
+              ]),
+            },
+          };
+        },
+      },
+    });
+    try {
+      const response = sdk.send(new ListObjectsV2Command({ Bucket: "synthetic-fixture-bucket" }));
+      if (denied) {
+        await assert.rejects(response, (error: unknown) => {
+          const failure = error as { name: string; $metadata: { httpStatusCode: number } };
+          assert.equal(failure.name, "AccessDenied");
+          assert.equal(failure.$metadata.httpStatusCode, 403);
+          return true;
+        });
+      } else {
+        const result = await response;
+        assert.equal(result.IsTruncated, false);
+        assert.deepEqual(
+          result.Contents?.map((item) => [item.Key, item.Size]),
+          [
+            ["private/one.pdf", 42],
+            ["private/two.wav", 84],
+          ],
+        );
+      }
+    } finally {
+      sdk.destroy();
+    }
+  });
+}

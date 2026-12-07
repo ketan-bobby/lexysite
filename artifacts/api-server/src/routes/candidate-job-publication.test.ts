@@ -19,7 +19,8 @@ function routeHandler(file: string, route: string) {
       node.expression.getText(source) === "router.get" &&
       ts.isStringLiteral(node.arguments[0]) &&
       node.arguments[0].text === route
-    ) matches.push(node);
+    )
+      matches.push(node);
     ts.forEachChild(node, visit);
   }
   visit(source);
@@ -29,14 +30,23 @@ function routeHandler(file: string, route: string) {
 
 test("candidate opportunity list only queries employer-published, non-confidential roles", () => {
   const { body } = routeHandler("./career-profile.ts", "/portal/opportunities");
-  assert.match(body, /\.where\(and\(eq\(jobsTable\.status, "published"\), eq\(jobsTable\.isConfidential, false\)\)\)/);
+  assert.match(
+    body,
+    /\.where\(and\(eq\(jobsTable\.status, "published"\), eq\(jobsTable\.isConfidential, false\)\)\)/,
+  );
   assert.doesNotMatch(body, /\.where\(inArray\(jobsTable\.status, \["active", "paused"\]\)\)/);
 });
 
 test("public career list and detail do not disclose confidential jobs", () => {
   const list = routeHandler("./public.ts", "/jobs").body;
   const detail = routeHandler("./public.ts", "/jobs/:id").body;
-  assert.match(list, /\.where\(and\(eq\(jobsTable\.status, "published"\), eq\(jobsTable\.isConfidential, false\)\)\)/);
-  assert.match(detail, /\.where\(and\(eq\(jobsTable\.id, req\.params\.id\), eq\(jobsTable\.isConfidential, false\)\)\)/);
+  assert.match(
+    list,
+    /\.where\(and\(eq\(jobsTable\.status, "published"\), eq\(jobsTable\.isConfidential, false\)\)\)/,
+  );
+  assert.match(
+    detail,
+    /\.where\(and\(eq\(jobsTable\.id, req\.params\.id\), eq\(jobsTable\.isConfidential, false\)\)\)/,
+  );
   assert.match(detail, /rows\[0\]\.status !== "published"/);
 });

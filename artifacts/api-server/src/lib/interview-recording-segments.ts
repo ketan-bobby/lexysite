@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import multer from "multer";
+import { boundedMulter } from "./bounded-multer";
 import { z } from "zod";
 import {
   GetObjectCommand,
@@ -19,7 +20,7 @@ const fields = z
     index: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(9999)),
   })
   .strict();
-export const recordingSegmentUpload = multer({
+export const recordingSegmentUpload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 6 * 1024 * 1024, files: 1 },
 });

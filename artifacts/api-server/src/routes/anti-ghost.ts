@@ -148,7 +148,7 @@ const UpdateNurturePoolBody = z.object({
 }).passthrough();
 
 const NurtureSequenceBody = z.object({
-  nurtureSteps: z.array(z.record(z.unknown())),
+  nurtureSteps: z.array(z.record(z.string(), z.unknown())),
 }).passthrough();
 
 const router: IRouter = Router();

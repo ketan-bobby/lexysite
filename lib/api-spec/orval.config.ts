@@ -22,14 +22,17 @@ const openapiPath = path.resolve(__dirname, "openapi.yaml");
 export default defineConfig({
   "api-client-react": {
     input: openapiPath,
+    hooks: {
+      afterAllFilesWrite: "node ./scripts/preserve-query-enablement.mjs",
+    },
     output: {
-      workspace: apiClientReactSrc,
-      target: "generated",
+      // Keep the hand-owned package barrel outside Orval's workspace writer.
+      target: path.resolve(apiClientReactSrc, "generated"),
       client: "react-query",
       mode: "split",
       baseUrl: "/api",
       clean: true,
-      prettier: true,
+      formatter: "prettier",
       override: {
         fetch: {
           includeHttpResponseReturnType: false,
@@ -44,13 +47,12 @@ export default defineConfig({
   zod: {
     input: openapiPath,
     output: {
-      workspace: apiZodSrc,
       client: "zod",
-      target: "generated",
-      schemas: { path: "generated/types", type: "typescript" },
+      target: path.resolve(apiZodSrc, "generated"),
+      schemas: { path: path.resolve(apiZodSrc, "generated/types"), type: "typescript" },
       mode: "split",
       clean: true,
-      prettier: true,
+      formatter: "prettier",
       override: {
         // This operation has both path and query parameters. Orval otherwise
         // emits a path validator and a query TS type with the same exported
@@ -60,9 +62,16 @@ export default defineConfig({
           getQorOperation: { zod: { generate: { param: false } } },
         },
         zod: {
+          // Preserve the existing validator API when upgrading the generator.
+          // This selects emitted syntax, not the patched Zod 4 runtime version.
+          version: 3,
           coerce: {
-            query: ['boolean', 'number', 'string'],
-            param: ['boolean', 'number', 'string'],
+            // HTTP string parameters already arrive as strings. The patched
+            // Zod release no longer exposes UUID methods on coerced strings.
+            // Preserve numeric/boolean coercion and validate string formats
+            // directly, rather than emitting incompatible .coerce.string().
+            query: ['boolean', 'number'],
+            param: ['boolean', 'number'],
           },
         },
         useDates: true,

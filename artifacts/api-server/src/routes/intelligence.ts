@@ -68,7 +68,7 @@ const PolicyUpdateBody = z.object({
 const ComputeIntelligenceBody = z.object({
   jobId: z.string().min(1),
   candidateId: z.string().min(1),
-  signals: z.record(z.unknown()).optional(),
+  signals: z.record(z.string(), z.unknown()).optional(),
 });
 
 const TriggerActionBody = z.object({

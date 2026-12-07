@@ -37,6 +37,7 @@ import { Router } from "express";
 import { classBRead, CLASS_B_READ_EXEMPTION } from "../lib/class-b-read";
 import { createRequire } from "module";
 import multer from "multer";
+import { boundedMulter } from "../lib/bounded-multer";
 import mammoth from "mammoth";
 import OpenAI from "openai";
 import { z } from "zod";
@@ -53,6 +54,8 @@ import { transcribeAudio } from "../lib/transcribe";
 import { admit } from "../lib/admission";
 import { getRecordingUploadUrl, getRecordingPlaybackUrl, isS3Configured, streamRecordingParts } from "../lib/s3Recording";
 import { ObjectStorageService, s3Client } from "../lib/objectStorage";
+import { careerRecordingObjectKey, careerRecordingErrorStatus } from "../lib/career-recording-playback";
+import { pipeline } from "node:stream/promises";
 import { getAuthUserId } from "../lib/auth-token";
 import { resolveCandidateId } from "../lib/portal-auth";
 import { callerOwnsCandidateDevelopmentData } from "../lib/candidate-development-privacy";
@@ -108,7 +111,7 @@ const CareerInterviewMessageBody = z.object({
   })).optional(),
   language: z.string().optional(),
   persona: z.string().optional(),
-  resumeProfile: z.record(z.unknown()).nullable().optional(),
+  resumeProfile: z.record(z.string(), z.unknown()).nullable().optional(),
   hasResumeUrl: z.boolean().optional(),
 }).passthrough();
 
@@ -164,7 +167,7 @@ const SaveRecordingBody = z.object({
 
 const LogActionBody = z.object({
   eventType: z.string().min(1),
-  payload: z.record(z.unknown()).optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
 }).passthrough();
 
 const TrackClickBody = z.object({
@@ -177,7 +180,7 @@ const TrackClickBody = z.object({
 
 const _require = createRequire(import.meta.url);
 const pdfParse: (buf: Buffer) => Promise<{ text: string }> = _require("pdf-parse");
-const resumeUploadMiddleware = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+const resumeUploadMiddleware = boundedMulter({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
 
 import { meteredFetch } from "../lib/vendor-usage";
 const router = Router();
@@ -3892,16 +3895,26 @@ router.get("/portal/career-interview/my-recording", async (req: any, res: any) =
       const oss = new ObjectStorageService();
       const bucket = oss.getBucket();
       const privatePrefix = oss.getPrivatePrefix();
-      let s3Key = profile.recordingUrl.replace(/^\/objects\//, `${privatePrefix}/`);
-      if (!s3Key.startsWith(privatePrefix)) s3Key = `${privatePrefix}/${s3Key.replace(/^\//, "")}`;
+      const s3Key = careerRecordingObjectKey(profile.recordingUrl, candidateId, privatePrefix);
       const resp = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: s3Key }));
       const body = resp.Body as import("stream").Readable | null;
       if (!body) return res.status(404).end();
-      body.pipe(res);
+      await pipeline(body, res);
     }
   } catch (err: any) {
     logger.error({ err }, "my-recording stream failed");
-    if (!res.headersSent) res.status(500).json({ error: err?.message ?? "Stream failed" });
+    if (!res.headersSent && !res.destroyed) {
+      const status = careerRecordingErrorStatus(err);
+      res.status(status).json({
+        error: status === 404
+          ? "Recording not found or not yet uploaded"
+          : status === 503
+            ? "Recording storage is temporarily unavailable"
+            : "Failed to load recording",
+      });
+    } else if (!res.destroyed) {
+      res.destroy();
+    }
   }
 });
 

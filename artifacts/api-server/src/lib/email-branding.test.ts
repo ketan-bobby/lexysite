@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import MailComposer from "nodemailer/lib/mail-composer/index.js";
+import MailComposer from "nodemailer/lib/mail-composer";
 import { brandEmailHtml, withLexyLogo, LEXY_LOGO_CONTENT_ID } from "./email-branding";
 
 test("adds one Lexy header and preserves hiring-company copy and exact action links", () => {

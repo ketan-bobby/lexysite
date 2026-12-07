@@ -15,6 +15,7 @@
  */
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import multer from "multer";
+import { boundedMulter } from "../lib/bounded-multer";
 import { createRequire } from "node:module";
 import mammoth from "mammoth";
 import { logger } from "../lib/logger.js";
@@ -23,7 +24,7 @@ import { resolveUser } from "../middlewares/resolveUser";
 const _require = createRequire(import.meta.url);
 const pdfParse: (buf: Buffer) => Promise<{ text: string }> = _require("pdf-parse");
 
-const upload = multer({
+const upload = boundedMulter({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024 },
 });

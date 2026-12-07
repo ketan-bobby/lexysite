@@ -18,6 +18,7 @@
  */
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import multer from "multer";
+import { boundedMulter } from "../lib/bounded-multer";
 import { createRequire } from "node:module";
 import mammoth from "mammoth";
 import { db } from "@workspace/db";
@@ -53,7 +54,7 @@ const docTypeValues = [
   "other",
 ] as const;
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+const upload = boundedMulter({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
 function uploadSingle(req: Request, res: Response, next: NextFunction) {
   upload.single("file")(req, res, (err: any) => {

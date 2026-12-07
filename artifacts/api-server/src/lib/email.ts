@@ -272,8 +272,10 @@ export async function sendEmail(
       /* Attachments require a raw MIME message — the SES Simple content API
          cannot carry them. Build the MIME with nodemailer's MailComposer and
          hand SES the raw bytes via Content.Raw. */
-      const { default: MailComposer } = await import("nodemailer/lib/mail-composer/index.js");
+      const { default: MailComposer } = await import("nodemailer/lib/mail-composer");
       const composer = new MailComposer({
+        disableFileAccess: true,
+        disableUrlAccess: true,
         from,
         to,
         subject,

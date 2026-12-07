@@ -1,4 +1,5 @@
 import multer from "multer";
+import { boundedMulter } from "./bounded-multer";
 import type { Request } from "express";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, open, rm } from "node:fs/promises";
@@ -44,7 +45,7 @@ const storage: multer.StorageEngine = {
   },
 };
 
-export const meetingUpload = multer({
+export const meetingUpload = boundedMulter({
   storage,
   // Busboy flags a limit when it reaches the threshold, not only above it.
   // Receive one sentinel byte, then enforce the inclusive bound before saving.

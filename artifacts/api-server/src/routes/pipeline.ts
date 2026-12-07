@@ -55,7 +55,7 @@ import { logCandidateEvent, actorTypeFromRole } from "../lib/candidate-event-log
 import { DEFAULT_PIPELINE_AGENTS } from "../lib/pipeline-defaults.js";
 
 const UpdatePipelineBody = z.object({
-  agents: z.array(z.record(z.unknown())).optional(),
+  agents: z.array(z.record(z.string(), z.unknown())).optional(),
   autoRun: z.boolean().optional(),
 }).passthrough();
 

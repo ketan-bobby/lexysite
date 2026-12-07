@@ -82,10 +82,7 @@ const SimulateBody = z.object({
   simulated: z.boolean().optional(),
 });
 
-// Cast note: validate() is typed against zod v3's ZodTypeAny while route
-// schemas use zod/v4 — runtime-compatible (validate only calls safeParse),
-// but the nominal types differ. Cast at the boundary like other callers.
-router.post("/agent-runs/simulate", validate({ body: SimulateBody as never }), async (req, res) => {
+router.post("/agent-runs/simulate", validate({ body: SimulateBody }), async (req, res) => {
   const user = await resolveCaller(req);
   if (!user) {
     res.status(401).json({ error: "Unauthorized" });

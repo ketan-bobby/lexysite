@@ -15,7 +15,7 @@ const scenarios = [
         e.value = "";
         e.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      await f.page.click(tid("input-evidence-reference"), { clickCount: 3 });
+      await f.page.click(tid("input-evidence-reference"), { count: 3 });
       await f.page.keyboard.press("Backspace");
       await f.page.type(tid("input-evidence-reference"), "CASE-123");
       await f.page.click(tid("button-record-review"));

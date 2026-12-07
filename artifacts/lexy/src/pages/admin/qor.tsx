@@ -171,8 +171,8 @@ function QorOperationsInbox({ identity, allowed }: { identity: string; allowed: 
           <Button
             variant="outline"
             size="sm"
-            onClick={() => list.refetch()}
-            disabled={list.isFetching}
+            onClick={() => !authBlocked && list.refetch()}
+            disabled={authBlocked || list.isFetching}
             data-testid="button-reload-inbox"
           >
             <RefreshCw
