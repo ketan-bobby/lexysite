@@ -23,8 +23,11 @@
  * ─── Route ───────────────────────────────────────────────────────────────────
  *   /recruiter/interviews/:id
  */
-import { useState, useEffect, useRef } from "react";
-import { InterviewSavedRecordings } from "@/components/interview-recording-segments";
+import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  InterviewSavedRecordings,
+  type SavedRecordingsStatus,
+} from "@/components/interview-recording-segments";
 import { InterviewCaptureDiagnostics } from "@/components/interview-capture-diagnostics";
 import { authHeaders } from "@/lib/api";
 import { downloadRecording } from "@/lib/recording-download";
@@ -217,6 +220,14 @@ export default function InterviewDetail() {
   const [streamFailed, setStreamFailed] = useState(false);
   const [videoLoading, setVideoLoading] = useState(false);
   const [recordingDownloading, setRecordingDownloading] = useState(false);
+  const [savedSegmentsStatus, setSavedSegmentsStatus] = useState<SavedRecordingsStatus>({
+    count: 0,
+    loading: false,
+    error: false,
+  });
+  const handleSavedSegmentsStatus = useCallback((status: SavedRecordingsStatus) => {
+    setSavedSegmentsStatus(status);
+  }, []);
   /* Guards the recording fetch against duplicate/self-cancelled runs. */
   const videoFetchRef = useRef<string | null>(null);
   const { toast } = useToast();
@@ -912,87 +923,111 @@ export default function InterviewDetail() {
         </TabsContent>
 
         <TabsContent value="recording" className="space-y-4">
-          <InterviewSavedRecordings interviewId={interviewId} />
-          {interview.recordingUrl && !videoError ? (
-            <>
-              <div className="flex items-center gap-2 p-3 bg-cyan-500/5 border border-cyan-500/20 rounded-xl">
-                <Video className="w-4 h-4 text-cyan-400" />
-                <span className="text-xs font-semibold text-cyan-400">Session Recording</span>
-                <span className="text-xs text-muted-foreground">· Webcam recording captured during the AI interview</span>
-              </div>
-              <Card className="border-border/60 overflow-hidden">
-                <CardContent className="p-0">
-                  {videoBlobUrl ? (
-                    <video
-                      controls
-                      className="w-full max-h-[540px] bg-black"
-                      src={videoBlobUrl}
-                      onError={() => {
-                        if (!videoIsBlob && !streamFailed) {
-                          /* Signed S3 URL unreachable (e.g. private endpoint) —
-                           * retry via the authed blob-download fallback. */
-                          setStreamFailed(true);
-                          setVideoBlobUrl(null);
-                        } else {
-                          setVideoError(true);
-                        }
-                      }}
-                    />
+          {(() => {
+            const hasFinalRecording = Boolean(interview.recordingUrl && !videoError);
+            const finalRecordingBlock = (
+              <>
+                <div className="flex items-center gap-2 p-3 bg-cyan-500/5 border border-cyan-500/20 rounded-xl">
+                  <Video className="w-4 h-4 text-cyan-400" />
+                  <span className="text-xs font-semibold text-cyan-400">Session Recording</span>
+                  <span className="text-xs text-muted-foreground">· Webcam recording captured during the AI interview</span>
+                </div>
+                <Card className="border-border/60 overflow-hidden">
+                  <CardContent className="p-0">
+                    {videoBlobUrl ? (
+                      <video
+                        controls
+                        className="w-full max-h-[540px] bg-black"
+                        src={videoBlobUrl}
+                        onError={() => {
+                          if (!videoIsBlob && !streamFailed) {
+                            /* Signed S3 URL unreachable (e.g. private endpoint) —
+                             * retry via the authed blob-download fallback. */
+                            setStreamFailed(true);
+                            setVideoBlobUrl(null);
+                          } else {
+                            setVideoError(true);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <div className="flex items-center justify-center h-[320px] bg-black/60 gap-2 text-sm text-muted-foreground">
+                        <Loader2 className="w-4 h-4 animate-spin" /> Loading recording…
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+                <div className="flex items-center justify-end gap-3">
+                  <Button
+                    variant="outline"
+                    className="gap-2 text-sm"
+                    disabled={recordingDownloading}
+                    onClick={async () => {
+                      if (!interview.recordingUrl || recordingDownloading) return;
+                      setRecordingDownloading(true);
+                      try {
+                        await downloadRecording(
+                          `${BASE}/api/storage${interview.recordingUrl}`,
+                          interviewId,
+                          authHeaders(),
+                        );
+                      } catch {
+                        toast({
+                          title: "Could not download recording",
+                          description: "Please try again. If this continues, reload the page.",
+                          variant: "destructive",
+                        });
+                      } finally {
+                        setRecordingDownloading(false);
+                      }
+                    }}
+                  >
+                    {recordingDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                    {recordingDownloading ? "Downloading…" : "Download Recording"}
+                  </Button>
+                </div>
+              </>
+            );
+
+            return (
+              <>
+                <InterviewSavedRecordings
+                  interviewId={interviewId}
+                  hasFinalRecording={hasFinalRecording}
+                  onStatusChange={handleSavedSegmentsStatus}
+                />
+                {hasFinalRecording ? (
+                  savedSegmentsStatus.count > 1 ? (
+                    <details className="rounded-xl border border-border/60 bg-card/40 p-3 space-y-3">
+                      <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">
+                        Final session upload (last resumed portion)
+                      </summary>
+                      <div className="pt-3 space-y-4">{finalRecordingBlock}</div>
+                    </details>
                   ) : (
-                    <div className="flex items-center justify-center h-[320px] bg-black/60 gap-2 text-sm text-muted-foreground">
-                      <Loader2 className="w-4 h-4 animate-spin" /> Loading recording…
+                    finalRecordingBlock
+                  )
+                ) : savedSegmentsStatus.count === 0 && !savedSegmentsStatus.loading ? (
+                  <div className="flex flex-col items-center justify-center py-20 gap-4">
+                    <div className="w-16 h-16 rounded-2xl bg-muted/50 flex items-center justify-center">
+                      <Video className="w-8 h-8 text-muted-foreground" />
                     </div>
-                  )}
-                </CardContent>
-              </Card>
-              <div className="flex items-center justify-end gap-3">
-                <Button
-                  variant="outline"
-                  className="gap-2 text-sm"
-                  disabled={recordingDownloading}
-                  onClick={async () => {
-                    if (!interview.recordingUrl || recordingDownloading) return;
-                    setRecordingDownloading(true);
-                    try {
-                      await downloadRecording(
-                        `${BASE}/api/storage${interview.recordingUrl}`,
-                        interviewId,
-                        authHeaders(),
-                      );
-                    } catch {
-                      toast({
-                        title: "Could not download recording",
-                        description: "Please try again. If this continues, reload the page.",
-                        variant: "destructive",
-                      });
-                    } finally {
-                      setRecordingDownloading(false);
-                    }
-                  }}
-                >
-                  {recordingDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                  {recordingDownloading ? "Downloading…" : "Download Recording"}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-col items-center justify-center py-20 gap-4">
-              <div className="w-16 h-16 rounded-2xl bg-muted/50 flex items-center justify-center">
-                <Video className="w-8 h-8 text-muted-foreground" />
-              </div>
-              <div className="text-center space-y-1">
-                <p className="font-semibold text-muted-foreground">
-                  {videoError ? "Recording file not found" : "No recording available"}
-                </p>
-                <p className="text-xs text-muted-foreground/60 max-w-xs mx-auto">
-                  {videoError
-                    ? "The recording was captured but the file could not be retrieved from storage. The transcript and AI evaluation are still available above."
-                    : "Recordings are captured when the candidate completes the interview in the AI interview room."
-                  }
-                </p>
-              </div>
-            </div>
-          )}
+                    <div className="text-center space-y-1">
+                      <p className="font-semibold text-muted-foreground">
+                        {videoError ? "Recording file not found" : "No recording available"}
+                      </p>
+                      <p className="text-xs text-muted-foreground/60 max-w-xs mx-auto">
+                        {videoError
+                          ? "The recording was captured but the file could not be retrieved from storage. The transcript and AI evaluation are still available above."
+                          : "Recordings are captured when the candidate completes the interview in the AI interview room."
+                        }
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            );
+          })()}
         </TabsContent>
       </Tabs>
     </AppLayout>
