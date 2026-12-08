@@ -28,10 +28,10 @@
  *  All protected pages/components  Via `const { user } = useAuth()`
  */
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { User } from "@workspace/api-client-react";
-import { authHeaders, endSession } from "@/lib/api";
+import { authHeaders, endSession, registerSessionClearedHandler } from "@/lib/api";
 import { toast } from "@workspace/react-hooks/use-toast";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -80,6 +80,75 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
 
+  const wasAuthenticatedRef = useRef<boolean>(!!localUser);
+
+  useEffect(() => {
+    registerSessionClearedHandler(() => {
+      setLocalUser(null);
+      queryClient.clear();
+    });
+    return () => registerSessionClearedHandler(null);
+  }, [queryClient]);
+
+  // Guard against browser Back/Forward cache (bfcache) and history navigation
+  // exposing protected recruiter or candidate views after sign-out.
+  useEffect(() => {
+    const loginPath = import.meta.env.BASE_URL + "login";
+    const clearAndRedirectIfSignedOut = () => {
+      if (!wasAuthenticatedRef.current && !queryClient.getQueryData(["auth/me"])) {
+        return false;
+      }
+      let savedUser: string | null = null;
+      try {
+        savedUser = localStorage.getItem("user");
+      } catch {
+        savedUser = null;
+      }
+      if (!savedUser) {
+        setLocalUser(null);
+        queryClient.clear();
+        if (window.location.pathname !== loginPath) {
+          window.location.replace(loginPath);
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      if (clearAndRedirectIfSignedOut()) return;
+      if (wasAuthenticatedRef.current || queryClient.getQueryData(["auth/me"])) {
+        // Restored from bfcache while a cached user exists: re-verify with the
+        // server immediately so a server-revoked session cannot linger.
+        void queryClient.invalidateQueries({ queryKey: ["auth/me"] });
+      }
+    };
+
+    const onPopState = () => {
+      if (!wasAuthenticatedRef.current && !queryClient.getQueryData(["auth/me"])) {
+        return;
+      }
+      let savedUser: string | null = null;
+      try {
+        savedUser = localStorage.getItem("user");
+      } catch {
+        savedUser = null;
+      }
+      if (!savedUser) {
+        setLocalUser(null);
+        queryClient.removeQueries({ queryKey: ["auth/me"] });
+      }
+    };
+
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, [queryClient]);
+
   // Server-truth session check. The httpOnly cookie is invisible to JS, so
   // this always runs once on mount: a logged-out visitor gets one clean 401
   // (retry: false — no loop) and stays logged out; a cookie-holder gets the
@@ -108,6 +177,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // last visit). Before it answers, the cache gives an instant paint.
   const user = isFetched ? (serverUser ?? null) : (serverUser || localUser);
   const isAuthenticated = !!user;
+  useEffect(() => {
+    if (isAuthenticated) wasAuthenticatedRef.current = true;
+  }, [isAuthenticated]);
 
   const login = (newUser: User, devToken?: string) => {
     setLocalUser(newUser);

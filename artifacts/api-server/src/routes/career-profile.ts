@@ -52,7 +52,7 @@ import { chatCompletionWithAI, resolveLangMeta } from "../lib/ai";
 import { synthesizeInterviewSpeech, type InterviewVoice } from "../lib/interview-speech";
 import { transcribeAudio } from "../lib/transcribe";
 import { admit } from "../lib/admission";
-import { getRecordingUploadUrl, getRecordingPlaybackUrl, isS3Configured, streamRecordingParts } from "../lib/s3Recording";
+import { getRecordingUploadUrl, getRecordingPlaybackUrl, isS3Configured, listRecordingParts, streamRecordingParts } from "../lib/s3Recording";
 import { ObjectStorageService, s3Client } from "../lib/objectStorage";
 import { careerRecordingObjectKey, careerRecordingErrorStatus } from "../lib/career-recording-playback";
 import { pipeline } from "node:stream/promises";
@@ -3779,6 +3779,34 @@ router.post("/portal/career-interview/recording-upload-url", validate({ body: Re
   }
 });
 
+/* ── POST /api/portal/career-interview/start-recording ──────────────────── */
+// Mints a server-owned recording session UUID and binds it to the candidate's
+// career profile so subsequent chunk uploads to /storage/uploads/recording/part
+// pass the session ownership gate without needing an interview_sessions row.
+router.post("/portal/career-interview/start-recording", async (req: any, res) => {
+  try {
+    const candidateId = await getCandidateId(req);
+    if (!candidateId) return res.status(401).json({ error: "Unauthorized" });
+
+    const recordingSessionId = crypto.randomUUID();
+    const pendingStatus = `recording:${recordingSessionId}`;
+
+    await db
+      .insert(candidateCareerProfilesTable)
+      .values({ candidateId, recordingStatus: pendingStatus })
+      .onConflictDoUpdate({
+        target: candidateCareerProfilesTable.candidateId,
+        set: { recordingStatus: pendingStatus, updatedAt: new Date() },
+      });
+
+    logger.info({ candidateId, recordingSessionId }, "Career interview recording session started");
+    return res.json({ ok: true, recordingSessionId });
+  } catch (err: any) {
+    logger.error({ err }, "start-recording failed");
+    return res.status(500).json({ error: "Failed to start recording session" });
+  }
+});
+
 /* ── POST /api/portal/career-interview/save-recording ───────────────────── */
 // Saves the recording object path and duration to the candidate's career profile.
 router.post("/portal/career-interview/save-recording", validate({ body: SaveRecordingBody }), async (req: any, res) => {
@@ -3823,6 +3851,41 @@ router.post("/portal/career-interview/save-recording", validate({ body: SaveReco
       || (recordingSessionId ? `/recordings/${recordingSessionId}/` : null);
 
     if (!resolvedUrl) return res.status(400).json({ error: "objectPath or recordingSessionId required" });
+
+    if (!objectPath && recordingSessionId) {
+      const [existing] = await db
+        .select({
+          recordingUrl: candidateCareerProfilesTable.recordingUrl,
+          recordingStatus: candidateCareerProfilesTable.recordingStatus,
+        })
+        .from(candidateCareerProfilesTable)
+        .where(eq(candidateCareerProfilesTable.candidateId, candidateId))
+        .limit(1);
+      const expectedStatus = `recording:${recordingSessionId}`;
+      const expectedFolder = `/recordings/${recordingSessionId}/`;
+      const expectedFolderNoSlash = `/recordings/${recordingSessionId}`;
+      const ownsSession =
+        existing?.recordingStatus === expectedStatus ||
+        existing?.recordingUrl === expectedFolder ||
+        existing?.recordingUrl === expectedFolderNoSlash;
+      if (!ownsSession) {
+        return res.status(404).json({ error: "Recording session not found" });
+      }
+      if (isS3Configured()) {
+        const privatePrefix = new ObjectStorageService().getPrivatePrefix();
+        const parts = await listRecordingParts(recordingSessionId, privatePrefix);
+        if (parts.length === 0) {
+          if (existing?.recordingStatus === expectedStatus) {
+            await db
+              .update(candidateCareerProfilesTable)
+              .set({ recordingStatus: null, updatedAt: new Date() })
+              .where(eq(candidateCareerProfilesTable.candidateId, candidateId));
+          }
+          logger.warn({ candidateId, recordingSessionId }, "save-recording rejected: zero parts in S3");
+          return res.status(404).json({ error: "No recording parts were uploaded" });
+        }
+      }
+    }
 
     // Use upsert so the recording URL is persisted regardless of whether
     // the career profile row exists yet.  The /complete endpoint fires an
@@ -3887,7 +3950,8 @@ router.get("/portal/career-interview/my-recording", async (req: any, res: any) =
     const folderMatch = profile.recordingUrl.match(/\/recordings\/([0-9a-f-]{36})\/?$/i);
     if (folderMatch) {
       const sessionId = folderMatch[1];
-      await streamRecordingParts(sessionId, res);
+      const privatePrefix = new ObjectStorageService().getPrivatePrefix();
+      await streamRecordingParts(sessionId, res, privatePrefix);
       res.end();
     } else {
       /* Legacy single-object */

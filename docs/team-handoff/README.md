@@ -1,6 +1,56 @@
 # Lexy documentation and IT acceptance pack
 
-**Latest development release check — November 25:** read
+## Current engineering status — December 4
+
+Read [the current integrated release report](../qa/integrated-release-verification-2026-12-04.md)
+for the four release gates, completed checks, scoped corrections and the one
+blocked scheduling database check. The team pack below remains the human
+acceptance starting point; automated checks are not production approval.
+
+For current package-security status, read
+[the dependency security closure report](../qa/dependency-security-closure-2026-12-04.md).
+The fresh dependency audit reports **zero critical, high, moderate or low
+findings**. It includes 132 passing focused tests, tool/build checks and the
+remaining IT acceptance boundaries. This is not production approval.
+
+The subsequent [compatible build-tool patch](../qa/build-tool-security-patch-2026-12-04.md)
+reduced dependency matches from **144 to 43**, with runtime dependency versions
+unchanged during that first batch.
+
+The [compatible production-dependency patch](../qa/compatible-dependency-security-patch-2026-12-04.md)
+closed **all six targeted high findings**, reducing matches from **43 to 25**.
+
+The [Microsoft SDK security upgrade](../qa/microsoft-sdk-security-upgrade-2026-12-04.md)
+then reduced the historical count to 24; the closure report above clears those
+remaining findings. The Microsoft report's **real sign-in/Graph consent
+acceptance checklist for IT still applies**.
+
+## Current team test pack — Core Lexy + QOR
+
+The release-focused pack is generated with:
+
+```sh
+python3 docs/team-handoff/build-release-test-pack.py
+node docs/team-handoff/render-release-test-pack.mjs
+```
+
+Outputs are under `generated-artifacts/lexy-release-test-pack/`: an editable
+Excel tracker, portable CSV, searchable self-contained HTML, printable PDF,
+synthetic QOR request and source manifest. The workbook includes **279 unexecuted
+cases**: 128 core, 55 engineering-assurance and 96 optional/conditional cases.
+Start with the 20-case First Pass, then assign applicable deeper coverage.
+These are test scenarios, not new project tasks.
+
+This pack takes precedence over the older generated manual test library for
+release scope, tenant-admin work-order self-approval, QOR operations and
+candidate opportunity publication expectations. It does not supersede valid
+historical evidence or claim to have rerun application tests. Select the actual
+build and environment before execution. No credentials or candidate data are
+included; provider contact must use a sink or separately approved sandbox.
+
+The dated reports below remain historical evidence, not current run status.
+
+**Historical development release check — November 25:** read
 [the release-check report](../qa/release-check-2026-11-25.md).
 The consolidated invocation passed **68/69 checks**; its only failure was a
 Google panel fixture setup timeout. That exact scenario passed unchanged on a
@@ -8,10 +58,11 @@ focused rerun. The original run remains failed, not relabelled 69/69. API and
 frontend tests, types, build/security guards, lint and formatting passed.
 This is evidence for controlled team acceptance, not production approval.
 
-**Current acceptance checklist:** use
+**Historical acceptance archive:** see
 [the remaining team acceptance checklist](remaining-acceptance-2026-11-14.md)
 and its [editable execution sheet](remaining-acceptance-2026-11-14.csv).
-They separate 18 unexecuted team checks from two unfinished implementation items.
+At that date they separated 18 unexecuted team checks from two unfinished
+implementation items; they are not the current release workload.
 Use [the consolidated development report](../qa/consolidated-development-acceptance-2026-11-14.md)
 for the dated broader run status, not proof of live acceptance.
 

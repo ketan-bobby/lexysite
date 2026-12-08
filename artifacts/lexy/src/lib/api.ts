@@ -69,6 +69,15 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
  * the session-end flow; the redirect is a full page navigation anyway.
  */
 let sessionEnding = false;
+let sessionClearedHandler: (() => void) | null = null;
+
+/**
+ * Registers an optional in-memory cleanup hook (used by AuthProvider to clear
+ * React Query cache and local auth state immediately before navigation).
+ */
+export function registerSessionClearedHandler(handler: (() => void) | null): void {
+  sessionClearedHandler = handler;
+}
 
 /**
  * Shared session-end flow — the single place that tears a session down.
@@ -111,10 +120,15 @@ export async function endSession(requireRevocation = false): Promise<void> {
   } catch {
     /* storage unavailable (private mode) — still redirect */
   }
+  try {
+    sessionClearedHandler?.();
+  } catch {
+    /* never block logout navigation */
+  }
   {
       const loginPath = import.meta.env.BASE_URL + "login";
       if (window.location.pathname !== loginPath) {
-        window.location.href = loginPath;
+        window.location.replace(loginPath);
       } else {
         // Already on the login page — nothing to do; allow future calls.
         sessionEnding = false;

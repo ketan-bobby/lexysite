@@ -222,10 +222,27 @@ app.use("/api", router);
  * If not set, static serving is skipped (dev mode uses the Vite dev server). */
 const frontendDist = process.env.FRONTEND_DIST_PATH;
 if (frontendDist && fs.existsSync(frontendDist)) {
-  app.use(express.static(frontendDist));
+  const setNoStoreHtmlHeaders = (res: Response) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+  };
 
-  /* SPA fallback — all non-API routes serve index.html */
+  app.use(
+    express.static(frontendDist, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith(".html")) {
+          setNoStoreHtmlHeaders(res);
+        }
+      },
+    }),
+  );
+
+  /* SPA fallback — all non-API routes serve index.html without caching so
+   * browsers do not restore authenticated views from HTTP cache or bfcache
+   * after sign-out. */
   app.get("*", (_req: Request, res: Response) => {
+    setNoStoreHtmlHeaders(res);
     res.sendFile(path.join(frontendDist, "index.html"));
   });
 

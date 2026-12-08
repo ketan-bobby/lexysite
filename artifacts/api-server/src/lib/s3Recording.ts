@@ -150,10 +150,11 @@ export async function listRecordingParts(
 export async function streamRecordingParts(
   sessionId: string,
   out: NodeJS.WritableStream,
+  privatePrefix?: string,
 ): Promise<void> {
   if (!S3_BUCKET) throw new Error("AWS_S3_BUCKET is not set.");
   const client  = getS3Client();
-  const parts   = await listRecordingParts(sessionId);
+  const parts   = await listRecordingParts(sessionId, privatePrefix);
   if (parts.length === 0) throw new Error("No recording parts found.");
 
   const { Readable } = await import("stream");

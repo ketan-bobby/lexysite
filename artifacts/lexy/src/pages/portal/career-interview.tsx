@@ -311,6 +311,7 @@ export default function CareerInterview() {
   const isProcessingRef       = useRef(false);
   const recordingSessionIdRef = useRef<string>("");
   const partNumberRef         = useRef<number>(0);
+  const uploadedPartsRef      = useRef<number>(0);
   /* Promise chain — keeps chunk uploads sequential without blocking the UI */
   const uploadQueueRef        = useRef<Promise<void>>(Promise.resolve());
   const recordingStartRef     = useRef<number>(0);
@@ -481,9 +482,39 @@ export default function CareerInterview() {
         ]);
       }
 
-      const sessionId = crypto.randomUUID();
+      /* Mint a server-owned recordingSessionId bound to this candidate's career
+         profile BEFORE uploading chunks so /storage/uploads/recording/part
+         verifies ownership instead of rejecting a client-only UUID with 404. */
+      const startRes = await apiFetch(`${apiBase}/portal/career-interview/start-recording`, {
+        method: "POST",
+      });
+      if (!startRes.ok) {
+        displayStream.getTracks().forEach((t: MediaStreamTrack) => t.stop());
+        micStream?.getTracks().forEach(t => t.stop());
+        audioCtxRef.current?.close().catch(() => {});
+        audioCtxRef.current = null;
+        recordingDestRef.current = null;
+        setScreenError("Could not start interview recording. Please try again.");
+        console.error(`[screen-rec] start-recording failed (${startRes.status})`);
+        return;
+      }
+      const startData = await startRes.json().catch(() => ({}));
+      const sessionId = typeof startData?.recordingSessionId === "string"
+        ? startData.recordingSessionId
+        : "";
+      if (!sessionId) {
+        displayStream.getTracks().forEach((t: MediaStreamTrack) => t.stop());
+        micStream?.getTracks().forEach(t => t.stop());
+        audioCtxRef.current?.close().catch(() => {});
+        audioCtxRef.current = null;
+        recordingDestRef.current = null;
+        setScreenError("Could not initialize interview recording session.");
+        return;
+      }
+
       recordingSessionIdRef.current = sessionId;
       partNumberRef.current = 0;
+      uploadedPartsRef.current = 0;
       uploadQueueRef.current = Promise.resolve();
       recordingStartRef.current = Date.now();
       setUploadedParts(0);
@@ -521,7 +552,8 @@ export default function CareerInterview() {
             if (!res.ok) {
               console.error(`[screen-rec] part ${partNum} upload failed (${res.status})`);
             } else {
-              setUploadedParts(partNum);
+              uploadedPartsRef.current += 1;
+              setUploadedParts(uploadedPartsRef.current);
               console.info(`[screen-rec] part ${partNum} saved (${Math.round(blob.size / 1024)} KB)`);
             }
           } catch (err) {
@@ -582,13 +614,21 @@ export default function CareerInterview() {
 
     try {
       const durationSec = Math.round((Date.now() - startTime) / 1000);
-      await apiFetch(`${apiBase}/portal/career-interview/save-recording`, {
+      if (durationSec >= 10 && uploadedPartsRef.current === 0) {
+        console.error(`[screen-rec] session ${sessionId} had 0 uploaded parts — skipping save-recording`);
+        return;
+      }
+      const saveRes = await apiFetch(`${apiBase}/portal/career-interview/save-recording`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ recordingSessionId: sessionId, durationSec }),
       });
+      if (!saveRes.ok) {
+        console.error(`[screen-rec] Failed to save recording metadata (${saveRes.status})`);
+        return;
+      }
       setRecordingSaved(true);
-      console.info(`[screen-rec] session ${sessionId} saved (${partNumberRef.current} parts, ${durationSec}s)`);
+      console.info(`[screen-rec] session ${sessionId} saved (${uploadedPartsRef.current} parts, ${durationSec}s)`);
     } catch (err) {
       console.error("[screen-rec] Failed to save recording metadata:", err);
     }
@@ -624,6 +664,7 @@ export default function CareerInterview() {
       const durationSec = recordingStartRef.current
         ? Math.round((Date.now() - recordingStartRef.current) / 1000)
         : 0;
+      if (durationSec >= 10 && uploadedPartsRef.current === 0) return;
       try {
         apiFetch(`${apiBase}/portal/career-interview/save-recording`, {
           method: "POST",

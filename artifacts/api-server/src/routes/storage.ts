@@ -165,7 +165,36 @@ async function isCallerAuthorizedForSession(
     .from(interviewSessionsTable)
     .where(eq(interviewSessionsTable.id, sessionId))
     .limit(1);
-  if (!session) return false;
+  if (!session) {
+    /* Career baseline interviews do not create an interview_sessions row;
+       they mint a server-owned recordingSessionId via
+       POST /api/portal/career-interview/start-recording stored on the
+       candidate's own career profile. Authorize strictly by candidates.user_id
+       FK — never by email, tenant membership, or platform_admin fallback. */
+    classBRead(CLASS_B_READ_EXEMPTION.CANDIDATE_SELF_OWNED);
+    const candidateRows = await db
+      .select({ id: candidatesTable.id })
+      .from(candidatesTable)
+      .where(eq(candidatesTable.userId, callerId));
+    const candidateIds = candidateRows.map((row) => row.id);
+    if (candidateIds.length === 0) return false;
+    const profiles = await db
+      .select({
+        recordingStatus: candidateCareerProfilesTable.recordingStatus,
+        recordingUrl: candidateCareerProfilesTable.recordingUrl,
+      })
+      .from(candidateCareerProfilesTable)
+      .where(inArray(candidateCareerProfilesTable.candidateId, candidateIds));
+    const expectedStatus = `recording:${sessionId}`;
+    const expectedFolder = `/recordings/${sessionId}/`;
+    const expectedFolderNoSlash = `/recordings/${sessionId}`;
+    return profiles.some(
+      (profile) =>
+        profile.recordingStatus === expectedStatus ||
+        profile.recordingUrl === expectedFolder ||
+        profile.recordingUrl === expectedFolderNoSlash,
+    );
+  }
   const [callerUser] = await controlDb
     .select()
     .from(usersTable)
@@ -881,39 +910,53 @@ router.post(
         "Screen recording part saved",
       );
 
-      /* On the FIRST successfully-uploaded chunk, write the recording pointer
-       * to the candidate's career profile. This makes the footage findable even
-       * if the candidate abruptly closes the tab before the end-of-interview
-       * save-recording call runs. Because the pointer only appears once part 1
-       * (~10s of footage) exists, recordings shorter than the minimum length
-       * never surface — short/abandoned attempts are handled separately.
-       * Best-effort: never fail the upload if the pointer write errors. */
-      if (partNumber === 1) {
-        try {
-          const candidateId = await resolveCandidateId(req);
-          if (candidateId) {
+      /* On the first successfully-uploaded chunk (or while this session is
+       * still in its pending `recording:<sessionId>` state, e.g. if part 1
+       * had a transient drop and part 2 landed first), write the recording
+       * pointer to the candidate's career profile. This makes the footage
+       * findable even if the candidate abruptly closes the tab before the
+       * end-of-interview save-recording call runs. Best-effort: never fail the
+       * upload if the pointer write errors. */
+      try {
+        const candidateId = await resolveCandidateId(req);
+        if (candidateId) {
+          classBRead(CLASS_B_READ_EXEMPTION.CANDIDATE_SELF_OWNED);
+          const [existing] = await db
+            .select({
+              recordingStatus: candidateCareerProfilesTable.recordingStatus,
+              recordingUrl: candidateCareerProfilesTable.recordingUrl,
+            })
+            .from(candidateCareerProfilesTable)
+            .where(eq(candidateCareerProfilesTable.candidateId, candidateId))
+            .limit(1);
+          const expectedFolder = `/recordings/${sessionId}/`;
+          const isPendingThisSession = existing?.recordingStatus === `recording:${sessionId}`;
+          if (
+            (partNumber === 1 && existing?.recordingUrl !== expectedFolder) ||
+            isPendingThisSession
+          ) {
             await db
               .insert(candidateCareerProfilesTable)
               .values({
                 candidateId,
-                recordingUrl: `/recordings/${sessionId}/`,
+                recordingUrl: expectedFolder,
                 recordingStatus: null,
               })
               .onConflictDoUpdate({
                 target: candidateCareerProfilesTable.candidateId,
                 set: {
-                  recordingUrl: `/recordings/${sessionId}/`,
+                  recordingUrl: expectedFolder,
                   recordingStatus: null,
                   updatedAt: new Date(),
                 },
               });
           }
-        } catch (ptrErr: any) {
-          req.log.warn(
-            { err: ptrErr?.message, sessionId },
-            "Failed to write recording pointer on first chunk (non-fatal)",
-          );
         }
+      } catch (ptrErr: any) {
+        req.log.warn(
+          { err: ptrErr?.message, sessionId },
+          "Failed to write recording pointer on chunk upload (non-fatal)",
+        );
       }
 
       res.json({ ok: true, objectPath, partNumber, sessionId });
