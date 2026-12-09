@@ -445,6 +445,18 @@ export function AppLayout({ children, style }: { children: React.ReactNode; styl
   const unreadNotifications = !notificationCountError && Number.isInteger(notificationCount?.count)
     ? Math.max(0, notificationCount!.count) : 0;
 
+  const { data: candidateNotifications, isError: candidateNotifError } = useQuery<Array<{ isRead?: boolean; is_read?: boolean }>>({
+    queryKey: ["candidate-notification-count", user?.id],
+    queryFn: () => layoutApiFetch("/portal/notifications"),
+    enabled: !!user && user.role === "candidate",
+    refetchInterval: 30_000,
+    staleTime: 5_000,
+  });
+  const candidateUnreadNotifications =
+    !candidateNotifError && Array.isArray(candidateNotifications)
+      ? candidateNotifications.filter((n) => !(n?.isRead ?? n?.is_read)).length
+      : 0;
+
   /* Poll the AI agent status every 10 seconds to update the status pill. */
   const canLoadAgentStatus = !isLoading && !!user && canReadAgentStatus(user.role);
   const { data: agentData, isError: agentStatusError } = useQuery<any>({
@@ -602,10 +614,20 @@ export function AppLayout({ children, style }: { children: React.ReactNode; styl
 
           <div className="flex items-center gap-3">
             <ThemeToggle />
-            {/* Notification bell — dot always shown (badge count from server) */}
-            <Button variant="ghost" size="icon" aria-label="Notifications" className="relative hover-elevate text-muted-foreground" onClick={() => navigate(isCandidate ? "/portal/notifications" : "/notifications")}>
+            {/* Candidate notification bell — real unread count, no fabricated activity dot. */}
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`Notifications${candidateUnreadNotifications ? `, ${candidateUnreadNotifications} unread` : ""}`}
+              className="relative hover-elevate text-muted-foreground"
+              onClick={() => navigate(isCandidate ? "/portal/notifications" : "/notifications")}
+            >
               <Bell className="w-5 h-5" />
-              <span className="absolute top-1 right-1 w-2 h-2 bg-primary rounded-full shadow-[0_0_6px_2px] shadow-primary/50" />
+              {candidateUnreadNotifications > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 bg-primary text-primary-foreground rounded-full text-[10px] leading-4 text-center">
+                  {candidateUnreadNotifications > NOTIFICATION_BADGE_MAX ? "99+" : candidateUnreadNotifications}
+                </span>
+              )}
             </Button>
 
             {/* User avatar + dropdown */}

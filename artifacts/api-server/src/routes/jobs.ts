@@ -240,26 +240,27 @@ async function generateWorkOrderNumber(tenantId: string, subClientId?: string | 
       subCode = raw.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 4).padEnd(2, "X");
     }
   }
-  const yearNeedle = `WO-${year}-`;
-  /* Derive sequence from the MAX parsed suffix instead of COUNT(*).
-   * This tolerates dirty historical values with leading junk (e.g. '",WO-...')
-   * by still extracting the trailing #### and advancing correctly. */
-  const existing = await db
+  const prefix = `WO-${year}-${clientCode}-${subCode}-`;
+  /* work_order_number is globally UNIQUE across all tenants. Query controlDb
+   * across all rows matching this exact prefix (not just tenantId) so two
+   * tenants sharing the same 4-char clientCode never collide with a 23505.
+   * Also tolerates dirty historical values with leading junk via %prefix%. */
+  const existing = await controlDb
     .select({ workOrderNumber: jobsTable.workOrderNumber })
     .from(jobsTable)
-    .where(and(eq(jobsTable.tenantId, tenantId), sql`${jobsTable.workOrderNumber} ILIKE ${`%${yearNeedle}%`}`));
+    .where(sql`${jobsTable.workOrderNumber} ILIKE ${`%${prefix}%`}`);
 
   let maxSeq = 0;
   for (const row of existing) {
     const raw = (row.workOrderNumber ?? "").trim().toUpperCase();
-    const match = raw.match(/WO-\d{4}-[A-Z0-9]+-[A-Z0-9]+-(\d{4})$/);
+    const match = raw.match(/WO-\d{4}-[A-Z0-9]+-[A-Z0-9]+-(\d+)$/);
     if (!match) continue;
     const n = Number.parseInt(match[1] ?? "0", 10);
     if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
   }
 
   const seq = (maxSeq + 1).toString().padStart(4, "0");
-  return `WO-${year}-${clientCode}-${subCode}-${seq}`;
+  return `${prefix}${seq}`;
 }
 
 /* Tenant visibility scoping (own tenant + ALL descendant tenants) is shared in
@@ -584,7 +585,7 @@ router.post("/jobs", validate({ body: CreateJobBody }), async (req, res) => {
     return;
   }
 
-  const workOrderNumber = await generateWorkOrderNumber(tenantId, subClientId);
+  let workOrderNumber = await generateWorkOrderNumber(tenantId, subClientId);
 
   // Hiring managers always own the requisition they create
   const resolvedHmId = user.role === "hiring_manager"
@@ -634,26 +635,46 @@ router.post("/jobs", validate({ body: CreateJobBody }), async (req, res) => {
     }
   }
 
-  const [job] = await db.insert(jobsTable).values({
-    tenantId,
-    subClientId: subClientId || null,
-    createdById: user?.id ?? null,
-    title, department, location, workType, employmentType, salaryMin, salaryMax, description,
-    workOrderNumber,
-    clientWorkOrderNumber: (typeof clientWorkOrderNumber === "string" && clientWorkOrderNumber.trim())
-      ? clientWorkOrderNumber.trim()
-      : null,
-    jdSource: jdSource || null,
-    jdFileName: jdFileName || null,
-    language: language || "en",
-    isConfidential: !!isConfidential,
-    internalMobility,
-    recruitingMode,
-    interviewPath,
-    assignedRecruiterId: resolvedRecruiterId,
-    assignedHiringManagerId: resolvedHmId,
-    status: initialStatus,
-  }).returning();
+  let job: typeof jobsTable.$inferSelect | undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const [inserted] = await db.insert(jobsTable).values({
+        tenantId,
+        subClientId: subClientId || null,
+        createdById: user?.id ?? null,
+        title, department, location, workType, employmentType, salaryMin, salaryMax,
+        description: description ?? "",
+        workOrderNumber,
+        clientWorkOrderNumber: (typeof clientWorkOrderNumber === "string" && clientWorkOrderNumber.trim())
+          ? clientWorkOrderNumber.trim()
+          : null,
+        jdSource: jdSource || null,
+        jdFileName: jdFileName || null,
+        language: language || "en",
+        isConfidential: !!isConfidential,
+        internalMobility,
+        recruitingMode,
+        interviewPath,
+        assignedRecruiterId: resolvedRecruiterId,
+        assignedHiringManagerId: resolvedHmId,
+        status: initialStatus,
+      }).returning();
+      job = inserted;
+      break;
+    } catch (err: any) {
+      const code = err?.code ?? err?.cause?.code;
+      const constraint = String(err?.constraint ?? err?.cause?.constraint ?? err?.message ?? "");
+      if (code === "23505" && constraint.includes("work_order_number") && attempt < 2) {
+        workOrderNumber = await generateWorkOrderNumber(tenantId, subClientId);
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!job) {
+    res.status(500).json({ error: "Failed to allocate a unique work order number" });
+    return;
+  }
 
   // Mirror the full recruiter roster into the join table so every listed
   // recruiter (not just the primary) can access this work order + its candidates.

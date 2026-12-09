@@ -7,6 +7,7 @@
  */
 
 import { useState, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { apiBase, apiFetch } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
@@ -39,6 +40,7 @@ interface Notification {
 /* ─── Page component ────────────────────────────────────────────────────── */
 
 export default function PortalNotifications() {
+  const queryClient = useQueryClient();
   const [items, setItems] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -73,11 +75,28 @@ export default function PortalNotifications() {
   const unread = items.filter(n => !n.isRead).length;
 
   function markRead(id: string) {
+    const target = items.find(n => n.id === id);
+    if (!target || target.isRead) return;
     setItems(prev => prev.map(n => n.id === id ? { ...n, isRead: true } : n));
+    apiFetch(`${apiBase}/portal/notifications/${encodeURIComponent(id)}/read`, { method: "PATCH" })
+      .then(() => {
+        queryClient.invalidateQueries({ queryKey: ["candidate-notification-count"] });
+      })
+      .catch(err => {
+        console.error("[notifications] markRead failed:", err);
+      });
   }
 
   function markAllRead() {
+    if (unread === 0) return;
     setItems(prev => prev.map(n => ({ ...n, isRead: true })));
+    apiFetch(`${apiBase}/portal/notifications/read-all`, { method: "PATCH" })
+      .then(() => {
+        queryClient.invalidateQueries({ queryKey: ["candidate-notification-count"] });
+      })
+      .catch(err => {
+        console.error("[notifications] markAllRead failed:", err);
+      });
   }
 
   return (

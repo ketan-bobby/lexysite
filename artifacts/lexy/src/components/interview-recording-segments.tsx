@@ -187,7 +187,11 @@ export function InterviewSavedRecordings({
                   }
                 }}
               >
-                {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                {downloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
                 {downloading ? "Downloading…" : "Download Recording"}
               </Button>
             </div>

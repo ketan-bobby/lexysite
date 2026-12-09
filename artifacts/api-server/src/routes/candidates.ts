@@ -2223,7 +2223,11 @@ router.get("/portal/dashboard", async (req, res) => {
   const apps = await db.select().from(applicationsTable).where(eq(applicationsTable.candidateId, candidate.id));
   const sessions = await db.select().from(interviewSessionsTable).where(eq(interviewSessionsTable.candidateId, candidate.id));
   const schedules = await db.select().from(interviewSchedulesTable);
-  const [notifs] = await db.select({ count: count() }).from(candidateNotificationsTable).where(eq(candidateNotificationsTable.candidateId, candidate.id));
+  const [notifs] = await db.select({ count: count() }).from(candidateNotificationsTable)
+    .where(and(
+      eq(candidateNotificationsTable.candidateId, candidate.id),
+      eq(candidateNotificationsTable.isRead, false),
+    ));
 
   const completedSessions = sessions.filter((s: any) => s.status === "completed");
 
@@ -2246,6 +2250,36 @@ router.get("/portal/notifications", async (req, res) => {
     .where(eq(candidateNotificationsTable.candidateId, candidateId))
     .orderBy(desc(candidateNotificationsTable.createdAt));
   res.json(notifs.map(n => ({ ...n, createdAt: n.createdAt.toISOString() })));
+});
+
+router.patch("/portal/notifications/read-all", async (req, res) => {
+  const candidateId = await resolveCandidateId(req);
+  if (!candidateId) { res.status(401).json({ error: "Unauthorized" }); return; }
+
+  await db
+    .update(candidateNotificationsTable)
+    .set({ isRead: true })
+    .where(and(
+      eq(candidateNotificationsTable.candidateId, candidateId),
+      eq(candidateNotificationsTable.isRead, false),
+    ));
+  res.json({ ok: true });
+});
+
+router.patch("/portal/notifications/:id/read", async (req, res) => {
+  const candidateId = await resolveCandidateId(req);
+  if (!candidateId) { res.status(401).json({ error: "Unauthorized" }); return; }
+
+  const [updated] = await db
+    .update(candidateNotificationsTable)
+    .set({ isRead: true })
+    .where(and(
+      eq(candidateNotificationsTable.id, String(req.params.id)),
+      eq(candidateNotificationsTable.candidateId, candidateId),
+    ))
+    .returning({ id: candidateNotificationsTable.id });
+  if (!updated) { res.status(404).json({ error: "Notification not found" }); return; }
+  res.json({ ok: true, id: updated.id });
 });
 
 /* ── CV multi-file upload ─────────────────────────────────────────────────── */

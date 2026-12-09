@@ -14,7 +14,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { resolveUser, requireRole } from "../middlewares/resolveUser";
 import { validate } from "../middlewares/validate";
-import { getAllowedTenantIds } from "../lib/tenantUtils";
+import { getAllowedTenantIds, getDataScopeTenantIds } from "../lib/tenantUtils";
 import { recordAudit } from "../lib/audit";
 
 const router: IRouter = Router();
@@ -45,7 +45,7 @@ const ContextBody = z.object({
 });
 
 async function loadJobIfAllowed(
-  user: { role: string; tenantId: string | null },
+  user: { id: string; role: string; tenantId: string | null },
   jobId: string,
 ): Promise<{ id: string; tenantId: string } | null> {
   const [job] = await db
@@ -54,7 +54,9 @@ async function loadJobIfAllowed(
     .where(eq(jobsTable.id, jobId))
     .limit(1);
   if (!job) return null;
-  const allowed = await getAllowedTenantIds(user);
+  const allowed = user.role === "recruiter_admin"
+    ? await getDataScopeTenantIds(user)
+    : await getAllowedTenantIds(user);
   if (allowed !== null && !allowed.includes(job.tenantId)) return null;
   return job;
 }
@@ -63,7 +65,7 @@ async function loadJobIfAllowed(
 router.get(
   "/jobs/:jobId/ai-context",
   resolveUser,
-  requireRole("platform_admin", "tenant_admin", "recruiter", "hiring_manager"),
+  requireRole("platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"),
   async (req, res) => {
     const user = req.resolvedUser!;
     const job = await loadJobIfAllowed(user, req.params.jobId);
@@ -81,7 +83,7 @@ router.get(
 router.put(
   "/jobs/:jobId/ai-context",
   resolveUser,
-  requireRole("platform_admin", "tenant_admin", "recruiter", "hiring_manager"),
+  requireRole("platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"),
   validate({ body: ContextBody }),
   async (req, res) => {
     const user = req.resolvedUser!;
