@@ -752,11 +752,21 @@ export default function OutreachPage() {
 
   // Autopilot mutation
   const autopilotMut = useMutation({
-    mutationFn: () => apiFetch<any>(`/outreach/campaigns/${campaignId}/autopilot`, { method: "POST", body: "{}" }),
+    mutationFn: () => {
+      if (!campaignId) throw new Error("No outreach campaign selected.");
+      return apiFetch<any>(`/outreach/campaigns/${campaignId}/autopilot`, { method: "POST", body: "{}" });
+    },
     onSuccess: (data: any) => {
       toast({ title: `Autopilot complete — generated: ${data.generated}, sent: ${data.sent}` });
       qc.invalidateQueries({ queryKey: ["enrollments", campaignId] });
       qc.invalidateQueries({ queryKey: ["autopilot-runs", campaignId] });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not run Autopilot",
+        description: err?.message || "Please select an outreach campaign and try again.",
+        variant: "destructive",
+      });
     },
   });
 
@@ -846,7 +856,8 @@ export default function OutreachPage() {
             variant="outline"
             className="gap-2"
             onClick={() => autopilotMut.mutate()}
-            disabled={autopilotMut.isPending}
+            disabled={!campaignId || autopilotMut.isPending}
+            title={!campaignId ? "No outreach campaign selected" : undefined}
           >
             {autopilotMut.isPending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
             Run Autopilot
@@ -946,6 +957,14 @@ export default function OutreachPage() {
           </div>
           {loadingEnrollments ? (
             <div className="text-center py-16 text-muted-foreground">Loading enrollments…</div>
+          ) : !campaignId ? (
+            <div className="text-center py-16 space-y-3">
+              <Users className="w-12 h-12 text-muted-foreground/40 mx-auto" />
+              <p className="text-muted-foreground">No outreach campaigns yet.</p>
+              <p className="text-xs text-muted-foreground">
+                An outreach campaign is created automatically when you run outreach from a Work Order pipeline.
+              </p>
+            </div>
           ) : filteredEnrollments.length === 0 ? (
             <div className="text-center py-16 space-y-3">
               <Users className="w-12 h-12 text-muted-foreground/40 mx-auto" />
