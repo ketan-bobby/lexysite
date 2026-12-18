@@ -27,10 +27,13 @@ import { pluralize } from "@/lib/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Link } from "wouter";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -38,7 +41,7 @@ import { formatDistanceToNow, parseISO } from "date-fns";
 import {
   Send, Mail, MessageSquare, CheckCircle2, XCircle, Ban, Clock, ChevronDown, ChevronUp,
   AlertCircle, Zap, RefreshCw, ExternalLink, Users, Play, Pause, RotateCcw,
-  ArrowRight, Inbox, Sparkles, ArrowLeft, Pencil,
+  ArrowRight, Inbox, Sparkles, ArrowLeft, Pencil, Plus, UserPlus, Search,
 } from "lucide-react";
 import { useToast } from "@workspace/react-hooks/use-toast";
 import { UnifiedApprovalQueue } from "@/components/ai-intel/UnifiedApprovalQueue";
@@ -53,7 +56,16 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
     headers: { "Content-Type": "application/json", ...authHeaders() },
     ...opts,
   });
-  if (!res.ok) throw new Error(`API ${res.status}`);
+  if (!res.ok) {
+    let message = `API ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.error || body?.message) message = body.error || body.message;
+    } catch {
+      // keep status fallback
+    }
+    throw new Error(message);
+  }
   return res.json();
 }
 
@@ -692,6 +704,314 @@ function MessageCard({ msg, jobId }: { msg: any; jobId: string }) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Create Campaign & Enroll Candidate dialogs
+// ─────────────────────────────────────────────────────────────────────────────
+
+const PRE_APPROVAL_JOB_STATUSES = new Set(["draft", "pending_approval", "rejected"]);
+
+function CreateCampaignDialog({
+  open,
+  onOpenChange,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated: (campaignId: string) => void;
+}) {
+  const [jobId, setJobId] = useState("");
+  const [name, setName] = useState("");
+  const [startActive, setStartActive] = useState(true);
+  const [autopilotEnabled, setAutopilotEnabled] = useState(true);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const { data: jobsRes, isLoading: loadingJobs } = useQuery<{ jobs?: any[] }>({
+    queryKey: ["outreach-eligible-jobs"],
+    queryFn: () => apiFetch<{ jobs?: any[] }>("/jobs?limit=100"),
+    enabled: open,
+  });
+
+  const allJobs: any[] = Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : Array.isArray(jobsRes) ? (jobsRes as any[]) : [];
+  const approvedJobs = allJobs.filter(j => !PRE_APPROVAL_JOB_STATUSES.has(j.status));
+
+  const createMut = useMutation({
+    mutationFn: () =>
+      apiFetch<any>("/outreach/campaigns", {
+        method: "POST",
+        body: JSON.stringify({
+          jobId,
+          name: name.trim(),
+          status: startActive ? "active" : "draft",
+          autopilotEnabled,
+        }),
+      }),
+    onSuccess: (created: any) => {
+      toast({
+        title: "Campaign created",
+        description: `"${created.name}" is ready with the 4-step drip sequence.`,
+      });
+      qc.invalidateQueries({ queryKey: ["all-campaigns"] });
+      onCreated(created.id);
+      setJobId("");
+      setName("");
+      setStartActive(true);
+      setAutopilotEnabled(true);
+      onOpenChange(false);
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not create campaign",
+        description: err?.message || "Please check the selected Work Order and try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  function handleSelectJob(nextJobId: string) {
+    setJobId(nextJobId);
+    const chosen = approvedJobs.find(j => j.id === nextJobId);
+    if (chosen && !name.trim()) {
+      setName(`${chosen.title} — Outreach`);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>New Outreach Campaign</DialogTitle>
+          <DialogDescription>
+            Create a multi-step email drip campaign (Day 0, 3, 7, and 14) tied to an approved Work Order.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4 py-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="campaign-job">Work Order</Label>
+            {loadingJobs ? (
+              <p className="text-xs text-muted-foreground">Loading approved Work Orders…</p>
+            ) : approvedJobs.length === 0 ? (
+              <p className="text-xs text-amber-600">
+                No approved Work Orders found. Approve a Work Order first before creating a campaign.
+              </p>
+            ) : (
+              <select
+                id="campaign-job"
+                value={jobId}
+                onChange={e => handleSelectJob(e.target.value)}
+                className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+              >
+                <option value="">Select an approved Work Order…</option>
+                {approvedJobs.map(j => (
+                  <option key={j.id} value={j.id}>
+                    {j.title}{j.workOrderNumber ? ` (${j.workOrderNumber})` : ""}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="campaign-name">Campaign Name</Label>
+            <Input
+              id="campaign-name"
+              placeholder="e.g. Senior Python Developer — Outreach"
+              value={name}
+              onChange={e => setName(e.target.value)}
+            />
+          </div>
+
+          <div className="space-y-2 pt-1">
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={startActive}
+                onChange={e => setStartActive(e.target.checked)}
+                className="rounded border-border"
+              />
+              <span>Activate immediately (required to run Autopilot)</span>
+            </label>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autopilotEnabled}
+                onChange={e => setAutopilotEnabled(e.target.checked)}
+                className="rounded border-border"
+              />
+              <span>Enable scheduled Autopilot (every 15 minutes)</span>
+            </label>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={createMut.isPending}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => createMut.mutate()}
+            disabled={!jobId || !name.trim() || createMut.isPending}
+          >
+            {createMut.isPending ? "Creating…" : "Create Campaign"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EnrollCandidateDialog({
+  open,
+  onOpenChange,
+  campaignId,
+  jobId,
+  campaignTenantId,
+  enrolledCandidateIds,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  campaignId: string;
+  jobId: string;
+  campaignTenantId?: string | null;
+  enrolledCandidateIds: Set<string>;
+}) {
+  const [search, setSearch] = useState("");
+  const [selectedCandidateId, setSelectedCandidateId] = useState("");
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const { data: candRes, isLoading } = useQuery<{ candidates?: any[] }>({
+    queryKey: ["outreach-enroll-candidates", campaignId],
+    queryFn: () => apiFetch<{ candidates?: any[] }>("/candidates?limit=100"),
+    enabled: open && !!campaignId,
+  });
+
+  const allCandidates: any[] = Array.isArray(candRes?.candidates)
+    ? candRes.candidates
+    : Array.isArray(candRes)
+    ? (candRes as any[])
+    : [];
+
+  const tenantMatched = campaignTenantId
+    ? allCandidates.filter(c => !c.tenantId || c.tenantId === campaignTenantId)
+    : allCandidates;
+  const candidatePool = tenantMatched.length > 0 ? tenantMatched : allCandidates;
+
+  const q = search.trim().toLowerCase();
+  const visibleCandidates = candidatePool
+    .filter(c => !enrolledCandidateIds.has(c.id))
+    .filter(c => {
+      if (!q) return true;
+      const fullName = `${c.firstName || ""} ${c.lastName || ""}`.toLowerCase();
+      return (
+        fullName.includes(q) ||
+        (c.email || "").toLowerCase().includes(q) ||
+        (c.currentTitle || "").toLowerCase().includes(q)
+      );
+    });
+
+  const enrollMut = useMutation({
+    mutationFn: () =>
+      apiFetch<any>(`/outreach/campaigns/${campaignId}/enroll`, {
+        method: "POST",
+        body: JSON.stringify({ candidateId: selectedCandidateId, jobId }),
+      }),
+    onSuccess: () => {
+      toast({
+        title: "Candidate enrolled",
+        description: "Click Run Autopilot to generate and send Step 1 now.",
+      });
+      qc.invalidateQueries({ queryKey: ["enrollments", campaignId] });
+      qc.invalidateQueries({ queryKey: ["all-campaigns"] });
+      qc.invalidateQueries({ queryKey: ["campaign", campaignId] });
+      setSelectedCandidateId("");
+      setSearch("");
+      onOpenChange(false);
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not enroll candidate",
+        description: err?.message || "Verify the candidate has an email address and is not on Do Not Contact.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Enroll Candidate in Campaign</DialogTitle>
+          <DialogDescription>
+            Choose a candidate with an email address to enroll in this campaign's 4-step sequence.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 py-2">
+          <div className="relative">
+            <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+            <Input
+              placeholder="Search by name, email, or title…"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="pl-9"
+            />
+          </div>
+
+          <div className="max-h-64 overflow-y-auto border border-border/60 rounded-lg divide-y divide-border/40">
+            {isLoading ? (
+              <div className="p-6 text-center text-sm text-muted-foreground">Loading candidates…</div>
+            ) : visibleCandidates.length === 0 ? (
+              <div className="p-6 text-center text-sm text-muted-foreground">
+                No eligible candidates found.
+              </div>
+            ) : (
+              visibleCandidates.map(c => {
+                const hasEmail = Boolean(c.email && c.email.includes("@"));
+                const selected = selectedCandidateId === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    disabled={!hasEmail}
+                    onClick={() => setSelectedCandidateId(c.id)}
+                    className={`w-full text-left px-3 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                      !hasEmail
+                        ? "opacity-50 cursor-not-allowed"
+                        : selected
+                        ? "bg-primary/10"
+                        : "hover:bg-muted/50"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium truncate">
+                        {`${c.firstName || ""} ${c.lastName || ""}`.trim() || c.email || "Unnamed candidate"}
+                      </p>
+                      <p className="text-xs text-muted-foreground truncate">
+                        {c.email || "No email on file"}
+                        {c.currentTitle ? ` · ${c.currentTitle}` : ""}
+                      </p>
+                    </div>
+                    {selected && <CheckCircle2 className="w-4 h-4 text-primary flex-shrink-0" />}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={enrollMut.isPending}>
+            Cancel
+          </Button>
+          <Button
+            onClick={() => enrollMut.mutate()}
+            disabled={!selectedCandidateId || !jobId || enrollMut.isPending}
+          >
+            {enrollMut.isPending ? "Enrolling…" : "Enroll Candidate"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Main page
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -712,6 +1032,8 @@ export default function OutreachPage() {
   const [msgFilter, setMsgFilter] = useState<"all" | "pending_approval" | "queued" | "sent" | "replied">("all");
   const [enrollFilter, setEnrollFilter] = useState<"all" | "enrolled" | "active" | "replied" | "stopped">("all");
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [enrollOpen, setEnrollOpen] = useState(false);
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -760,11 +1082,39 @@ export default function OutreachPage() {
       toast({ title: `Autopilot complete — generated: ${data.generated}, sent: ${data.sent}` });
       qc.invalidateQueries({ queryKey: ["enrollments", campaignId] });
       qc.invalidateQueries({ queryKey: ["autopilot-runs", campaignId] });
+      qc.invalidateQueries({ queryKey: ["all-campaigns"] });
+      qc.invalidateQueries({ queryKey: ["campaign", campaignId] });
     },
     onError: (err: any) => {
       toast({
         title: "Could not run Autopilot",
         description: err?.message || "Please select an outreach campaign and try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Activate / pause campaign
+  const toggleCampaignStatusMut = useMutation({
+    mutationFn: (nextStatus: "active" | "paused") =>
+      apiFetch<any>(`/outreach/campaigns/${campaignId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: nextStatus }),
+      }),
+    onSuccess: (updated: any) => {
+      toast({
+        title: updated.status === "active" ? "Campaign activated" : "Campaign paused",
+        description: updated.status === "active"
+          ? "You can now enroll candidates and run Autopilot."
+          : "Autopilot will not send emails while paused.",
+      });
+      qc.invalidateQueries({ queryKey: ["all-campaigns"] });
+      qc.invalidateQueries({ queryKey: ["campaign", campaignId] });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Could not update campaign",
+        description: err?.message || "Please try again.",
         variant: "destructive",
       });
     },
@@ -847,21 +1197,56 @@ export default function OutreachPage() {
           </div>
         </div>
         <div className="flex gap-2 flex-wrap">
+          <Button className="gap-2" onClick={() => setCreateOpen(true)}>
+            <Plus className="w-4 h-4" /> New Campaign
+          </Button>
+          {campaign && (
+            <Button
+              variant="outline"
+              className="gap-2"
+              onClick={() => toggleCampaignStatusMut.mutate(campaign.status === "active" ? "paused" : "active")}
+              disabled={toggleCampaignStatusMut.isPending}
+            >
+              {campaign.status === "active" ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              {campaign.status === "active" ? "Pause" : "Activate"}
+            </Button>
+          )}
           <Link href="/outreach/inbox">
             <Button variant="outline" className="gap-2">
               <Inbox className="w-4 h-4" /> Inbox
             </Button>
           </Link>
-          <Button
-            variant="outline"
-            className="gap-2"
-            onClick={() => autopilotMut.mutate()}
-            disabled={!campaignId || autopilotMut.isPending}
-            title={!campaignId ? "No outreach campaign selected" : undefined}
-          >
-            {autopilotMut.isPending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
-            Run Autopilot
-          </Button>
+          {(() => {
+            const disabledReason = !campaignId
+              ? "Create or select an outreach campaign first"
+              : campaign?.status !== "active"
+              ? "Activate the campaign first to run Autopilot"
+              : null;
+            const btn = (
+              <Button
+                variant="outline"
+                className="gap-2"
+                onClick={() => autopilotMut.mutate()}
+                disabled={Boolean(disabledReason) || autopilotMut.isPending}
+              >
+                {autopilotMut.isPending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+                Run Autopilot
+              </Button>
+            );
+            if (!disabledReason) return btn;
+            return (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex cursor-not-allowed" tabIndex={0}>
+                    {btn}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <p>{disabledReason}</p>
+                </TooltipContent>
+              </Tooltip>
+            );
+          })()}
           {queued > 0 && (
             <Button className="gap-2" onClick={() => sendAllMut.mutate()} disabled={sendAllMut.isPending}>
               {sendAllMut.isPending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
@@ -936,24 +1321,31 @@ export default function OutreachPage() {
       {/* Tab content */}
       {tab === "enrollments" && (
         <div>
-          <div className="flex gap-2 mb-4 flex-wrap">
-            {([
-              { value: "all",      label: "All" },
-              { value: "enrolled", label: "Pending (not sent yet)" },
-              { value: "active",   label: "Receiving Emails" },
-              { value: "replied",  label: "Replied" },
-              { value: "stopped",  label: "Unsubscribed" },
-            ] as const).map(f => (
-              <Button key={f.value} size="sm" variant={enrollFilter === f.value ? "default" : "outline"}
-                className="h-8" onClick={() => setEnrollFilter(f.value)}>
-                {f.label}
-                {f.value !== "all" && (
-                  <span className="ml-1.5 opacity-70 text-xs">
-                    {enrollmentList.filter(e => e.status === f.value).length}
-                  </span>
-                )}
+          <div className="flex items-center justify-between gap-2 mb-4 flex-wrap">
+            <div className="flex gap-2 flex-wrap">
+              {([
+                { value: "all",      label: "All" },
+                { value: "enrolled", label: "Pending (not sent yet)" },
+                { value: "active",   label: "Receiving Emails" },
+                { value: "replied",  label: "Replied" },
+                { value: "stopped",  label: "Unsubscribed" },
+              ] as const).map(f => (
+                <Button key={f.value} size="sm" variant={enrollFilter === f.value ? "default" : "outline"}
+                  className="h-8" onClick={() => setEnrollFilter(f.value)}>
+                  {f.label}
+                  {f.value !== "all" && (
+                    <span className="ml-1.5 opacity-70 text-xs">
+                      {enrollmentList.filter(e => e.status === f.value).length}
+                    </span>
+                  )}
+                </Button>
+              ))}
+            </div>
+            {campaignId && (
+              <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setEnrollOpen(true)}>
+                <UserPlus className="w-3.5 h-3.5" /> Enroll Candidate
               </Button>
-            ))}
+            )}
           </div>
           {loadingEnrollments ? (
             <div className="text-center py-16 text-muted-foreground">Loading enrollments…</div>
@@ -962,17 +1354,22 @@ export default function OutreachPage() {
               <Users className="w-12 h-12 text-muted-foreground/40 mx-auto" />
               <p className="text-muted-foreground">No outreach campaigns yet.</p>
               <p className="text-xs text-muted-foreground">
-                An outreach campaign is created automatically when you run outreach from a Work Order pipeline.
+                Create a campaign for an approved Work Order to enroll candidates and run the 4-step Autopilot sequence.
               </p>
+              <Button className="gap-2 mt-2" onClick={() => setCreateOpen(true)}>
+                <Plus className="w-4 h-4" /> New Campaign
+              </Button>
             </div>
           ) : filteredEnrollments.length === 0 ? (
             <div className="text-center py-16 space-y-3">
               <Users className="w-12 h-12 text-muted-foreground/40 mx-auto" />
               <p className="text-muted-foreground">No enrollments yet.</p>
               <p className="text-xs text-muted-foreground">
-                Candidates move to this campaign automatically when they reach the Outreach stage in the pipeline.
-                Click <strong>Run Autopilot</strong> to generate and send messages for enrolled candidates.
+                Enroll a candidate with an email address, then click <strong>Run Autopilot</strong> to generate and send Step 1.
               </p>
+              <Button variant="outline" className="gap-2 mt-2" onClick={() => setEnrollOpen(true)}>
+                <UserPlus className="w-4 h-4" /> Enroll Candidate
+              </Button>
             </div>
           ) : (
             <div className="space-y-3">
@@ -1032,6 +1429,23 @@ export default function OutreachPage() {
           <SequenceView campaignId={campaignId} />
         </div>
       )}
+
+      <CreateCampaignDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={id => {
+          setSelectedCampaignId(id);
+          setTab("enrollments");
+        }}
+      />
+      <EnrollCandidateDialog
+        open={enrollOpen}
+        onOpenChange={setEnrollOpen}
+        campaignId={campaignId}
+        jobId={jobId}
+        campaignTenantId={campaign?.tenantId}
+        enrolledCandidateIds={new Set(enrollmentList.map(e => e.candidateId))}
+      />
     </AppLayout>
   );
 }

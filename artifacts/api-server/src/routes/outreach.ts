@@ -63,9 +63,19 @@ import { changeCandidateStage } from "../lib/change-candidate-stage.js";
 const CreateCampaignBody = z.object({
   jobId: z.string().min(1),
   name: z.string().min(1),
+  status: z.enum(["draft", "active"]).optional(),
+  autopilotEnabled: z.boolean().optional(),
   targetPositiveReplies: z.number().optional().nullable(),
   enrollmentThresholdScore: z.number().optional().nullable(),
 }).passthrough();
+
+const UpdateCampaignBody = z.object({
+  name: z.string().min(1).max(200).optional(),
+  status: z.enum(["draft", "active", "paused"]).optional(),
+  autopilotEnabled: z.boolean().optional(),
+}).refine((d) => d.name !== undefined || d.status !== undefined || d.autopilotEnabled !== undefined, {
+  message: "Provide name, status, or autopilotEnabled to update",
+});
 
 const SendAllMessagesBody = z.object({
   jobId: z.string().min(1),
@@ -376,9 +386,10 @@ router.post("/outreach/campaigns", validate({ body: CreateCampaignBody }), async
   const user = req.resolvedUser;
   if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
   if (!user.tenantId) { res.status(403).json({ error: "Forbidden: no tenant context" }); return; }
-  const { jobId, name, targetPositiveReplies, enrollmentThresholdScore } = req.body;
+  const { jobId, name, status, autopilotEnabled, targetPositiveReplies, enrollmentThresholdScore } = req.body;
   // A campaign targets a requisition — verify the caller owns it and it has
   // cleared approval before any outreach can be set up against it.
+  let campaignTenantId = user.tenantId;
   if (jobId) {
     const [job] = await db.select({ tenantId: jobsTable.tenantId, status: jobsTable.status })
       .from(jobsTable).where(eq(jobsTable.id, jobId)).limit(1);
@@ -390,15 +401,43 @@ router.post("/outreach/campaigns", validate({ body: CreateCampaignBody }), async
       res.status(404).json({ error: "Job not found" }); return;
     }
     if (!assertJobApproved(res, job.status)) return;
+    campaignTenantId = job.tenantId;
   }
   const [campaign] = await db.insert(outreachCampaignsTable).values({
-    tenantId: user.tenantId,
+    tenantId: campaignTenantId,
     jobId, name, targetPositiveReplies, enrollmentThresholdScore,
-    status: "draft",
-    autopilotEnabled: false,
+    status: status ?? "draft",
+    autopilotEnabled: autopilotEnabled ?? false,
     enrolledCount: 0, repliedCount: 0, positiveRepliesCount: 0, sentCount: 0, openRate: 0, replyRate: 0,
   }).returning();
+  await ensureDefaultSteps(campaign.id);
   res.status(201).json(mapCampaign(campaign));
+});
+
+router.patch("/outreach/campaigns/:id", validate({ body: UpdateCampaignBody }), async (req, res) => {
+  if (!(await assertCampaignOwnership(req, res, req.params.id))) return;
+  const [existing] = await db.select().from(outreachCampaignsTable)
+    .where(eq(outreachCampaignsTable.id, req.params.id)).limit(1);
+  if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+
+  const { name, status, autopilotEnabled } = req.body;
+  if (status === "active" && existing.jobId) {
+    const [job] = await db.select({ status: jobsTable.status })
+      .from(jobsTable).where(eq(jobsTable.id, existing.jobId)).limit(1);
+    if (!job) { res.status(404).json({ error: "Job not found" }); return; }
+    if (!assertJobApproved(res, job.status)) return;
+  }
+
+  const updates: Partial<typeof outreachCampaignsTable.$inferInsert> = {};
+  if (name !== undefined) updates.name = name;
+  if (status !== undefined) updates.status = status;
+  if (autopilotEnabled !== undefined) updates.autopilotEnabled = autopilotEnabled;
+
+  const [updated] = await db.update(outreachCampaignsTable)
+    .set(updates)
+    .where(eq(outreachCampaignsTable.id, req.params.id))
+    .returning();
+  res.json(mapCampaign(updated));
 });
 
 router.get("/outreach/campaigns/:campaignId", async (req, res) => {
