@@ -171,9 +171,9 @@ export default function HumanReview() {
         </div>
 
         {err && (
-          <Card className="border-red-300 bg-red-50">
-            <CardContent className="flex items-start gap-2 pt-4 text-sm text-red-700">
-              <AlertTriangle className="h-4 w-4 mt-0.5" />
+          <Card className="border-red-500/40 bg-red-500/10">
+            <CardContent className="flex items-start gap-2 pt-4 text-sm text-red-700 dark:text-red-300">
+              <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
               <span>{err}</span>
             </CardContent>
           </Card>
@@ -208,13 +208,13 @@ export default function HumanReview() {
               </div>
             </div>
 
-            <div className="flex items-start gap-3 rounded-md border bg-slate-50 p-3">
+            <div className="flex items-start gap-3 rounded-md border border-border bg-muted/40 p-3">
               <Checkbox
                 id="attest"
                 checked={attestationChecked}
                 onCheckedChange={(c) => setAttestationChecked(c === true)}
               />
-              <Label htmlFor="attest" className="text-sm font-normal leading-snug">
+              <Label htmlFor="attest" className="text-sm font-normal leading-snug text-foreground">
                 {ATTESTATION_TEXT}
               </Label>
             </div>

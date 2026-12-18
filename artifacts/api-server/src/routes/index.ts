@@ -55,6 +55,7 @@ import sourcingControlsRouter from "./sourcing-controls";
 import icpRouter from "./icp";
 import candidatesRouter from "./candidates";
 import applicationsRouter from "./applications";
+import governanceRouter from "./governance";
 import interviewsRouter from "./interviews";
 import { createQorInterviewRouter } from "./qor-interviews";
 import prepRouter from "./prep";
@@ -160,6 +161,9 @@ router.use(offerInboxRouter);
 router.use(sourcingControlsRouter);
 router.use(icpRouter);
 router.use(candidatesRouter);
+// Mount governanceRouter BEFORE applicationsRouter so static
+// GET /applications/pending-human-review is not shadowed by GET /applications/:applicationId.
+router.use(governanceRouter);
 router.use(applicationsRouter);
 router.use(interviewsRouter);
 router.use(createQorInterviewRouter());
@@ -205,9 +209,6 @@ router.use(candidateConnectionEngineRouter);
 router.use(candidateImportRouter);
 router.use(jdParseRouter);
 router.use(adminDeletionRouter);
-// ── AI Governance Layer (decision split, jurisdiction policy, appeals) ────────
-import governanceRouter from "./governance";
-router.use(governanceRouter);
 
 // ── Candidate-facing AI disclosures (T011) ───────────────────────────────────
 import disclosuresRouter from "./disclosures";
