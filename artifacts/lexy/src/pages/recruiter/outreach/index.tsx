@@ -877,22 +877,39 @@ function EnrollCandidateDialog({
   const qc = useQueryClient();
   const { toast } = useToast();
 
+  const { data: jobCandRes } = useQuery<{ candidates?: any[] }>({
+    queryKey: ["outreach-enroll-job-candidates", campaignId, jobId],
+    queryFn: () => apiFetch<{ candidates?: any[] }>(`/candidates?jobId=${encodeURIComponent(jobId)}&limit=100`),
+    enabled: open && !!campaignId && !!jobId,
+  });
+
   const { data: candRes, isLoading } = useQuery<{ candidates?: any[] }>({
     queryKey: ["outreach-enroll-candidates", campaignId],
     queryFn: () => apiFetch<{ candidates?: any[] }>("/candidates?limit=100"),
     enabled: open && !!campaignId,
   });
 
-  const allCandidates: any[] = Array.isArray(candRes?.candidates)
+  const jobCandidates: any[] = Array.isArray(jobCandRes?.candidates)
+    ? jobCandRes.candidates
+    : Array.isArray(jobCandRes)
+    ? (jobCandRes as any[])
+    : [];
+  const jobCandidateIds = new Set(jobCandidates.map(c => c.id));
+
+  const allCandidatesRaw: any[] = Array.isArray(candRes?.candidates)
     ? candRes.candidates
     : Array.isArray(candRes)
     ? (candRes as any[])
     : [];
 
-  const tenantMatched = campaignTenantId
-    ? allCandidates.filter(c => !c.tenantId || c.tenantId === campaignTenantId)
-    : allCandidates;
-  const candidatePool = tenantMatched.length > 0 ? tenantMatched : allCandidates;
+  // Put candidates already on this Work Order first, then dedupe the rest.
+  const seenIds = new Set<string>();
+  const candidatePool: any[] = [];
+  for (const c of [...jobCandidates, ...allCandidatesRaw]) {
+    if (!c?.id || seenIds.has(c.id)) continue;
+    seenIds.add(c.id);
+    candidatePool.push(c);
+  }
 
   const q = search.trim().toLowerCase();
   const visibleCandidates = candidatePool
@@ -913,14 +930,16 @@ function EnrollCandidateDialog({
         method: "POST",
         body: JSON.stringify({ candidateId: selectedCandidateId, jobId }),
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
       toast({
         title: "Candidate enrolled",
         description: "Click Run Autopilot to generate and send Step 1 now.",
       });
-      qc.invalidateQueries({ queryKey: ["enrollments", campaignId] });
-      qc.invalidateQueries({ queryKey: ["all-campaigns"] });
-      qc.invalidateQueries({ queryKey: ["campaign", campaignId] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["enrollments", campaignId] }),
+        qc.invalidateQueries({ queryKey: ["all-campaigns"] }),
+        qc.invalidateQueries({ queryKey: ["campaign", campaignId] }),
+      ]);
       setSelectedCandidateId("");
       setSearch("");
       onOpenChange(false);
@@ -980,9 +999,16 @@ function EnrollCandidateDialog({
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">
-                        {`${c.firstName || ""} ${c.lastName || ""}`.trim() || c.email || "Unnamed candidate"}
-                      </p>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-medium truncate">
+                          {`${c.firstName || ""} ${c.lastName || ""}`.trim() || c.email || "Unnamed candidate"}
+                        </p>
+                        {jobCandidateIds.has(c.id) && (
+                          <Badge variant="outline" className="text-[10px] py-0 px-1.5 flex-shrink-0">
+                            On Work Order
+                          </Badge>
+                        )}
+                      </div>
                       <p className="text-xs text-muted-foreground truncate">
                         {c.email || "No email on file"}
                         {c.currentTitle ? ` · ${c.currentTitle}` : ""}
@@ -1048,13 +1074,14 @@ export default function OutreachPage() {
   const campaignId = selectedCampaignId || campaigns[0]?.id || "";
   const jobId = campaigns.find((c: any) => c.id === campaignId)?.jobId || "";
 
-  // Campaign data
-  const { data: campaign } = useQuery<any>({
+  // Campaign data — always fetch fresh from server so counts stay live after enroll/autopilot
+  const { data: campaignDetail } = useQuery<any>({
     queryKey: ["campaign", campaignId],
-    queryFn: () => campaigns.find((c: any) => c.id === campaignId) || apiFetch(`/outreach/campaigns/${campaignId}`),
+    queryFn: () => apiFetch(`/outreach/campaigns/${campaignId}`),
     enabled: !!campaignId,
     refetchInterval: 30000,
   });
+  const campaign = campaignDetail || campaigns.find((c: any) => c.id === campaignId);
 
   // Enrollments
   const { data: enrollments = [], isLoading: loadingEnrollments } = useQuery<any[]>({
@@ -1259,11 +1286,11 @@ export default function OutreachPage() {
       {/* Stats strip */}
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 mb-6">
         {[
-          { label: "In Campaign", value: campaign?.enrolledCount ?? enrollmentList.length, icon: Users, color: "text-slate-600 bg-slate-50", tooltip: "Total candidates in this campaign" },
+          { label: "In Campaign", value: enrollmentList.length || campaign?.enrolledCount || 0, icon: Users, color: "text-slate-600 bg-slate-50", tooltip: "Total candidates in this campaign" },
           { label: "Receiving Emails", value: eActive, icon: Play, color: "text-blue-600 bg-blue-50", tooltip: "Step 1+ sent, waiting for reply or next step" },
           { label: "Replied", value: eReplied, icon: MessageSquare, color: "text-purple-600 bg-purple-50", tooltip: "Responded to at least one email" },
           { label: "Interested", value: campaign?.positiveRepliesCount ?? positive, icon: CheckCircle2, color: "text-green-600 bg-green-50", tooltip: "Replied positively — advanced to Interview" },
-          { label: "Emails Sent", value: campaign?.sentCount ?? sent, icon: Send, color: "text-cyan-600 bg-cyan-50", tooltip: "Total emails dispatched across all steps" },
+          { label: "Emails Sent", value: Math.max(campaign?.sentCount ?? 0, enrollmentList.reduce((acc, e) => acc + (e.totalStepsSent || 0), 0)), icon: Send, color: "text-cyan-600 bg-cyan-50", tooltip: "Total emails dispatched across all steps" },
           { label: "Unsubscribed", value: eStopped, icon: Ban, color: "text-red-600 bg-red-50", tooltip: "Opted out — sequence stopped" },
         ].map(s => (
           <Card key={s.label}>

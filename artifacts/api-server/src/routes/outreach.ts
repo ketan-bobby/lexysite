@@ -1387,7 +1387,11 @@ router.post("/outreach/campaigns/:id/enroll", validate({ body: EnrollCampaignBod
     if (!sc) { res.status(404).json({ error: "Candidate not found" }); return; }
     candTenant = sc.tenantId;
   }
-  if (user.role !== "platform_admin" && candTenant !== tenantId) {
+  if (
+    user.role !== "platform_admin" &&
+    candTenant !== tenantId &&
+    !(candTenant && (await canAccessTenant(user, candTenant)))
+  ) {
     res.status(404).json({ error: "Candidate not found" }); return;
   }
   try {
