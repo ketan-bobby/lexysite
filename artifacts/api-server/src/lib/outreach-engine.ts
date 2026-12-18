@@ -507,9 +507,13 @@ export async function sendScheduledMessages(campaignId: string) {
       // emailing me). Same buttons go on every step so the candidate can
       // bail at any time with one click — and DNC is always available.
       const { buildQuickReplyBlocks } = await import("./outreach-reply-tokens");
-      const baseUrl = process.env.PUBLIC_API_BASE_URL
-        || process.env.REPLIT_DEV_DOMAIN
-        || "http://localhost:8080";
+      const replitPrimaryDomain = process.env.REPLIT_DOMAINS?.split(",")[0]?.trim();
+      const baseUrl = process.env.PUBLIC_API_BASE_URL?.trim()
+        || process.env.PUBLIC_APP_URL?.trim()
+        || process.env.APP_BASE_URL?.trim()
+        || replitPrimaryDomain
+        || process.env.REPLIT_DEV_DOMAIN?.trim()
+        || "https://app.l3xy.ai";
       const baseAbs = baseUrl.startsWith("http") ? baseUrl : `https://${baseUrl}`;
       const quick = buildQuickReplyBlocks(msg.enrollmentId, baseAbs);
       const fullText = `${msg.body || ""}${quick.text}`;

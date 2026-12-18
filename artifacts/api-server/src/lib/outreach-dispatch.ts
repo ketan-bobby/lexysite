@@ -154,9 +154,13 @@ async function sendFirstTouch(
     return { ok: false, error: "Candidate has no email address on file" };
   }
 
-  const baseUrl = process.env.PUBLIC_API_BASE_URL
-    || process.env.APP_BASE_URL
-    || `https://${process.env.REPLIT_DEV_DOMAIN || "app.l3xy.ai"}`;
+  const replitPrimaryDomain = process.env.REPLIT_DOMAINS?.split(",")[0]?.trim();
+  const baseUrl = process.env.PUBLIC_API_BASE_URL?.trim()
+    || process.env.PUBLIC_APP_URL?.trim()
+    || process.env.APP_BASE_URL?.trim()
+    || replitPrimaryDomain
+    || process.env.REPLIT_DEV_DOMAIN?.trim()
+    || "https://app.l3xy.ai";
   const baseAbs = baseUrl.startsWith("http") ? baseUrl : `https://${baseUrl}`;
   const quick = buildMessageQuickReplyBlocks(msgId, baseAbs);
   const fullText = body + quick.text;

@@ -74,11 +74,21 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const STEP_LABELS = ["", "Intro (Day 0)", "Follow-up 1 (Day 3)", "Follow-up 2 (Day 7)", "Final (Day 14)"];
+const STEP_DAYS = ["", "Day 0", "Day 3", "Day 7", "Day 14"];
+const STEP_DELAY_DAYS = [0, 0, 3, 7, 14];
+const STEP_EXPLANATIONS = [
+  "",
+  "Initial personalized outreach (requires your approval once before sending)",
+  "Short, friendly follow-up referencing your first email",
+  "Value-add follow-up highlighting a role insight",
+  "Final close-out note leaving the door open",
+];
 
-// One node in the sequence-progress strip: green=sent, primary=next/ready, muted=future.
+// One node in the sequence-progress strip: green=sent, amber=awaiting approval, primary=scheduled/next, muted=future.
 function StepDot({ step, currentStep, messages }: { step: number; currentStep: number; messages: any[] }) {
   const msg = messages.find(m => m.stepNumber === step);
   const sent = msg?.status === "sent";
+  const pendingApproval = msg?.status === "pending_approval";
   const scheduled = msg?.status === "scheduled";
 
   if (sent) return (
@@ -89,12 +99,20 @@ function StepDot({ step, currentStep, messages }: { step: number; currentStep: n
       <span className="text-[10px] text-green-600 font-medium">Sent</span>
     </div>
   );
+  if (pendingApproval) return (
+    <div className="flex flex-col items-center gap-1">
+      <div className="w-7 h-7 rounded-full bg-amber-500/20 border-2 border-amber-500 flex items-center justify-center">
+        <Clock className="w-3.5 h-3.5 text-amber-500" />
+      </div>
+      <span className="text-[10px] text-amber-500 font-medium">Approve</span>
+    </div>
+  );
   if (scheduled || step === currentStep + 1) return (
     <div className="flex flex-col items-center gap-1">
       <div className="w-7 h-7 rounded-full bg-primary/20 border-2 border-primary flex items-center justify-center">
         <span className="text-[10px] font-bold text-primary">{step}</span>
       </div>
-      <span className="text-[10px] text-primary font-medium">{scheduled ? "Ready" : "Next"}</span>
+      <span className="text-[10px] text-primary font-medium">{scheduled ? "Queued" : STEP_DAYS[step] || "Next"}</span>
     </div>
   );
   return (
@@ -102,15 +120,24 @@ function StepDot({ step, currentStep, messages }: { step: number; currentStep: n
       <div className="w-7 h-7 rounded-full bg-muted border border-border/60 flex items-center justify-center">
         <span className="text-[10px] text-muted-foreground">{step}</span>
       </div>
-      <span className="text-[10px] text-muted-foreground">—</span>
+      <span className="text-[10px] text-muted-foreground">{STEP_DAYS[step] || "—"}</span>
     </div>
   );
 }
 
 // Expandable row for one enrolled candidate: shows sequence progress and lets
 // the recruiter log/classify an inbound reply.
-function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignId: string }) {
+function EnrollmentCard({
+  enrollment,
+  campaignId,
+  onOpenApprovals,
+}: {
+  enrollment: any;
+  campaignId: string;
+  onOpenApprovals?: () => void;
+}) {
   const [expanded, setExpanded] = useState(false);
+  const [showTestingTools, setShowTestingTools] = useState(false);
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -146,6 +173,7 @@ function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignI
   });
 
   const messages: any[] = enrollment.messages || [];
+  const hasPendingApproval = messages.some((m: any) => m.status === "pending_approval");
   const candidate = enrollment.candidate || {};
   const initials = (candidate.name || "?").split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2);
 
@@ -159,7 +187,7 @@ function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignI
   };
 
   const statusLabels: Record<string, string> = {
-    enrolled: "Pending",
+    enrolled: "Not Started",
     active: "Receiving Emails",
     replied: "Replied",
     stopped: "Unsubscribed",
@@ -177,9 +205,15 @@ function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignI
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap mb-0.5">
               <span className="font-semibold text-sm">{candidate.name || enrollment.recipientName || "Unknown"}</span>
-              <Badge className={`text-xs ${statusColors[enrollment.status] || "bg-slate-100 text-slate-600"}`}>
-                {statusLabels[enrollment.status] || enrollment.status}
-              </Badge>
+              {hasPendingApproval ? (
+                <Badge className="text-xs bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                  Awaiting Step 1 Approval
+                </Badge>
+              ) : (
+                <Badge className={`text-xs ${statusColors[enrollment.status] || "bg-slate-100 text-slate-600"}`}>
+                  {statusLabels[enrollment.status] || enrollment.status}
+                </Badge>
+              )}
               {enrollment.abVariant && (
                 <Badge variant="outline" className="text-[10px] px-1.5 py-0">
                   Variant {enrollment.abVariant}
@@ -193,7 +227,7 @@ function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignI
 
           <div className="flex items-center gap-2 flex-shrink-0">
             <span className="text-xs text-muted-foreground">
-              Step {enrollment.currentStep}/{messages.length || 4}
+              Step {enrollment.currentStep} of 4
             </span>
             <Button size="sm" variant="ghost" aria-label={expanded ? "Collapse" : "Expand"} aria-expanded={expanded} className="h-7 w-7 p-0" onClick={() => setExpanded(v => !v)}>
               {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -211,6 +245,16 @@ function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignI
               </div>
             ))}
           </div>
+          {hasPendingApproval && onOpenApprovals && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+              <span className="text-amber-900 dark:text-amber-200">
+                <strong>Step 1 draft ready:</strong> Approve the first email before sending. Steps 2–4 auto-send on Autopilot.
+              </span>
+              <Button size="sm" variant="outline" className="h-7 text-xs gap-1 border-amber-500/40" onClick={onOpenApprovals}>
+                Review &amp; Approve <ArrowRight className="w-3 h-3" />
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* Expanded messages */}
@@ -228,11 +272,12 @@ function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignI
                     </div>
                     <Badge className={`text-[10px] flex-shrink-0 ${
                       msg.status === "sent" ? "bg-green-100 text-green-700"
+                      : msg.status === "pending_approval" ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
                       : msg.status === "scheduled" ? "bg-blue-100 text-blue-700"
                       : msg.status === "failed" ? "bg-red-100 text-red-700"
                       : "bg-slate-100 text-slate-600"
                     }`}>
-                      {msg.status}
+                      {msg.status === "pending_approval" ? "awaiting approval" : msg.status}
                       {msg.sentAt ? ` · ${formatDistanceToNow(parseISO(msg.sentAt), { addSuffix: true })}` : ""}
                     </Badge>
                   </div>
@@ -241,49 +286,98 @@ function EnrollmentCard({ enrollment, campaignId }: { enrollment: any; campaignI
               ))
             )}
 
-            {/* Simulate next step */}
-            {(enrollment.status === "active" || enrollment.status === "enrolled") && enrollment.currentStep < 4 && (
-              <div className="pt-2 border-t border-border/30">
-                <p className="text-xs text-muted-foreground mb-2">Advance sequence:</p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 text-xs gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
-                  onClick={() => simulateNextMut.mutate()}
-                  disabled={simulateNextMut.isPending}
-                >
-                  {simulateNextMut.isPending
-                    ? <RefreshCw className="w-3 h-3 animate-spin" />
-                    : <ArrowRight className="w-3 h-3" />}
-                  {simulateNextMut.isPending ? "Generating…" : `Send Step ${enrollment.currentStep + 1} now`}
-                </Button>
+            {/* Plain-English explanation of what Autopilot does next */}
+            {enrollment.status === "active" && enrollment.currentStep >= 1 && enrollment.currentStep < 4 && (() => {
+              const nextStep = enrollment.currentStep + 1;
+              const delayDays = STEP_DELAY_DAYS[nextStep] || 3;
+              const nextDate = enrollment.lastSentAt
+                ? new Date(parseISO(enrollment.lastSentAt).getTime() + delayDays * 24 * 60 * 60 * 1000)
+                : null;
+              const dateLabel = nextDate
+                ? nextDate.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+                : null;
+              return (
+                <div className="rounded-lg border border-blue-500/25 bg-blue-500/10 px-3 py-2.5 text-xs space-y-1">
+                  <p className="font-medium text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-500 flex-shrink-0" />
+                    No action needed — Autopilot handles Step {nextStep} automatically
+                  </p>
+                  <p className="text-muted-foreground leading-relaxed">
+                    <strong>Next email:</strong> Step {nextStep} ({STEP_EXPLANATIONS[nextStep]}) will auto-send in{" "}
+                    <strong>{pluralize(delayDays, "day")}</strong>
+                    {dateLabel ? ` (around ${dateLabel})` : ""} if there is no reply. If the candidate replies or unsubscribes, all remaining follow-ups stop automatically.
+                  </p>
+                </div>
+              );
+            })()}
+
+            {enrollment.currentStep >= 4 && enrollment.status !== "replied" && enrollment.status !== "stopped" && (
+              <div className="rounded-lg border border-border/50 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                All 4 sequence steps have been sent. No further automated emails will go out.
               </div>
             )}
 
-            {/* Simulate reply */}
-            {enrollment.status === "active" || enrollment.status === "enrolled" ? (
+            {/* Collapsible optional manual override & QA testing tools */}
+            {(enrollment.status === "active" || enrollment.status === "enrolled") && (
               <div className="pt-2 border-t border-border/30">
-                <p className="text-xs text-muted-foreground mb-2">Simulate candidate reply:</p>
-                <div className="flex gap-2 flex-wrap">
-                  {[
-                    { label: "Interested", body: "Yes, I would love to hear more about this role. Please send me details." },
-                    { label: "Not Interested", body: "Thanks but I am happy in my current role." },
-                    { label: "Unsubscribe", body: "Please remove me from your mailing list." },
-                  ].map(r => (
-                    <Button
-                      key={r.label}
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs"
-                      onClick={() => replyMut.mutate({ body: r.body })}
-                      disabled={replyMut.isPending}
-                    >
-                      {r.label}
-                    </Button>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTestingTools(v => !v)}
+                  className="text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1 transition-colors"
+                >
+                  {showTestingTools ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  Optional: manual override &amp; testing tools
+                </button>
+
+                {showTestingTools && (
+                  <div className="mt-2.5 space-y-3 rounded-lg border border-border/40 bg-muted/20 p-3">
+                    {!hasPendingApproval && enrollment.currentStep >= 1 && enrollment.currentStep < 4 && (
+                      <div>
+                        <p className="text-xs text-muted-foreground mb-1.5">
+                          Skip the {pluralize(STEP_DELAY_DAYS[enrollment.currentStep + 1] || 3, "day")} wait and send the next follow-up immediately:
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
+                          onClick={() => simulateNextMut.mutate()}
+                          disabled={simulateNextMut.isPending}
+                        >
+                          {simulateNextMut.isPending
+                            ? <RefreshCw className="w-3 h-3 animate-spin" />
+                            : <ArrowRight className="w-3 h-3" />}
+                          {simulateNextMut.isPending ? "Generating…" : `Send Step ${enrollment.currentStep + 1} early`}
+                        </Button>
+                      </div>
+                    )}
+
+                    <div>
+                      <p className="text-xs text-muted-foreground mb-1.5">
+                        Test reply classification (simulates an inbound candidate email):
+                      </p>
+                      <div className="flex gap-2 flex-wrap">
+                        {[
+                          { label: "Interested", body: "Yes, I would love to hear more about this role. Please send me details." },
+                          { label: "Not Interested", body: "Thanks but I am happy in my current role." },
+                          { label: "Unsubscribe", body: "Please remove me from your mailing list." },
+                        ].map(r => (
+                          <Button
+                            key={r.label}
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={() => replyMut.mutate({ body: r.body })}
+                            disabled={replyMut.isPending}
+                          >
+                            {r.label}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
-            ) : null}
+            )}
           </div>
         )}
       </CardContent>
@@ -1106,7 +1200,14 @@ export default function OutreachPage() {
       return apiFetch<any>(`/outreach/campaigns/${campaignId}/autopilot`, { method: "POST", body: "{}" });
     },
     onSuccess: (data: any) => {
-      toast({ title: `Autopilot complete — generated: ${data.generated}, sent: ${data.sent}` });
+      if (data.generated > 0 && data.sent === 0) {
+        toast({
+          title: `${pluralize(data.generated, "Step 1 draft")} generated — awaiting approval`,
+          description: "Open the Approvals tab to approve Step 1. Steps 2–4 auto-send automatically.",
+        });
+      } else {
+        toast({ title: `Autopilot complete — generated: ${data.generated}, sent: ${data.sent}` });
+      }
       qc.invalidateQueries({ queryKey: ["enrollments", campaignId] });
       qc.invalidateQueries({ queryKey: ["autopilot-runs", campaignId] });
       qc.invalidateQueries({ queryKey: ["all-campaigns"] });
@@ -1180,6 +1281,11 @@ export default function OutreachPage() {
   const eActive = enrollmentList.filter(e => e.status === "active").length;
   const eReplied = enrollmentList.filter(e => e.status === "replied").length;
   const eStopped = enrollmentList.filter(e => e.status === "stopped").length;
+  const pendingStepApprovals = enrollmentList.reduce(
+    (acc, e) => acc + ((e.messages || []).filter((m: any) => m.status === "pending_approval").length),
+    0,
+  );
+  const totalPendingApprovals = pendingApproval + pendingStepApprovals;
 
   return (
     <AppLayout>
@@ -1317,12 +1423,27 @@ export default function OutreachPage() {
         </div>
       )}
 
+      {/* Pending Step 1 approval callout */}
+      {pendingStepApprovals > 0 && tab === "enrollments" && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-sm">
+          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+            <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
+            <span>
+              <strong>{pluralize(pendingStepApprovals, "Step 1 email")}</strong> awaiting your approval before sending. Follow-ups (Steps 2–4) send automatically on Autopilot.
+            </span>
+          </div>
+          <Button size="sm" variant="outline" className="h-8 gap-1.5 border-amber-500/40" onClick={() => setTab("approvals")}>
+            Go to Approvals <ArrowRight className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="flex gap-1 mb-5 border-b border-border/40 pb-0">
         {([
           { id: "enrollments", label: "Enrollments", count: enrollmentList.length, icon: Users },
           { id: "messages", label: "Messages", count: messages.length, icon: Mail },
-          { id: "approvals", label: "Approvals", icon: Sparkles },
+          { id: "approvals", label: "Approvals", count: totalPendingApprovals > 0 ? totalPendingApprovals : undefined, icon: Sparkles },
           { id: "sequence", label: "Sequence", icon: Zap },
         ] as const).map(t => (
           <button
@@ -1400,7 +1521,14 @@ export default function OutreachPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredEnrollments.map(e => <EnrollmentCard key={e.id} enrollment={e} campaignId={campaignId} />)}
+              {filteredEnrollments.map(e => (
+                <EnrollmentCard
+                  key={e.id}
+                  enrollment={e}
+                  campaignId={campaignId}
+                  onOpenApprovals={() => setTab("approvals")}
+                />
+              ))}
             </div>
           )}
         </div>
