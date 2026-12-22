@@ -37,7 +37,9 @@ export async function withMeetingAudio<T>(
       { timeout: 30_000, maxBuffer: 32_000 },
     );
     const duration = Number(stdout.trim());
-    if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_MEETING_SECONDS) {
+    // Browser recordings (MediaRecorder WebM) carry no duration header, so
+    // ffprobe reports N/A. The bounded decode below still enforces the limit.
+    if (Number.isFinite(duration) && (duration <= 0 || duration > MAX_MEETING_SECONDS)) {
       throw new Error("Recording must contain audio and be at most 60 minutes.");
     }
     await exec(

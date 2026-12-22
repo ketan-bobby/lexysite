@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { AlertTriangle, Check, Loader2, Mic, Square, Trash2 } from "lucide-react";
+import { AlertTriangle, Loader2, Mic, Square, Trash2 } from "lucide-react";
 import { createMeetingCaptureSession } from "@/lib/meeting-live-capture";
 import { MEETING_RECORDING_LIMIT_LABEL } from "@/lib/meeting-recording-limits";
 
@@ -21,11 +21,11 @@ function fmt(s: number) {
 }
 
 export function MeetingLiveCapture({
-  onUseRecording,
+  onRecorded,
   disabled,
   onBusyChange,
 }: {
-  onUseRecording: (file: File) => void;
+  onRecorded: (file: File, consentStatement: string) => void;
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -34,11 +34,9 @@ export function MeetingLiveCapture({
   const [statement, setStatement] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
-  const [result, setResult] = useState<{ file: File; url: string } | null>(null);
 
   const sessionRef = useRef<ReturnType<typeof createMeetingCaptureSession> | null>(null);
   const tokenRef = useRef(0); // invalidates callbacks of stale sessions
-  const urlRef = useRef<string | null>(null);
   const busyRef = useRef(onBusyChange);
   busyRef.current = onBusyChange;
 
@@ -47,18 +45,12 @@ export function MeetingLiveCapture({
     busyRef.current?.(busy);
   }, [busy]);
 
-  const revoke = () => {
-    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-    urlRef.current = null;
-  };
-
-  // Unmount: invalidate callbacks, discard session, revoke URL, release busy.
+  // Unmount: invalidate callbacks, discard session, release busy.
   useEffect(
     () => () => {
       tokenRef.current++;
       sessionRef.current?.discard();
       sessionRef.current = null;
-      revoke();
       busyRef.current?.(false);
     },
     [],
@@ -96,8 +88,6 @@ export function MeetingLiveCapture({
     )
       return;
     setError(null);
-    revoke();
-    setResult(null);
     const token = ++tokenRef.current;
     const live = () => tokenRef.current === token;
     const s = createMeetingCaptureSession({
@@ -105,11 +95,9 @@ export function MeetingLiveCapture({
       onComplete: (file) => {
         if (!live()) return;
         sessionRef.current = null;
-        revoke();
-        const url = URL.createObjectURL(file);
-        urlRef.current = url;
-        setResult({ file, url });
-        setPhase("ready");
+        setElapsed(0);
+        setPhase("idle");
+        onRecorded(file, statement.trim());
       },
       onError: (msg) => {
         if (!live()) return;
@@ -136,17 +124,8 @@ export function MeetingLiveCapture({
     tokenRef.current++;
     sessionRef.current?.discard();
     sessionRef.current = null;
-    revoke();
-    setResult(null);
     setElapsed(0);
     setPhase("idle");
-  };
-
-  const use = () => {
-    if (!result) return;
-    const f = result.file;
-    discard();
-    onUseRecording(f);
   };
 
   const canStart =
@@ -171,7 +150,8 @@ export function MeetingLiveCapture({
       <p className="text-xs leading-relaxed text-muted-foreground">
         Start, then pick the meeting tab or screen and turn on <strong>“Share tab audio”</strong>{" "}
         (or system audio). Your microphone is mixed in. Only audio is kept. Lexy does not join the
-        call and does not identify speakers. Stopping the share ends the recording.
+        call and does not identify speakers. When you press Stop or end the share, Lexy uploads and
+        transcribes the recording automatically, using the Spoken language selected below.
       </p>
 
       {phase === "idle" && (
@@ -186,7 +166,8 @@ export function MeetingLiveCapture({
               data-testid="checkbox-capture-consent"
             />
             <Label htmlFor="mlc-consent" className="text-sm font-normal leading-snug">
-              Everyone in this meeting has been told it will be recorded and has agreed.
+              Everyone in this meeting has been told it will be recorded and processed by AI, and
+              has agreed.
             </Label>
           </div>
           <Textarea
@@ -252,7 +233,7 @@ export function MeetingLiveCapture({
               onClick={() => sessionRef.current?.stop()}
               data-testid="button-capture-stop"
             >
-              <Square className="h-3.5 w-3.5" /> Stop
+              <Square className="h-3.5 w-3.5" /> Stop and process
             </Button>
             <Button
               type="button"
@@ -261,40 +242,6 @@ export function MeetingLiveCapture({
               className="gap-1.5"
               onClick={discard}
               data-testid="button-capture-discard"
-            >
-              <Trash2 className="h-3.5 w-3.5" /> Discard
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {phase === "ready" && result && (
-        <div className="space-y-2">
-          <audio
-            controls
-            preload="metadata"
-            src={result.url}
-            className="w-full"
-            data-testid="audio-capture-preview"
-          />
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              size="sm"
-              className="gap-1.5"
-              disabled={disabled}
-              onClick={use}
-              data-testid="button-capture-use"
-            >
-              <Check className="h-3.5 w-3.5" /> Use recording
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="gap-1.5"
-              onClick={discard}
-              data-testid="button-capture-discard-ready"
             >
               <Trash2 className="h-3.5 w-3.5" /> Discard
             </Button>

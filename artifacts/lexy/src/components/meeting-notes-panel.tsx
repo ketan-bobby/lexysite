@@ -368,9 +368,10 @@ function MeetingNotesInner({ candidateId, jobId }: { candidateId: string; jobId:
 
       <UploadCard
         base={base}
-        onUploaded={(n) => {
+        onUploaded={(n, processNow) => {
           invalidate(n.id);
           setSelectedId(n.id);
+          if (processNow) processM.mutate({ id: n.id, separateSpeakers: false });
         }}
       />
 
@@ -605,7 +606,13 @@ function MeetingNotesInner({ candidateId, jobId }: { candidateId: string; jobId:
   );
 }
 
-function UploadCard({ base, onUploaded }: { base: string; onUploaded: (n: MeetingNote) => void }) {
+function UploadCard({
+  base,
+  onUploaded,
+}: {
+  base: string;
+  onUploaded: (n: MeetingNote, processNow: boolean) => void;
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -630,23 +637,24 @@ function UploadCard({ base, onUploaded }: { base: string; onUploaded: (n: Meetin
   };
 
   const upload = useMutation({
-    mutationFn: async () => {
+    // `recorded` is a just-stopped browser capture; without it, the chosen file is sent.
+    mutationFn: async (recorded?: { file: File; title: string; statement: string }) => {
       const fd = new FormData();
-      fd.append("file", file!);
-      fd.append("title", title.trim());
+      fd.append("file", recorded?.file ?? file!);
+      fd.append("title", recorded?.title ?? title.trim());
       fd.append("language", language);
       fd.append("consent", "true");
-      fd.append("consentStatement", statement.trim());
+      fd.append("consentStatement", recorded?.statement ?? statement.trim());
       if (planned.trim()) fd.append("plannedQuestions", planned.trim());
       const res = await apiFetch(base, { method: "POST", body: fd });
       if (!res.ok) throw new Error(await readError(res));
       return res.json() as Promise<MeetingNote>;
     },
     onMutate: () => setError(null),
-    onSuccess: (n) => {
+    onSuccess: (n, recorded) => {
       reset();
       setCaptureKey((k) => k + 1);
-      onUploaded(n);
+      onUploaded(n, !!recorded);
     },
     onError: (e: Error) => setError(e.message),
   });
@@ -712,9 +720,15 @@ function UploadCard({ base, onUploaded }: { base: string; onUploaded: (n: Meetin
             key={captureKey}
             disabled={upload.isPending || checking}
             onBusyChange={setCaptureBusy}
-            onUseRecording={(f) => {
+            onRecorded={(recorded, consentStatement) => {
               if (inputRef.current) inputRef.current.value = "";
-              void pick(f);
+              const name = title.trim() || `Meeting ${new Date().toLocaleString()}`;
+              // Kept in the form so a failed upload can be retried without re-recording.
+              setFile(recorded);
+              setTitle(name);
+              setConsent(true);
+              setStatement(consentStatement);
+              upload.mutate({ file: recorded, title: name, statement: consentStatement });
             }}
           />
         </div>
@@ -722,7 +736,7 @@ function UploadCard({ base, onUploaded }: { base: string; onUploaded: (n: Meetin
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (canSubmit) upload.mutate();
+            if (canSubmit) upload.mutate(undefined);
           }}
         >
           <fieldset disabled={captureBusy} className="space-y-4 disabled:opacity-60">

@@ -565,6 +565,11 @@ tables, columns, functions, triggers, grants and RLS remain unverified.
 
 ### External-host read-only ATS audit
 
+Current verification status and operator evidence requirements are recorded in
+[ATS production verification — 2026-11-28](ats-production-verification-2026-11-28.md).
+Production remains unverified. The current audit contract also includes later
+Zoho schema; the historical check count below is not the current contract size.
+
 The owner confirmed external production hosting. The existing schema-audit
 command now supports a separate ATS scope. Run it from the matching source
 checkout on the production host, with dependencies installed and its existing

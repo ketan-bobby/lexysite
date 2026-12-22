@@ -442,14 +442,15 @@ Return JSON with: screeningScore (0-100), extractedSkills (array), missingSkills
 });
 
 // ── GET /resume-screens/:candidateId ──────────────────────────────────────────
-// Return the most recent resume screen for a candidate (404 if none exists).
+// Return the most recent resume screen for a candidate. "Never screened" is a
+// normal state, so it is 204 (no console error in the browser), not 404.
 router.get("/resume-screens/:candidateId", async (req, res) => {
   const gate = await gateCandidate(req, res, req.params.candidateId);
   if (!gate) return;
   const [screen] = await db.select().from(resumeScreensTable)
     .where(eq(resumeScreensTable.candidateId, req.params.candidateId))
     .orderBy(desc(resumeScreensTable.createdAt)).limit(1);
-  if (!screen) { res.status(404).json({ error: "Not found" }); return; }
+  if (!screen) { res.status(204).end(); return; }
   res.json({ ...screen, createdAt: screen.createdAt.toISOString() });
 });
 

@@ -24,6 +24,7 @@ import { AuthProvider } from "@/lib/auth-context";
 import "@/index.css";
 const nativeFetch = window.fetch.bind(window);
 window.fetch = (url, init) => {
+  if (init?.body instanceof FormData) window.uploadedFile = init.body.get("file");
   if (init?.body instanceof FormData) window.uploadContract =
     [...init.body.entries()].map(([key,value]) => [key, value instanceof File
       ? {name:value.name,type:value.type,size:value.size} : value]);
@@ -475,41 +476,12 @@ try {
   );
   await wait(1300);
   await page.locator(selector("button-capture-stop")).click();
-  try {
-    await page.waitForSelector(selector("audio-capture-preview"), { timeout: 10000 });
-  } catch (error) {
-    record(
-      "capture finalization diagnostics",
-      false,
-      await page.$eval(selector("panel-meeting-live-capture"), (el) => el.innerText),
-    );
-    record(
-      "synthetic audio diagnostics",
-      false,
-      JSON.stringify(
-        await page.evaluate(() => ({
-          events: window.captureEvents,
-          contexts: window.captureAllContexts.map((context) => ({
-            state: context.state,
-            time: context.currentTime,
-          })),
-          tracks: window.captureFixture.streams.map((stream) =>
-            stream
-              .getTracks()
-              .map((track) => ({ kind: track.kind, state: track.readyState, muted: track.muted })),
-          ),
-        })),
-      ),
-    );
-    throw error;
-  }
-  const capturePreview = await page.$eval(selector("audio-capture-preview"), (el) => ({
-    src: el.src,
-    autoplay: el.autoplay,
-  }));
-  const signal = await page.$eval(selector("audio-capture-preview"), async (el) => {
+  await page.waitForFunction(() =>
+    document.body.innerText.includes("Synthetic summary: candidate discussed project delivery."),
+  );
+  const signal = await page.evaluate(async () => {
     const context = new OfflineAudioContext(1, 1, 48000);
-    const buffer = await context.decodeAudioData(await (await fetch(el.src)).arrayBuffer());
+    const buffer = await context.decodeAudioData(await window.uploadedFile.arrayBuffer());
     return {
       duration: buffer.duration,
       audible: buffer.getChannelData(0).some((sample) => Math.abs(sample) > 0.001),
@@ -520,33 +492,30 @@ try {
     signal.duration > 0.5 && signal.audible,
     JSON.stringify(signal),
   );
+  const captured = Object.fromEntries(await page.evaluate(() => window.uploadContract));
   record(
-    "stopped recording has a local preview, releases sources and never auto-uploads",
-    capturePreview.src.startsWith("blob:") &&
-      !capturePreview.autoplay &&
-      (await page.evaluate(() =>
-        window.captureFixture.streams.every((s) =>
-          s.getTracks().every((t) => t.readyState === "ended"),
-        ),
-      )) &&
-      uploads.length === 0 &&
-      processes.length === 0,
+    "stop releases sources, then uploads and processes exactly once",
+    (await page.evaluate(() =>
+      window.captureFixture.streams.every((s) =>
+        s.getTracks().every((t) => t.readyState === "ended"),
+      ),
+    )) &&
+      uploads.length === 1 &&
+      processes.length === 1 &&
+      captured.consent === "true" &&
+      captured.consentStatement === "Both participants agreed before this synthetic test.",
   );
-  await page.locator(selector("button-capture-use")).click();
-  await page.waitForFunction(() =>
-    document.querySelector('[data-testid="text-meeting-file"]')?.textContent.includes(".webm"),
-  );
-  record(
-    "use-recording selects the captured file but still requires explicit upload consent",
-    (await page.$eval(selector("button-upload-meeting"), (el) => el.disabled)) &&
-      uploads.length === 0,
-  );
+  // Start the manual upload checks from an empty server again.
+  current = null;
+  uploads.length = 0;
+  processes.length = 0;
+  processStarted = false;
   await page.evaluate(() => window.setContext({ candidateId: "cand-b", jobId: "job-a" }));
   await wait(250);
   await page.evaluate(() => window.setContext({ candidateId: "cand-a", jobId: "job-a" }));
   await page.waitForSelector(selector("button-capture-start"));
   record(
-    "changing candidate clears unsaved capture",
+    "changing candidate clears the previous capture",
     !(await page.$(selector("text-meeting-file"))),
   );
   await page.locator(selector("checkbox-capture-consent")).click();
@@ -559,13 +528,11 @@ try {
   await page.waitForSelector(selector("button-capture-start"));
   record(
     "discard releases capture tracks without a file or upload",
-    !(await page.$(selector("audio-capture-preview"))) &&
-      (await page.evaluate(() =>
-        window.captureFixture.streams.every((s) =>
-          s.getTracks().every((t) => t.readyState === "ended"),
-        ),
-      )) &&
-      uploads.length === 0,
+    (await page.evaluate(() =>
+      window.captureFixture.streams.every((s) =>
+        s.getTracks().every((t) => t.readyState === "ended"),
+      ),
+    )) && uploads.length === 0,
   );
   await page.evaluate(() => Promise.all(window.captureFixture.contexts.map((c) => c.close())));
   await page.waitForFunction(() => document.body.innerText.includes("No meeting recordings yet"));

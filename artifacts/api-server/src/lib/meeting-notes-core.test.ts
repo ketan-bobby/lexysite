@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { withMeetingAudio } from "./meeting-notes-media";
@@ -79,4 +80,17 @@ test("real media decoder creates bounded mono WAV parts without provider calls",
     assert.ok(decoded.length > pcm.length);
   });
   await assert.rejects(withMeetingAudio(Buffer.from("not a recording"), async () => "unexpected"));
+});
+
+test("decodes a browser-style WebM that has no duration header", async () => {
+  // Writing to a pipe, like MediaRecorder, leaves the duration unwritten.
+  const webm = execFileSync(
+    "ffmpeg",
+    ["-v", "error", "-f", "lavfi", "-i", "sine=duration=2", "-c:a", "libopus", "-f", "webm", "-"],
+    { maxBuffer: 1_000_000 },
+  );
+  await withMeetingAudio(webm, async (parts, read) => {
+    assert.equal(parts.length, 1);
+    assert.ok((await read(parts[0])).length > 60_000);
+  });
 });
