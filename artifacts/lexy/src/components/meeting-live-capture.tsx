@@ -200,8 +200,11 @@ export function MeetingLiveCapture({
             data-testid="input-capture-consent-statement"
           />
           <p className="text-[11px] text-muted-foreground">
-            At least {MIN_CAPTURE_STATEMENT} characters ({statement.trim().length}/
-            {MIN_CAPTURE_STATEMENT}). Upload consent below is still required.
+            {statement.trim().length < MIN_CAPTURE_STATEMENT
+              ? `Type ${MIN_CAPTURE_STATEMENT - statement.trim().length} more characters about how consent was obtained to enable Start recording.`
+              : !consent
+                ? "Tick the consent box above to enable Start recording."
+                : "Consent details complete."}
           </p>
           <Button
             type="button"

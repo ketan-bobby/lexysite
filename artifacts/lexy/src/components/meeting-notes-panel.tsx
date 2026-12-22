@@ -202,6 +202,60 @@ export function MeetingNotesPanel({
   );
 }
 
+/** Picks a role the server will accept: a matched role alone has no meeting notes. */
+export function CandidateMeetingNotes({
+  candidateId,
+  preferredJobIds,
+}: {
+  candidateId: string;
+  preferredJobIds: (string | null)[];
+}) {
+  const roles = useQuery<{ jobIds: string[] }>({
+    queryKey: ["meeting-note-roles", candidateId],
+    queryFn: async () => {
+      const res = await apiFetch(
+        `${apiBase}/candidates/${encodeURIComponent(candidateId)}/meeting-notes-roles`,
+      );
+      if (!res.ok) throw new Error(await readError(res));
+      return res.json();
+    },
+    retry: false,
+  });
+
+  if (roles.isLoading) return <Skeleton className="h-40 w-full" />;
+  if (roles.isError || !roles.data) {
+    return (
+      <Card className="border-dashed">
+        <CardContent className="py-14 text-center">
+          <AlertTriangle className="mx-auto mb-3 h-8 w-8 text-destructive" />
+          <h3 className="font-semibold">Could not load meeting notes</h3>
+          <p className="mt-2 text-sm text-muted-foreground">{roles.error?.message}</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => roles.refetch()}>
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+  const { jobIds } = roles.data;
+  const jobId = preferredJobIds.find((id) => id && jobIds.includes(id)) ?? jobIds[0];
+  if (!jobId) {
+    return (
+      <Card className="border-dashed">
+        <CardContent className="py-14 text-center">
+          <Briefcase className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+          <h3 className="font-semibold">No job application for meeting notes</h3>
+          <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
+            Meeting notes need this candidate to be added to a work order you have access to. A
+            talent match alone is not enough.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+  return <MeetingNotesPanel candidateId={candidateId} jobId={jobId} />;
+}
+
 export default MeetingNotesPanel;
 
 function MeetingNotesInner({ candidateId, jobId }: { candidateId: string; jobId: string }) {

@@ -11,6 +11,7 @@ import {
 import {
   MeetingNotesError,
   meetingScope,
+  meetingRoles,
   meetingNotes,
   meetingNote,
   meetingNoteDTO,
@@ -52,6 +53,17 @@ async function scope(req: Request) {
   const candidateId = identifier.parse(req.params.candidateId);
   return meetingScope(req.resolvedUser!.id, jobId, candidateId);
 }
+
+router.get(
+  "/candidates/:candidateId/meeting-notes-roles",
+  resolveUser,
+  async (req, res): Promise<void> => {
+    const candidateId = identifier.parse(req.params.candidateId);
+    res
+      .set("Cache-Control", "no-store")
+      .json({ jobIds: await meetingRoles(req.resolvedUser!.id, candidateId) });
+  },
+);
 
 // Authenticate and authorize before receiving private media.
 router.use(base, resolveUser, async (req: Request, _res: Response, next: NextFunction) => {

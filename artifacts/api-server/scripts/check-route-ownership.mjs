@@ -169,6 +169,7 @@ const EXEMPT_RE = new RegExp(`\\b(?:${EXEMPTION_TOKENS.join("|")})\\b`);
  *     and then removed from this list — do NOT add new KNOWN GAP entries.
  */
 const ALLOWLIST = new Map([
+  ["src/routes/meeting-notes.ts GET /candidates/:candidateId/meeting-notes-roles", "resolveUser plus meetingRoles: every returned job id passes meetingScope (calendarStaff role, getDataScopeTenantIds, recruiter assignment / hiring-manager ownership, application and erasure checks); returns job ids only"],
   ["src/routes/outlook-candidate-invitations.ts POST /outlook-calendar/schedules/:scheduleId/invitation", "Stored-role calendarStaff plus visibleSchedule (getDataScopeTenantIds, recruiterOwnsResource and calendarScheduleVisible); lockCurrent repeats that gate after schedule/application/job/candidate locks; explicit revision and canonical-email checks, erasure/DNC and approval checks, server-private one-attempt receipt. Request-role PostgreSQL fixture verifies candidate denial, stale recipient/version rejection and private-table denial."],
   ["src/routes/interview-booking-links.ts POST /public/interview-booking/choose", "32-byte bearer capability, SHA-256 lookup; resolveLink gates live candidate/application/job/schedule, approval, erasure, expiry and revisions under the schedule row lock; consumes atomically with native confirmation and event"],
   ["src/routes/controlled-offers.ts GET /controlled-offers/public/:token", "256-bit offer token SHA-256 lookup; current candidate privacy seal and work-order approval; no private assessment data"],

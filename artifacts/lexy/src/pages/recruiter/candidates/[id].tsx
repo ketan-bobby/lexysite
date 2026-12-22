@@ -74,7 +74,7 @@ import type { Evaluation, EvaluationGetResponse, RecommendationBand } from "@/li
 import { CandidateEvaluationReport } from "@/components/recruiter/CandidateEvaluationReport";
 import { SendToHiringManagerModal, type HmIncludeOpts } from "@/components/share/SendToHiringManagerModal";
 // ── Connection Engine (additive import) ───────────────────────────────────────
-import { MeetingNotesPanel } from "@/components/meeting-notes-panel";
+import { CandidateMeetingNotes } from "@/components/meeting-notes-panel";
 import { ConnectionStrengthBadge, ConnectionStrengthPanel, useConnectionScore } from "@/components/ui-custom/ConnectionStrengthBadge";
 
 // Verification risk-score cutoff (INVERTED: above = high risk; own cutoff, not the match band).
@@ -1944,7 +1944,7 @@ export default function CandidateProfile() {
         </TabsContent>
 
         <TabsContent value="meeting-notes" className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-          <MeetingNotesPanel candidateId={candidateId} jobId={new URLSearchParams(window.location.search).get("jobId") ?? evalJobId} />
+          <CandidateMeetingNotes candidateId={candidateId} preferredJobIds={[new URLSearchParams(window.location.search).get("jobId"), ...scoredRoles.map((m) => m.jobId), ...matchedRoles.map((m) => m.jobId)]} />
         </TabsContent>
 
         <TabsContent value="evaluation" className="animate-in fade-in slide-in-from-bottom-4 duration-500">

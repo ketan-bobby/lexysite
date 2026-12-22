@@ -96,6 +96,25 @@ export async function meetingScope(
   return { actorId, jobId, candidateId, tenantId: job.tenantId };
 }
 
+/** Roles where this staff member may open meeting notes: the candidate applied
+ *  to the job and meetingScope (the gate every notes route uses) accepts it. */
+export async function meetingRoles(actorId: string, candidateId: string): Promise<string[]> {
+  const rows = await dbAdmin
+    .select({ jobId: applicationsTable.jobId })
+    .from(applicationsTable)
+    .where(eq(applicationsTable.candidateId, candidateId));
+  const jobIds: string[] = [];
+  for (const jobId of new Set(rows.map((r) => r.jobId))) {
+    try {
+      await meetingScope(actorId, jobId, candidateId);
+      jobIds.push(jobId);
+    } catch (error) {
+      if (!(error instanceof MeetingNotesError && error.status === 404)) throw error;
+    }
+  }
+  return jobIds;
+}
+
 const noteWhere = (scope: MeetingScope, id?: string) =>
   and(
     eq(meetingNotesTable.tenantId, scope.tenantId),
