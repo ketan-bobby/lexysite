@@ -491,6 +491,8 @@ async function processMeetingNote(
       .set({ ...values, updatedAt: new Date() })
       .where(and(noteWhere(scope, note.id), eq(meetingNotesTable.processingToken, token)));
   };
+  // Named in the failure message so staff can tell which dependency broke.
+  let step = "loading the stored recording";
   try {
     await currentAttempt();
     const response = await storage.downloadObject(
@@ -500,7 +502,9 @@ async function processMeetingNote(
     const bytes = await boundedRecordingBody(response, MAX_MEETING_BYTES);
     let speakerEvidence: Awaited<ReturnType<typeof transcribeMeetingSpeakers>>["evidence"] | null =
       null;
+    step = "preparing the audio";
     const transcript = await withMeetingAudio(bytes, async (parts, read) => {
+      step = separateSpeakers ? "separating speakers" : "transcribing";
       if (separateSpeakers) {
         await currentAttempt();
         const result = await transcribeMeetingSpeakers({
@@ -527,7 +531,9 @@ async function processMeetingNote(
         currentAttempt,
       );
     });
+    step = "saving the transcript";
     await persist({ transcript, speakerEvidence });
+    step = "writing the summary";
     const request = meetingSummaryPrompt(transcript);
     await currentAttempt();
     // Meeting summaries only; the shared default model is unchanged.
@@ -544,9 +550,20 @@ async function processMeetingNote(
       processingToken: null,
       error: null,
     });
-  } catch {
+  } catch (err) {
     // Never log captured audio/transcript, provider exception payloads or contact data.
-    logger.warn({ noteId: note.id }, "[meeting-notes] Processing did not complete");
+    const { code, status } = (err ?? {}) as { code?: unknown; status?: unknown };
+    logger.warn(
+      { noteId: note.id, step, code, status },
+      "[meeting-notes] Processing did not complete",
+    );
+    // ENOENT while preparing audio means ffprobe/ffmpeg could not be started.
+    const reason =
+      step === "preparing the audio" && code === "ENOENT"
+        ? " The server is missing ffmpeg; ask your administrator to install it."
+        : typeof status === "number"
+          ? ` The service returned error ${status}.`
+          : "";
     try {
       // Do not require old actor authority to retire this exact lease. The DB
       // erasure trigger still fences candidate persistence.
@@ -556,8 +573,7 @@ async function processMeetingNote(
           status: "failed",
           processingToken: null,
           updatedAt: new Date(),
-          error:
-            "Processing did not complete. Check recording audio, supported duration, provider availability and current access before an explicit retry.",
+          error: `Processing did not complete while ${step}.${reason}`,
         })
         .where(and(noteWhere(scope, note.id), eq(meetingNotesTable.processingToken, token)));
     } catch {

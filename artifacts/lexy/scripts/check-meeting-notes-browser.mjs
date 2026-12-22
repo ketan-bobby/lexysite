@@ -443,14 +443,10 @@ try {
     });
   });
   record(
-    "live capture requires consent before requesting devices",
-    (await page.$eval(selector("button-capture-start"), (el) => el.disabled)) &&
+    "consent script is shown and no devices are requested before Start",
+    (await page.$eval(selector("text-consent-script"), (el) => el.innerText.includes("I agree"))) &&
       (await page.evaluate(() => window.captureFixture.calls)) === 0,
   );
-  await page.locator(selector("checkbox-capture-consent")).click();
-  await page
-    .locator(selector("input-capture-consent-statement"))
-    .fill("Both participants agreed before this synthetic test.");
   await page.evaluate(() => {
     window.captureFixture.mode = "no-audio";
   });
@@ -474,6 +470,11 @@ try {
       uploads.length === 0 &&
       processes.length === 0,
   );
+  record(
+    "Stop is unavailable until everyone agreed",
+    await page.$eval(selector("button-capture-stop"), (el) => el.disabled),
+  );
+  await page.locator(selector("button-capture-agreed")).click();
   await wait(1300);
   await page.locator(selector("button-capture-stop")).click();
   await page.waitForFunction(() =>
@@ -503,7 +504,7 @@ try {
       uploads.length === 1 &&
       processes.length === 1 &&
       captured.consent === "true" &&
-      captured.consentStatement === "Both participants agreed before this synthetic test.",
+      captured.consentStatement.startsWith("Consent script read aloud on the recording."),
   );
   // Start the manual upload checks from an empty server again.
   current = null;
@@ -518,22 +519,39 @@ try {
     "changing candidate clears the previous capture",
     !(await page.$(selector("text-meeting-file"))),
   );
-  await page.locator(selector("checkbox-capture-consent")).click();
-  await page
-    .locator(selector("input-capture-consent-statement"))
-    .fill("Both participants agreed before this synthetic test.");
   await page.locator(selector("button-capture-start")).click();
-  await page.waitForSelector(selector("button-capture-stop"));
-  await page.locator(selector("button-capture-discard")).click();
+  await page.waitForSelector(selector("button-capture-declined"));
+  await page.locator(selector("button-capture-declined")).click();
   await page.waitForSelector(selector("button-capture-start"));
   record(
-    "discard releases capture tracks without a file or upload",
+    "a refusal releases capture tracks without a file or upload",
     (await page.evaluate(() =>
       window.captureFixture.streams.every((s) =>
         s.getTracks().every((t) => t.readyState === "ended"),
       ),
     )) && uploads.length === 0,
   );
+  const firstNewStream = await page.evaluate(() => window.captureFixture.streams.length);
+  await page.locator(selector("button-capture-start")).click();
+  await page.waitForSelector(selector("button-capture-agreed"));
+  await wait(1300);
+  // "Stop sharing" in the browser's own bar ends the shared display track.
+  await page.evaluate((from) => {
+    // The fixture's display stream is audio-only and requested before the microphone.
+    window.captureFixture.streams[from].getTracks()[0].onended();
+  }, firstNewStream);
+  await page.waitForSelector(selector("text-meeting-file"));
+  await wait(500);
+  record(
+    "ending the share without confirmed consent keeps the file and uploads nothing",
+    uploads.length === 0 &&
+      processes.length === 0 &&
+      (await page.$eval(selector("button-upload-meeting"), (el) => el.disabled)),
+  );
+  await page.evaluate(() => window.setContext({ candidateId: "cand-b", jobId: "job-a" }));
+  await wait(250);
+  await page.evaluate(() => window.setContext({ candidateId: "cand-a", jobId: "job-a" }));
+  await page.waitForSelector(selector("button-capture-start"));
   await page.evaluate(() => Promise.all(window.captureFixture.contexts.map((c) => c.close())));
   await page.waitForFunction(() => document.body.innerText.includes("No meeting recordings yet"));
   await page.screenshot({ path: path.join(testRoot, "meeting-notes-empty.png"), fullPage: true });

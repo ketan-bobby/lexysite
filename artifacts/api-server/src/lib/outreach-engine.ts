@@ -513,7 +513,7 @@ export async function sendScheduledMessages(campaignId: string) {
         || process.env.APP_BASE_URL?.trim()
         || replitPrimaryDomain
         || process.env.REPLIT_DEV_DOMAIN?.trim()
-        || "https://app.l3xy.ai";
+        || "http://localhost:8080";
       const baseAbs = baseUrl.startsWith("http") ? baseUrl : `https://${baseUrl}`;
       const quick = buildQuickReplyBlocks(msg.enrollmentId, baseAbs);
       const fullText = `${msg.body || ""}${quick.text}`;

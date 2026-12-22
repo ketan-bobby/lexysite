@@ -726,8 +726,9 @@ function UploadCard({
               // Kept in the form so a failed upload can be retried without re-recording.
               setFile(recorded);
               setTitle(name);
-              setConsent(true);
-              setStatement(consentStatement);
+              setConsent(!!consentStatement);
+              setStatement(consentStatement ?? "");
+              if (!consentStatement) return;
               upload.mutate({ file: recorded, title: name, statement: consentStatement });
             }}
           />

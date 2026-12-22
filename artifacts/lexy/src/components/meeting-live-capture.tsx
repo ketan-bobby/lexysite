@@ -5,15 +5,13 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { AlertTriangle, Loader2, Mic, Square, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Loader2, Mic, Square, Trash2 } from "lucide-react";
 import { createMeetingCaptureSession } from "@/lib/meeting-live-capture";
 import { MEETING_RECORDING_LIMIT_LABEL } from "@/lib/meeting-recording-limits";
 
 type Phase = "idle" | "requesting" | "recording" | "stopping" | "ready";
-const MIN_CAPTURE_STATEMENT = 12;
+export const CONSENT_SCRIPT =
+  "My name is [your name]. I agree to this meeting being recorded, and to the recording being transcribed and summarised by AI for this hiring process.";
 
 function fmt(s: number) {
   const m = Math.floor(s / 60);
@@ -25,13 +23,14 @@ export function MeetingLiveCapture({
   disabled,
   onBusyChange,
 }: {
-  onRecorded: (file: File, consentStatement: string) => void;
+  /** consentStatement is null when nobody confirmed that everyone agreed. */
+  onRecorded: (file: File, consentStatement: string | null) => void;
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
-  const [consent, setConsent] = useState(false);
-  const [statement, setStatement] = useState("");
+  const [agreed, setAgreed] = useState(false);
+  const statementRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
 
@@ -80,14 +79,10 @@ export function MeetingLiveCapture({
   }, [phase]);
 
   const start = async () => {
-    if (
-      sessionRef.current ||
-      disabled ||
-      !consent ||
-      statement.trim().length < MIN_CAPTURE_STATEMENT
-    )
-      return;
+    if (sessionRef.current || disabled) return;
     setError(null);
+    setAgreed(false);
+    statementRef.current = null;
     const token = ++tokenRef.current;
     const live = () => tokenRef.current === token;
     const s = createMeetingCaptureSession({
@@ -97,7 +92,11 @@ export function MeetingLiveCapture({
         sessionRef.current = null;
         setElapsed(0);
         setPhase("idle");
-        onRecorded(file, statement.trim());
+        if (!statementRef.current)
+          setError(
+            "Not uploaded, because consent wasn't confirmed. If everyone agreed, complete the consent section below and press Upload recording. Otherwise reload the page to delete it.",
+          );
+        onRecorded(file, statementRef.current);
       },
       onError: (msg) => {
         if (!live()) return;
@@ -128,8 +127,21 @@ export function MeetingLiveCapture({
     setPhase("idle");
   };
 
-  const canStart =
-    !disabled && consent && statement.trim().length >= MIN_CAPTURE_STATEMENT && phase === "idle";
+  const confirmAgreed = () => {
+    statementRef.current = `Consent script read aloud on the recording. Recorder confirmed on ${new Date().toLocaleString()} that every participant agreed.`;
+    setAgreed(true);
+  };
+
+  const script = (
+    <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+      <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+        Ask each person to read this aloud
+      </p>
+      <p className="mt-1 text-base leading-relaxed" data-testid="text-consent-script">
+        “{CONSENT_SCRIPT}”
+      </p>
+    </div>
+  );
 
   return (
     <div
@@ -150,54 +162,58 @@ export function MeetingLiveCapture({
       <p className="text-xs leading-relaxed text-muted-foreground">
         Start, then pick the meeting tab or screen and turn on <strong>“Share tab audio”</strong>{" "}
         (or system audio). Your microphone is mixed in. Only audio is kept. Lexy does not join the
-        call and does not identify speakers. When you press Stop or end the share, Lexy uploads and
-        transcribes the recording automatically, using the Spoken language selected below.
+        call and does not identify speakers. First have everyone read the script below and press
+        Everyone agreed. When you press Stop, Lexy uploads and transcribes the recording
+        automatically, using the Spoken language selected below.
       </p>
 
       {phase === "idle" && (
-        <div className="space-y-2">
-          <div className="flex items-start gap-2.5">
-            <Checkbox
-              id="mlc-consent"
-              checked={consent}
-              disabled={disabled}
-              onCheckedChange={(v) => setConsent(v === true)}
-              className="mt-0.5"
-              data-testid="checkbox-capture-consent"
-            />
-            <Label htmlFor="mlc-consent" className="text-sm font-normal leading-snug">
-              Everyone in this meeting has been told it will be recorded and processed by AI, and
-              has agreed.
-            </Label>
-          </div>
-          <Textarea
-            id="mlc-statement"
-            aria-label="How consent to record was obtained"
-            rows={2}
-            value={statement}
-            disabled={disabled}
-            onChange={(e) => setStatement(e.target.value)}
-            placeholder="e.g. Asked both participants at 10:02, both agreed verbally."
-            data-testid="input-capture-consent-statement"
-          />
-          <p className="text-[11px] text-muted-foreground">
-            {statement.trim().length < MIN_CAPTURE_STATEMENT
-              ? `Type ${MIN_CAPTURE_STATEMENT - statement.trim().length} more characters about how consent was obtained to enable Start recording.`
-              : !consent
-                ? "Tick the consent box above to enable Start recording."
-                : "Consent details complete."}
-          </p>
+        <div className="space-y-3">
+          {script}
           <Button
             type="button"
             size="sm"
             className="gap-1.5"
-            disabled={!canStart}
+            disabled={disabled}
             onClick={start}
             data-testid="button-capture-start"
           >
             <Mic className="h-3.5 w-3.5" />
             {error ? "Try again" : "Start recording"}
           </Button>
+        </div>
+      )}
+
+      {phase === "recording" && (
+        <div className="space-y-2">
+          {script}
+          {agreed ? (
+            <p className="flex items-center gap-1.5 text-sm" data-testid="status-capture-consent">
+              <Check className="h-4 w-4 text-emerald-600" /> Consent confirmed. Carry on with the
+              meeting.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                className="gap-1.5"
+                onClick={confirmAgreed}
+                data-testid="button-capture-agreed"
+              >
+                <Check className="h-3.5 w-3.5" /> Everyone agreed
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={discard}
+                data-testid="button-capture-declined"
+              >
+                Someone said no: delete
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -229,7 +245,7 @@ export function MeetingLiveCapture({
               size="sm"
               variant="outline"
               className="gap-1.5"
-              disabled={phase !== "recording"}
+              disabled={phase !== "recording" || !agreed}
               onClick={() => sessionRef.current?.stop()}
               data-testid="button-capture-stop"
             >
