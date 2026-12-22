@@ -165,7 +165,7 @@ const STAGE_COLS: StageCol[] = [
   { key: "interview_completed", label: "Interview Done", boardLane: true },
   { key: "hm_review", label: "HM Review", boardLane: true },
   { key: "offer", label: "Offer", boardLane: true },
-  { key: "offer_recommended", label: "Offer Rec'd", boardLane: true },
+  { key: "offer_recommended", label: "Offer Recommended", boardLane: true },
   { key: "offer_extended", label: "Offer Extended", boardLane: true },
   { key: "offer_accepted", label: "Offer Accepted", boardLane: true },
   { key: "hired", label: "Hired", boardLane: false, terminal: "win" },

@@ -1674,7 +1674,7 @@ export default function CandidateProfile() {
               <CardContent className="space-y-2">
                 {hmShares.map((s) => {
                   const decided = s.decision
-                    ? { advance: "Advanced", interview: "Requested interview", pass: "Passed" }[s.decision]
+                    ? { advance: "Manager: advance", interview: "Manager: interview", pass: "Manager: pass" }[s.decision]
                     : null;
                   const decisionColor = s.decision === "advance" ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
                     : s.decision === "interview" ? "text-sky-400 bg-sky-500/10 border-sky-500/20"
