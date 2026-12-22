@@ -5,6 +5,7 @@ import {
   candidatesTable,
   jobsTable,
   auditLogsTable,
+  applicationsTable,
   recruitingJourneysTable as journeys,
   recruitingWorkflowsTable as workflows,
   type ControlledOfferRecord,
@@ -24,6 +25,9 @@ import {
 } from "./recruiting-workflows";
 import { restrictToRealCandidates } from "./synthetic-fixture-scope";
 import { offerView } from "./controlled-offer-view";
+import { changeCandidateStage } from "./change-candidate-stage";
+import { logCandidateEvent } from "./candidate-event-logger";
+import { logger } from "./logger";
 import { sendEmail, type SendEmailInput, type SendEmailResult } from "./email";
 import { vendorUsageScope } from "./vendor-usage";
 import { offerAuthority } from "./offer-routing";
@@ -591,6 +595,54 @@ export function publicOfferView(offer: ControlledOfferRecord): PublicControlledO
   };
 }
 
+// Stages an online acceptance may move forward; closed and later stages stay put.
+const SETTLED_STAGES = [
+  "offer_accepted",
+  "hired",
+  "started",
+  "offer_declined",
+  "rejected",
+  "withdrawn",
+];
+
+/**
+ * Reflects an accepted offer on the pipeline board. Never marks anyone hired or
+ * creates a fee. The acceptance is already recorded, so a failure here is only logged.
+ */
+async function showAcceptanceOnBoard(candidateId: string, jobId: string) {
+  try {
+    const [app] = await dbAdmin
+      .select()
+      .from(applicationsTable)
+      .where(
+        and(eq(applicationsTable.candidateId, candidateId), eq(applicationsTable.jobId, jobId)),
+      )
+      .limit(1);
+    if (!app || SETTLED_STAGES.includes(app.stage)) return;
+    const { changed } = await changeCandidateStage({
+      tenantId: app.tenantId,
+      candidateId,
+      jobId,
+      to: "offer_accepted",
+      actor: { type: "candidate" },
+      source: "controlled_offer",
+      applicationId: app.id,
+    });
+    if (changed)
+      await logCandidateEvent({
+        candidateId,
+        jobId,
+        tenantId: app.tenantId,
+        applicationId: app.id,
+        eventType: "OFFER_ACCEPTED",
+        actorType: "candidate",
+        metadata: { source: "controlled_offer" },
+      });
+  } catch (err) {
+    logger.warn({ err, jobId }, "Offer accepted, but the pipeline stage was not updated");
+  }
+}
+
 export async function respondControlledOffer(
   token: string,
   decision: "accept" | "decline",
@@ -656,5 +708,8 @@ export async function respondControlledOffer(
       };
     },
   );
-  return publicOfferView((await lookupPublicOffer(token)).offer);
+  const { offer } = await lookupPublicOffer(token);
+  if (offer.status === "accepted" && !offer.testOnly)
+    await showAcceptanceOnBoard(original.candidateId, original.jobId);
+  return publicOfferView(offer);
 }

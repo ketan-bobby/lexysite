@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import express from "express";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   dbAdmin,
   pool,
@@ -5034,11 +5034,42 @@ test("controlled offers bind approval to version, send once and record recipient
       .select()
       .from(applicationsTable)
       .where(eq(applicationsTable.jobId, f.jobId));
-    assert.equal(
-      app.stage,
-      "applied",
-      "Offer response must not fabricate employment or call legacy acceptance",
-    );
+    assert.equal(app.stage, "applied", "A test offer must not move the board");
+
+    // The same response to a real (non-test) offer shows on the board, never as hired.
+    const real = await fixture();
+    await real.act("save_draft", { terms });
+    await real.act("submit_review");
+    await real.act("approve");
+    await real.act("send");
+    const realToken = offerEmails.at(-1)!.match(/\/offer\/([a-f0-9]{64})/)![1];
+    const realWorkflow = eq(workflows.jobId, real.jobId);
+    const [stored] = await dbAdmin.select().from(workflows).where(realWorkflow);
+    await dbAdmin
+      .update(workflows)
+      .set({
+        steps: stored.steps.map((step) =>
+          step.controlledOffer
+            ? { ...step, controlledOffer: { ...step.controlledOffer, testOnly: false } }
+            : step,
+        ),
+      })
+      .where(realWorkflow);
+    const accept = () =>
+      request("POST", `/controlled-offers/public/${realToken}`, { decision: "accept" }, null);
+    assert.equal((await accept()).status, 200);
+    assert.equal((await accept()).status, 200);
+    const [moved] = await dbAdmin
+      .select()
+      .from(applicationsTable)
+      .where(
+        and(
+          eq(applicationsTable.jobId, real.jobId),
+          eq(applicationsTable.candidateId, stored.candidateId),
+        ),
+      );
+    assert.equal(moved.stage, "offer_accepted");
+
     const g = await fixture();
     await g.act("save_draft", { terms });
     await g.act("submit_review");
