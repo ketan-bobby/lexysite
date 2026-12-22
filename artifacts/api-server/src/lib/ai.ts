@@ -781,7 +781,10 @@ export async function generateWithAI(
   logger.info({ language, llm: "openai", model }, "LLM → OpenAI");
   const resp = await openaiClient.chat.completions.create({
     model,
-    max_tokens: maxTokens,
+    // gpt-5 and newer reject max_tokens.
+    ...(/^gpt-[5-9]/.test(model)
+      ? { max_completion_tokens: maxTokens }
+      : { max_tokens: maxTokens }),
     messages,
   });
   return resp.choices[0]?.message?.content ?? "";

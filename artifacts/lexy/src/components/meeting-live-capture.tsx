@@ -1,7 +1,7 @@
 /**
  * MeetingLiveCapture — records a human meeting locally in the browser (shared
- * tab/display audio + microphone). Nothing is uploaded or processed here: the
- * user must explicitly hand the file to the existing upload form.
+ * tab/display audio + microphone). On Stop the file is handed to the parent,
+ * which uploads and processes it.
  */
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";

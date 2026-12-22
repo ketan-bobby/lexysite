@@ -530,7 +530,13 @@ async function processMeetingNote(
     await persist({ transcript, speakerEvidence });
     const request = meetingSummaryPrompt(transcript);
     await currentAttempt();
-    const summary = (await generateWithAI(request.prompt, request.system, note.language))?.trim();
+    // Meeting summaries only; the shared default model is unchanged.
+    const summary = (
+      await generateWithAI(request.prompt, request.system, note.language, {
+        model: "gpt-6.1-sol",
+        maxTokens: 8192,
+      })
+    )?.trim();
     if (!summary) throw new Error("Summary unavailable.");
     await persist({
       status: "completed",
