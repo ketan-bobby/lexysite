@@ -23,7 +23,7 @@ import {
   MAX_MEETING_BYTES,
 } from "./meeting-notes-core";
 import { boundedRecordingBody } from "./zoom-recordings-provider";
-import { withMeetingAudio } from "./meeting-notes-media";
+import { meetingAudioOnly, withMeetingAudio } from "./meeting-notes-media";
 import { transcribeMeetingParts } from "./meeting-notes-transcription";
 import { transcribeAudio, deepgramConfigured, deepgramLanguageFor } from "./transcribe";
 import {
@@ -508,8 +508,7 @@ async function processMeetingNote(
       if (separateSpeakers) {
         await currentAttempt();
         const result = await transcribeMeetingSpeakers({
-          bytes,
-          contentType: note.mimeType,
+          ...(await meetingAudioOnly(bytes, note.mimeType)),
           language: note.language,
           tenantId: scope.tenantId,
           jobId: scope.jobId,

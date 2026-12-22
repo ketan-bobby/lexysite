@@ -434,7 +434,17 @@ try {
       configurable: true,
       value: async () => {
         window.captureFixture.calls++;
-        return window.captureFixture.mode === "no-audio" ? new MediaStream() : audio();
+        if (window.captureFixture.mode === "no-audio") return new MediaStream();
+        const stream = await audio();
+        const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+        const paint = canvas.getContext("2d");
+        let frame = 0;
+        setInterval(() => {
+          paint.fillStyle = frame++ % 2 ? "#135" : "#531";
+          paint.fillRect(0, 0, 320, 180);
+        }, 100);
+        stream.addTrack(canvas.captureStream(5).getVideoTracks()[0]);
+        return stream;
       },
     });
     Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
@@ -488,6 +498,20 @@ try {
       audible: buffer.getChannelData(0).some((sample) => Math.abs(sample) > 0.001),
     };
   });
+  const picture = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const el = document.createElement("video");
+        el.onloadeddata = () => resolve({ width: el.videoWidth, type: window.uploadedFile.type });
+        el.onerror = () => resolve({ width: 0, type: window.uploadedFile.type });
+        el.src = URL.createObjectURL(window.uploadedFile);
+      }),
+  );
+  record(
+    "captured file has a video picture",
+    picture.width > 0 && picture.type.startsWith("video/"),
+    JSON.stringify(picture),
+  );
   record(
     "captured file decodes to nonempty audio with an actual synthetic signal",
     signal.duration > 0.5 && signal.audible,
@@ -537,7 +561,7 @@ try {
   await wait(1300);
   // "Stop sharing" in the browser's own bar ends the shared display track.
   await page.evaluate((from) => {
-    // The fixture's display stream is audio-only and requested before the microphone.
+    // The display stream is requested before the microphone.
     window.captureFixture.streams[from].getTracks()[0].onended();
   }, firstNewStream);
   await page.waitForSelector(selector("text-meeting-file"));

@@ -1,6 +1,6 @@
 /**
  * MeetingLiveCapture — records a human meeting locally in the browser (shared
- * tab/display audio + microphone). On Stop the file is handed to the parent,
+ * tab/display video and audio + microphone). On Stop the file is handed to the parent,
  * which uploads and processes it.
  */
 import { useEffect, useRef, useState } from "react";
@@ -11,7 +11,7 @@ import { MEETING_RECORDING_LIMIT_LABEL } from "@/lib/meeting-recording-limits";
 
 type Phase = "idle" | "requesting" | "recording" | "stopping" | "ready";
 export const CONSENT_SCRIPT =
-  "My name is [your name]. I agree to this meeting being recorded, and to the recording being transcribed and summarised by AI for this hiring process.";
+  "My name is [your name]. I agree to this meeting being recorded on video and audio, and to the recording being transcribed and summarised by AI for this hiring process.";
 
 function fmt(s: number) {
   const m = Math.floor(s / 60);
@@ -161,10 +161,11 @@ export function MeetingLiveCapture({
       </p>
       <p className="text-xs leading-relaxed text-muted-foreground">
         Start, then pick the meeting tab or screen and turn on <strong>“Share tab audio”</strong>{" "}
-        (or system audio). Your microphone is mixed in. Only audio is kept. Lexy does not join the
-        call and does not identify speakers. First have everyone read the script below and press
-        Everyone agreed. When you press Stop, Lexy uploads and transcribes the recording
-        automatically, using the Spoken language selected below.
+        (or system audio). Your microphone is mixed in. The video is what you share, so keep the
+        participants’ tiles visible. Lexy does not join the call and does not identify speakers.
+        First have everyone read the script below and press Everyone agreed. When you press Stop,
+        Lexy uploads and transcribes the recording automatically, using the Spoken language selected
+        below.
       </p>
 
       {phase === "idle" && (
@@ -236,7 +237,7 @@ export function MeetingLiveCapture({
           </span>
           {phase === "recording" && (
             <span className="font-mono text-sm tabular-nums" data-testid="text-capture-elapsed">
-              {fmt(elapsed)} / 15:00
+              {fmt(elapsed)} / 60:00
             </span>
           )}
           <div className="ml-auto flex gap-2">

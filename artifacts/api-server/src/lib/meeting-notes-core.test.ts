@@ -1,7 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { withMeetingAudio } from "./meeting-notes-media";
+import { meetingAudioOnly, withMeetingAudio } from "./meeting-notes-media";
 import {
   meetingUploadInput,
   meetingMediaType,
@@ -93,4 +97,44 @@ test("decodes a browser-style WebM that has no duration header", async () => {
     assert.equal(parts.length, 1);
     assert.ok((await read(parts[0])).length > 60_000);
   });
+});
+
+test("speaker separation receives the audio track only from a video recording", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "meeting-video-"));
+  try {
+    const file = join(dir, "video.webm");
+    await promisify(execFile)("ffmpeg", [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=size=160x90:duration=2",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=duration=2",
+      "-c:v",
+      "libvpx",
+      "-c:a",
+      "libopus",
+      file,
+    ]);
+    const audio = await meetingAudioOnly(await readFile(file), "video/webm");
+    assert.equal(audio.contentType, "audio/webm");
+    const out = join(dir, "audio.webm");
+    await writeFile(out, audio.bytes);
+    const { stdout } = await promisify(execFile)("ffprobe", [
+      "-v",
+      "error",
+      "-show_entries",
+      "stream=codec_type",
+      "-of",
+      "csv=p=0",
+      out,
+    ]);
+    assert.equal(stdout.trim(), "audio");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

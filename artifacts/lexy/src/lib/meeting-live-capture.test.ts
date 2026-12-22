@@ -44,10 +44,10 @@ class Context {
 class Recorder {
   static instances: Recorder[] = [];
   static isTypeSupported(type: string) {
-    return type.startsWith("audio/webm");
+    return type.startsWith("video/webm");
   }
   state = "inactive";
-  mimeType = "audio/webm";
+  mimeType = "video/webm";
   ondataavailable?: (event: { data: Blob }) => void;
   onstop?: () => void;
   onerror?: () => void;
@@ -116,7 +116,11 @@ test("mixes only meeting audio and microphone; stop produces local file and rele
   assert.deepEqual(fixture.states, ["requesting", "recording"]);
   assert.equal(Context.instances[0].connections, 2);
   assert.deepEqual(Context.instances[0].options, { sinkId: { type: "none" } });
-  assert.equal(Recorder.instances[0].stream.getTracks().length, 1);
+  // Shared picture plus the single mixed audio track.
+  assert.deepEqual(
+    Recorder.instances[0].stream.getTracks().map((track) => track.kind),
+    ["video", "audio"],
+  );
   Recorder.instances[0].ondataavailable?.({ data: new Blob(["synthetic audio"]) });
   assert.equal(fixture.files.length, 0);
   fixture.session.stop();

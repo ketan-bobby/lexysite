@@ -89,3 +89,39 @@ export async function withMeetingAudio<T>(
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+/** The audio track of a video recording, so outside services never get the picture. */
+export async function meetingAudioOnly(bytes: Buffer, mimeType: string) {
+  if (!mimeType.startsWith("video/")) return { bytes, contentType: mimeType };
+  const extension = mimeType === "video/mp4" ? "mp4" : "webm";
+  const dir = await mkdtemp(join(tmpdir(), "lexy-meeting-"));
+  const input = join(dir, "recording");
+  const output = join(dir, `audio.${extension}`);
+  try {
+    await writeFile(input, bytes, { mode: 0o600 });
+    await exec(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-nostdin",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-format_whitelist",
+        formats,
+        "-i",
+        input,
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-c:a",
+        "copy",
+        output,
+      ],
+      { timeout: 60_000, maxBuffer: 32_000 },
+    );
+    return { bytes: await readFile(output), contentType: `audio/${extension}` };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

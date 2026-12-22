@@ -12,8 +12,9 @@ import {
 } from "./meeting-recording-limits";
 
 /**
- * Staff-initiated local audio capture only. Never uploads, transcribes or joins
- * a meeting. Mixed audio does not establish speaker identity.
+ * Staff-initiated local capture of the shared meeting picture plus mixed audio.
+ * Never uploads, transcribes or joins a meeting. Mixed audio does not establish
+ * speaker identity.
  */
 export function createMeetingCaptureSession(options: MeetingCaptureOptions) {
   let disposed = false;
@@ -85,7 +86,10 @@ export function createMeetingCaptureSession(options: MeetingCaptureOptions) {
       }
       // Invoke from the staff click: display sharing requires user activation.
       const displayRequest = navigator.mediaDevices
-        .getDisplayMedia({ video: true, audio: true })
+        .getDisplayMedia({
+          video: { width: { max: 960 }, height: { max: 540 }, frameRate: { max: 5 } },
+          audio: true,
+        })
         .then(
           (stream) => {
             if (disposed || failed) {
@@ -167,24 +171,30 @@ export function createMeetingCaptureSession(options: MeetingCaptureOptions) {
       audioNodes = [meetingSource, microphoneSource, destination];
       meetingSource.connect(destination);
       microphoneSource.connect(destination);
-      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((type) =>
+      const video = display.getTracks().filter((track) => track.kind === "video");
+      const mimeType = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"].find((type) =>
         MediaRecorder.isTypeSupported(type),
       );
-      if (!mimeType) {
-        fail(
-          "This browser cannot record a supported audio format. Import a meeting recording instead.",
-        );
+      if (!video.length || !mimeType) {
+        fail("This browser cannot record the meeting video. Import a meeting recording instead.");
         return;
       }
-      recorder = new MediaRecorder(mixed, { mimeType, audioBitsPerSecond: 96000 });
+      // About 90 MB for a full hour, under the 100 MB upload limit.
+      recorder = new MediaRecorder(new MediaStream([...video, ...mixed.getAudioTracks()]), {
+        mimeType,
+        videoBitsPerSecond: 150_000,
+        audioBitsPerSecond: 48_000,
+      });
       recorder.ondataavailable = (event) => {
         if (disposed || failed || !event.data.size) return;
         bytes += event.data.size;
         if (bytes > MAX_BYTES) {
-          fail("Recording exceeded 100 MB and was discarded. Use a compressed audio recording.");
+          fail("Recording exceeded 100 MB and was discarded. Record a shorter meeting.");
           return;
         }
         chunks.push(event.data);
+        // Keep what was recorded if the encoder overshoots its target bitrate.
+        if (bytes > MAX_BYTES - 5 * 1024 * 1024) stop();
       };
       recorder.onerror = () =>
         fail("Recording failed. No recording was uploaded. Please try again.");
