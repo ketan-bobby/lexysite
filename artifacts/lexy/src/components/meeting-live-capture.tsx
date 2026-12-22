@@ -30,6 +30,7 @@ export function MeetingLiveCapture({
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [agreed, setAgreed] = useState(false);
+  const [preview, setPreview] = useState<{ stream: MediaStream; hasCamera: boolean } | null>(null);
   const statementRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -85,7 +86,9 @@ export function MeetingLiveCapture({
     statementRef.current = null;
     const token = ++tokenRef.current;
     const live = () => tokenRef.current === token;
+    setPreview(null);
     const s = createMeetingCaptureSession({
+      onPreview: (stream, hasCamera) => live() && setPreview({ stream, hasCamera }),
       onState: (st) => live() && setPhase(st),
       onComplete: (file) => {
         if (!live()) return;
@@ -160,11 +163,11 @@ export function MeetingLiveCapture({
         is unavailable, import an existing recording instead.
       </p>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Start, then pick the meeting tab or screen and turn on <strong>“Share tab audio”</strong>{" "}
-        (or system audio). Your microphone is mixed in. The video is what you share, so keep the
-        participants’ tiles visible. Lexy does not join the call and does not identify speakers.
-        First have everyone read the script below and press Everyone agreed. When you press Stop,
-        Lexy uploads and transcribes the recording automatically, using the Spoken language selected
+        Start, allow your camera and microphone, then pick the meeting tab or screen and turn on{" "}
+        <strong>“Share tab audio”</strong> (or system audio). The video shows what you share, with
+        your camera in the corner. Lexy does not join the call and does not identify speakers. First
+        have everyone read the script below and press Everyone agreed. When you press Stop, Lexy
+        uploads and transcribes the recording automatically, using the Spoken language selected
         below.
       </p>
 
@@ -182,6 +185,28 @@ export function MeetingLiveCapture({
             <Mic className="h-3.5 w-3.5" />
             {error ? "Try again" : "Start recording"}
           </Button>
+        </div>
+      )}
+
+      {phase === "recording" && preview && (
+        <div className="space-y-1">
+          <video
+            ref={(el) => {
+              if (el && el.srcObject !== preview.stream) el.srcObject = preview.stream;
+            }}
+            autoPlay
+            muted
+            playsInline
+            className="aspect-video w-full max-w-md rounded-lg bg-black"
+            aria-label="Live picture of the video being recorded"
+            data-testid="video-capture-preview"
+          />
+          {!preview.hasCamera && (
+            <p role="alert" className="text-xs text-red-600">
+              Your camera is off, so only the shared screen is being recorded. To include yourself,
+              press Discard, allow the camera and close other apps using it, then start again.
+            </p>
+          )}
         </div>
       )}
 

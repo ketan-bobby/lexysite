@@ -4,12 +4,16 @@ export interface MeetingCaptureOptions {
   onState: (state: MeetingCaptureState) => void;
   onComplete: (file: File) => void;
   onError: (message: string) => void;
+  /** The picture being recorded, and whether the camera is part of it. */
+  onPreview?: (picture: MediaStream, hasCamera: boolean) => void;
+  compose?: typeof composeMeetingVideo;
 }
 
 import {
   MAX_MEETING_BYTES as MAX_BYTES,
   MAX_MEETING_SECONDS as MAX_SECONDS,
 } from "./meeting-recording-limits";
+import { composeMeetingVideo } from "./meeting-video-compositor";
 
 /**
  * Staff-initiated local capture of the shared meeting picture plus mixed audio.
@@ -27,12 +31,14 @@ export function createMeetingCaptureSession(options: MeetingCaptureOptions) {
   let context: AudioContext | undefined;
   let audioNodes: AudioNode[] = [];
   let recorder: MediaRecorder | undefined;
+  let picture: ReturnType<typeof composeMeetingVideo> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let chunks: Blob[] = [];
   let bytes = 0;
 
   function release() {
     clearTimeout(deadline);
+    picture?.stop();
     for (const stream of [display, microphone, mixed]) {
       stream?.getTracks().forEach((track) => {
         track.onended = null;
@@ -128,9 +134,17 @@ export function createMeetingCaptureSession(options: MeetingCaptureOptions) {
         fail("No meeting audio was shared. Choose the meeting tab and enable Share tab audio.");
         return;
       }
-      microphone = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
+      const audio = { echoCancellation: true, noiseSuppression: true };
+      try {
+        microphone = await navigator.mediaDevices.getUserMedia({
+          audio,
+          video: { width: { ideal: 640 }, height: { ideal: 360 } },
+        });
+      } catch {
+        // No camera, blocked, or held by another app: still record the meeting.
+        if (disposed) return release();
+        microphone = await navigator.mediaDevices.getUserMedia({ audio });
+      }
       if (disposed) {
         release();
         return;
@@ -171,14 +185,17 @@ export function createMeetingCaptureSession(options: MeetingCaptureOptions) {
       audioNodes = [meetingSource, microphoneSource, destination];
       meetingSource.connect(destination);
       microphoneSource.connect(destination);
-      const video = display.getTracks().filter((track) => track.kind === "video");
+      const screen = display.getTracks().find((track) => track.kind === "video");
+      const camera = microphone.getTracks().find((track) => track.kind === "video");
       const mimeType = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"].find((type) =>
         MediaRecorder.isTypeSupported(type),
       );
-      if (!video.length || !mimeType) {
+      if (!screen || !mimeType) {
         fail("This browser cannot record the meeting video. Import a meeting recording instead.");
         return;
       }
+      picture = (options.compose ?? composeMeetingVideo)(screen, camera);
+      const video = picture.stream.getTracks();
       // About 90 MB for a full hour, under the 100 MB upload limit.
       recorder = new MediaRecorder(new MediaStream([...video, ...mixed.getAudioTracks()]), {
         mimeType,
@@ -230,6 +247,7 @@ export function createMeetingCaptureSession(options: MeetingCaptureOptions) {
       });
       recorder.start(1000);
       options.onState("recording");
+      options.onPreview?.(picture.stream, !!camera);
       deadline = setTimeout(stop, MAX_SECONDS * 1000);
     } catch {
       fail(

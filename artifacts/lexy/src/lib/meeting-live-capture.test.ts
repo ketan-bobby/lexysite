@@ -105,6 +105,11 @@ function setup(display = new Stream([new Track(), new Track("video")])) {
     onState: (state) => states.push(state),
     onComplete: (file) => files.push(file),
     onError: (message) => errors.push(message),
+    // Canvas drawing is covered by the browser check.
+    compose: () => ({
+      stream: new Stream([new Track("video")]) as unknown as MediaStream,
+      stop: () => {},
+    }),
   });
   sessions.push(session);
   return { session, display, microphone, states, files, errors, micCalls: () => micCalls };

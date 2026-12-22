@@ -423,10 +423,10 @@ try {
       }
     };
     const nativeUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-    const audio = async () => {
+    const audio = async (constraints = { audio: true }) => {
       // Chromium's fake-device flag guarantees a synthetic device here, not
       // access to a real microphone. Avoid cross-AudioContext fixture sources.
-      const stream = await nativeUserMedia({ audio: true });
+      const stream = await nativeUserMedia(constraints);
       window.captureFixture.streams.push(stream);
       return stream;
     };
@@ -484,6 +484,25 @@ try {
     "Stop is unavailable until everyone agreed",
     await page.$eval(selector("button-capture-stop"), (el) => el.disabled),
   );
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="video-capture-preview"]')?.videoWidth > 0,
+  );
+  await wait(800);
+  // Camera sits bottom-right over the shared screen; sample both areas.
+  const corners = await page.$eval(selector("video-capture-preview"), (video) => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 960, height: 540 });
+    const paint = canvas.getContext("2d");
+    paint.drawImage(video, 0, 0, 960, 540);
+    const at = (x, y) => Array.from(paint.getImageData(x, y, 1, 1).data.slice(0, 3));
+    return { screen: at(40, 270), camera: at(808, 450) };
+  });
+  record(
+    "live preview shows the shared screen with the camera in the corner",
+    corners.screen.some((v) => v > 30) &&
+      corners.camera.some((v, i) => Math.abs(v - corners.screen[i]) > 30),
+    JSON.stringify(corners),
+  );
+  await (await page.$(selector("panel-meeting-live-capture"))).screenshot({ path: "/tmp/cam.png" });
   await page.locator(selector("button-capture-agreed")).click();
   await wait(1300);
   await page.locator(selector("button-capture-stop")).click();
