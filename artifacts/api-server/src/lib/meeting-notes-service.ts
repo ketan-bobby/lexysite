@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { dbAdmin, meetingNotesTable, jobsTable, applicationsTable } from "@workspace/db";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  dbAdmin,
+  meetingNotesTable,
+  jobsTable,
+  applicationsTable,
+  sourcedCandidatesTable,
+  talentPoolSubmissionsTable,
+} from "@workspace/db";
 import { calendarStaff } from "./calendar-staff";
 import { getDataScopeTenantIds, getRecruiterAssignedJobIds } from "./tenantUtils";
 import { ObjectStorageService } from "./objectStorage";
@@ -49,6 +56,32 @@ export class MeetingNotesError extends Error {
   }
 }
 
+/** Jobs this candidate is on, using the same three links as the work order's
+ *  Candidates tab. Imported and manually added people may have no application. */
+async function linkedJobIds(candidateId: string): Promise<string[]> {
+  const [applications, sourced, pushed] = await Promise.all([
+    dbAdmin
+      .select({ jobId: applicationsTable.jobId })
+      .from(applicationsTable)
+      .where(eq(applicationsTable.candidateId, candidateId)),
+    dbAdmin
+      .select({ jobId: sql<string | null>`${sourcedCandidatesTable.rawData}->>'jobId'` })
+      .from(sourcedCandidatesTable)
+      .where(
+        or(
+          eq(sourcedCandidatesTable.normalizedCandidateId, candidateId),
+          eq(sourcedCandidatesTable.id, candidateId),
+        ),
+      ),
+    dbAdmin
+      .select({ jobId: talentPoolSubmissionsTable.jobPostingId })
+      .from(talentPoolSubmissionsTable)
+      .where(eq(talentPoolSubmissionsTable.candidateId, candidateId)),
+  ]);
+  const ids = [...applications, ...sourced, ...pushed].map((row) => row.jobId);
+  return [...new Set(ids.filter((id): id is string => !!id))];
+}
+
 export async function meetingScope(
   actorId: string,
   jobId: string,
@@ -86,25 +119,16 @@ export async function meetingScope(
   ) {
     throw new MeetingNotesError(404, "Interview context not found.");
   }
-  const [application] = await dbAdmin
-    .select({ id: applicationsTable.id })
-    .from(applicationsTable)
-    .where(and(eq(applicationsTable.jobId, jobId), eq(applicationsTable.candidateId, candidateId)))
-    .limit(1);
-  if (!application || (await isCandidateErased(candidateId)))
+  if (!(await linkedJobIds(candidateId)).includes(jobId) || (await isCandidateErased(candidateId)))
     throw new MeetingNotesError(404, "Interview context not found.");
   return { actorId, jobId, candidateId, tenantId: job.tenantId };
 }
 
-/** Roles where this staff member may open meeting notes: the candidate applied
- *  to the job and meetingScope (the gate every notes route uses) accepts it. */
+/** Roles where this staff member may open meeting notes, as decided by
+ *  meetingScope (the gate every notes route uses). */
 export async function meetingRoles(actorId: string, candidateId: string): Promise<string[]> {
-  const rows = await dbAdmin
-    .select({ jobId: applicationsTable.jobId })
-    .from(applicationsTable)
-    .where(eq(applicationsTable.candidateId, candidateId));
   const jobIds: string[] = [];
-  for (const jobId of new Set(rows.map((r) => r.jobId))) {
+  for (const jobId of await linkedJobIds(candidateId)) {
     try {
       await meetingScope(actorId, jobId, candidateId);
       jobIds.push(jobId);
