@@ -254,6 +254,8 @@ runInNewContext(
     getRecruiterAssignedJobIds: async () => ["job-fixture"],
     recruiterOwnsResource: async () => state.owned,
     notifyCandidateScheduleProposed: async () => false,
+    issueScheduleBookingLink: async () => null,
+    notifyScheduleCancelled: async () => {},
   },
 );
 app.use(router);

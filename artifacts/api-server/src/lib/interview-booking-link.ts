@@ -1,6 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 
 export const BOOKING_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/**
+ * Stored in calendar_mailbox_hash when a link was emailed without a calendar to
+ * check (no Outlook connection, or the calendar belongs to someone else). Never
+ * pass it on as a mailbox identity: every such link would share one claim key.
+ */
+export const UNCHECKED_CALENDAR = "unchecked";
 export function bookingTokenHash(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }

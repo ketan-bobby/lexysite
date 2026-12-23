@@ -13,7 +13,7 @@ import {
 } from "@workspace/api-zod";
 import { ownedSchedule, handleError } from "./interview-offered-times";
 import { resolveLink } from "./interview-booking-links";
-import { resolveCandidateId } from "../lib/portal-auth";
+import { resolveScheduleCandidateId } from "../lib/candidate-email-confirmation";
 import { calendarStaff } from "../lib/calendar-staff";
 import { getAuthUserId } from "../lib/auth-token";
 import {
@@ -167,7 +167,7 @@ export async function requestTimeChange(
   return timeChangeView(tx, row);
 }
 async function candidate(req: import("express").Request) {
-  const id = await resolveCandidateId(req);
+  const id = await resolveScheduleCandidateId(req);
   if (!id) throw new CandidateConfirmationError(401, "Candidate sign-in required.");
   return id;
 }

@@ -44,7 +44,15 @@ async function resolveHrAndRecruiterRecipients(
   jobId: string,
   includeRecruiter: boolean,
   excludeUserId?: string | null,
-): Promise<Array<{ id: string; email: string | null; name: string | null; role: string; tenantId: string | null }>> {
+): Promise<
+  Array<{
+    id: string;
+    email: string | null;
+    name: string | null;
+    role: string;
+    tenantId: string | null;
+  }>
+> {
   const tenantIds = new Set<string>([tenantId]);
   try {
     let cursor: string | null = tenantId;
@@ -142,7 +150,9 @@ export async function notifyOfferHandoff(params: OfferHandoffNotifyParams): Prom
     const candName =
       `${cand?.firstName ?? ""} ${cand?.lastName ?? ""}`.trim() || cand?.email || "Candidate";
     const jobTitle = job?.title ?? "the role";
-    const actor = params.actorName?.trim() || (params.kind === "offer_recommended" ? "Hiring manager" : "Recruiter");
+    const actor =
+      params.actorName?.trim() ||
+      (params.kind === "offer_recommended" ? "Hiring manager" : "Recruiter");
     const isRecommended = params.kind === "offer_recommended";
     const actionUrl = isRecommended ? `/jobs/${params.jobId}?tab=pipeline` : "/jobs?queue=pending";
     const baseUrl = (process.env.APP_BASE_URL || "https://app.l3xy.ai").replace(/\/$/, "");
@@ -166,7 +176,10 @@ export async function notifyOfferHandoff(params: OfferHandoffNotifyParams): Prom
             actionUrl,
           });
         } catch (err) {
-          logger.warn({ err, userId: u.id, kind: params.kind }, "[offer-notify] in-app notification failed");
+          logger.warn(
+            { err, userId: u.id, kind: params.kind },
+            "[offer-notify] in-app notification failed",
+          );
         }
 
         if (u.email && isEmailConfigured()) {
@@ -192,12 +205,18 @@ export async function notifyOfferHandoff(params: OfferHandoffNotifyParams): Prom
               metadata: { jobId: params.jobId, candidateId: params.candidateId },
             },
           }).catch((err) =>
-            logger.warn({ err, userId: u.id, kind: params.kind }, "[offer-notify] email send failed"),
+            logger.warn(
+              { err, userId: u.id, kind: params.kind },
+              "[offer-notify] email send failed",
+            ),
           );
         }
       }),
     );
   } catch (err) {
-    logger.warn({ err, jobId: params.jobId, kind: params.kind }, "[offer-notify] notification skipped");
+    logger.warn(
+      { err, jobId: params.jobId, kind: params.kind },
+      "[offer-notify] notification skipped",
+    );
   }
 }

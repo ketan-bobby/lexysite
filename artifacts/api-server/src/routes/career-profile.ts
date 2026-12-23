@@ -48,6 +48,7 @@ import { eq, desc, and, ilike, gte, sql, avg, inArray, count, isNull } from "dri
 import { logger } from "../lib/logger";
 import { originFields } from "../lib/sourcing-origin";
 import { listCandidateNativeSchedules } from "../lib/candidate-native-schedules";
+import { confirmedOtherCandidateIds } from "../lib/candidate-email-confirmation";
 import { chatCompletionWithAI, resolveLangMeta } from "../lib/ai";
 import { synthesizeInterviewSpeech, type InterviewVoice } from "../lib/interview-speech";
 import { transcribeAudio } from "../lib/transcribe";
@@ -57,7 +58,7 @@ import { ObjectStorageService, s3Client } from "../lib/objectStorage";
 import { careerRecordingObjectKey, careerRecordingErrorStatus } from "../lib/career-recording-playback";
 import { pipeline } from "node:stream/promises";
 import { getAuthUserId } from "../lib/auth-token";
-import { resolveCandidateId } from "../lib/portal-auth";
+import { resolveCandidateSession, resolveCandidateId } from "../lib/portal-auth";
 import { callerOwnsCandidateDevelopmentData } from "../lib/candidate-development-privacy";
 import { fillCandidateSocialUrlsIfEmpty } from "../lib/enrich-candidate";
 import { parseCareerResumeProfile, type CareerResumeProfile } from "../lib/career-resume-profile";
@@ -3213,6 +3214,14 @@ router.get("/portal/interviews", async (req: any, res) => {
     // Native proposals live under employer/agency tenants, not necessarily the
     // candidate's portal tenant. The helper scopes every join to self ownership.
     const scheduled: any[] = await listCandidateNativeSchedules(candidateId);
+    const session = await resolveCandidateSession(req);
+    if (session) {
+      for (const otherId of await confirmedOtherCandidateIds(session.userId, candidateId)) {
+        // Meeting links stay tied to the linked record, so flag these rows.
+        for (const row of await listCandidateNativeSchedules(otherId))
+          scheduled.push({ ...row, otherRecord: true });
+      }
+    }
 
     /* Upcoming AI interviews (interview_sessions not yet taken). Recruiters
      * launch these directly — there is no interview_schedules row — so without

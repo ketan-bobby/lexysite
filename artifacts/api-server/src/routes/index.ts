@@ -269,4 +269,8 @@ router.use(agentRunsRouter);
 import linxRequestsRouter from "./linx-requests";
 router.use(linxRequestsRouter);
 
+// ── Candidate portal: prove email before showing other records' interviews ───
+import portalEmailConfirmationRouter from "./portal-email-confirmation";
+router.use(portalEmailConfirmationRouter);
+
 export default router;

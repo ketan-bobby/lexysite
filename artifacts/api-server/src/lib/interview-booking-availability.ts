@@ -16,6 +16,7 @@ import { outlookCalendarRequest } from "./outlook-calendar";
 import { calendarStaff } from "./calendar-staff";
 import { getDataScopeTenantIds } from "./tenantUtils";
 import { recruiterOwnsResource } from "./ownership";
+import { UNCHECKED_CALENDAR } from "./interview-booking-link";
 import { CandidateConfirmationError } from "./candidate-schedule-confirmation";
 import {
   claimNativeInterviewTime,
@@ -121,6 +122,14 @@ export async function claimBookingAvailability(
 ) {
   const [grant] = await tx.select().from(links).where(eq(links.scheduleId, row.schedule.id));
   if (grant && !grant.calendarOwnerId) throw unavailable();
+  if (grant?.calendarMailboxHash === UNCHECKED_CALENDAR) {
+    // Lexy's own double-booking guard still applies; no calendar is read.
+    await claimNativeInterviewTime(tx, row.schedule, start, {
+      ownerId: row.schedule.interviewerId ?? grant.calendarOwnerId!,
+      mailboxHash: null,
+    });
+    return;
+  }
   await claimNativeInterviewTime(
     tx,
     row.schedule,

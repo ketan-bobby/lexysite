@@ -164,7 +164,7 @@ export function BookingLinkControls({
         approves these times against your own connected Outlook calendar, or the saved panel's
         reviewed calendars. Availability is checked again when booking (no extra buffer for a single
         interviewer). Lexy automatically emails this confirmation link to the candidate and blocks
-        overlapping bookings, but does not reserve Outlook until the candidate confirms.
+        overlapping bookings, but does not reserve an Outlook event.
       </p>
       {readError && (
         <div role="alert" className="space-y-2 text-destructive">

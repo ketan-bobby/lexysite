@@ -446,7 +446,10 @@ function ScheduleActions({ schedule, onSaved, onUpdate, onReschedule }: {
       await onSaved(saved);
       toast({
         title: status === "confirmed" ? "Schedule confirmed in Lexy" : "Schedule cancelled in Lexy",
-        description: "No candidate invitation or Outlook event was changed.",
+        description:
+          status === "cancelled"
+            ? "Lexy emails the candidate about upcoming cancellations unless they have no email or are marked Do Not Contact. Outlook events were not changed."
+            : "No candidate invitation or Outlook event was changed.",
       });
     } catch (error) {
       onUpdate();

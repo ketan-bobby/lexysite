@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildInterviewIcs, formatScheduleEmailContent } from "./candidate-schedule-email";
+import {
+  buildInterviewIcs,
+  formatInterviewWhen,
+  formatScheduleEmailContent,
+  isIndiaRole,
+} from "./candidate-schedule-email";
 
 describe("formatScheduleEmailContent", () => {
   it("builds a candidate confirmation email with a direct booking link when provided", () => {
@@ -21,7 +26,7 @@ describe("formatScheduleEmailContent", () => {
     assert.match(out.text, /45 minutes/);
     assert.match(out.text, /Location \/ Link: Zoom/);
     assert.match(out.text, /https:\/\/app\.l3xy\.ai\/book-interview#token=abc123/);
-    assert.match(out.html, /Confirm Interview Time/);
+    assert.match(out.html, /Confirm or Request Another Time/);
   });
 
   it("falls back to candidate portal confirmation copy when no direct booking link is passed", () => {
@@ -54,11 +59,24 @@ describe("buildInterviewIcs", () => {
     });
 
     assert.match(ics, /^BEGIN:VCALENDAR\r\n/);
-    assert.match(ics, /METHOD:REQUEST\r\n/);
+    assert.match(ics, /METHOD:PUBLISH\r\n/);
     assert.match(ics, /DTSTART:20261228T150000Z\r\n/);
     assert.match(ics, /DTEND:20261228T154500Z\r\n/);
     assert.match(ics, /LOCATION:Zoom\r\n/);
     assert.doesNotMatch(ics, /ATTENDEE/);
+    assert.match(ics, /STATUS:TENTATIVE\r\n/);
+    assert.match(ics, /TRANSP:TRANSPARENT\r\n/);
     assert.match(ics, /END:VCALENDAR\r\n$/);
+  });
+});
+
+describe("interview time display", () => {
+  it("leads with India time for India-based roles only", () => {
+    const at = new Date("2026-12-28T10:30:00Z");
+    assert.match(formatInterviewWhen(at, true), /4:00 PM IST \(.*10:30 AM UTC\)/);
+    assert.doesNotMatch(formatInterviewWhen(at, false), /IST/);
+    assert.equal(isIndiaRole("Hyderabad, Telangana"), true);
+    assert.equal(isIndiaRole("Indianapolis, IN, USA", "IN"), false);
+    assert.equal(isIndiaRole(null, "IN"), true);
   });
 });

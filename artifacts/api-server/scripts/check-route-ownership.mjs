@@ -128,6 +128,9 @@ const STRONG_TOKENS = [
   // step. A route using one of these can only touch the caller's own candidate.
   "resolveCandidateId",
   "resolveCandidateSession",
+  // Self-path plus records sharing the account's email, only after that account
+  // proved it controls the address (lib/candidate-email-confirmation).
+  "resolveScheduleCandidateId",
   // Developmental records are stricter than staff tenant access: these audited
   // helpers resolve candidates.user_id and reject every non-candidate role.
   "callerOwnsCandidateDevelopmentData",

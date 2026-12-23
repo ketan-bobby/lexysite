@@ -262,7 +262,7 @@ export default function PublicInterviewBooking() {
     <>
       <p className="text-sm text-muted-foreground">
         Anyone with this link can choose a time for this interview, so keep it private. Choosing
-        confirms the chosen time in Lexy after a fresh availability check; it does not reserve an
+        confirms the chosen time in Lexy if it does not clash with another booking; it does not reserve an
         Outlook event or send an invitation. This link does not verify who you are.
       </p>
       <fieldset disabled={pending} className="space-y-2">

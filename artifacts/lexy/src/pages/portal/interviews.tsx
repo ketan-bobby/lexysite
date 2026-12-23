@@ -16,7 +16,8 @@
  * happened but withhold their results.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { EmailConfirmationCard } from "@/components/portal/EmailConfirmationCard";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { apiBase, apiFetch } from "@/lib/api";
 import { CandidateOfferedTimes } from "@/components/scheduling/CandidateOfferedTimes";
@@ -38,6 +39,8 @@ import { formatInterviewInstant } from "@/lib/interview-time-display";
 
 /** Unified interview record returned by the API. */
 interface Interview {
+  /** From another record with the same confirmed email. */
+  otherRecord?: boolean;
   id: string;
   jobTitle: string;
   department?: string | null;
@@ -137,6 +140,7 @@ export default function PortalInterviews() {
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const reload = useCallback(() => setReloadKey(value => value + 1), []);
 
   /* Fetch interviews on mount and split into upcoming vs completed. */
   useEffect(() => {
@@ -190,6 +194,8 @@ export default function PortalInterviews() {
           View upcoming interviews and review your past performance.
         </p>
       </div>
+
+      <EmailConfirmationCard onConfirmed={reload} />
 
       {/* Loading spinner */}
       {loading && (
@@ -280,8 +286,12 @@ export default function PortalInterviews() {
                           {iv.source === "schedule" && iv.status === "confirmed" && (
                             <>
                               <span className="text-sm text-muted-foreground">Time confirmed in Lexy · Calendar details from your recruiter</span>
-                              <CandidateGoogleMeet scheduleId={iv.id} scheduledAt={iv.scheduledAt} durationMinutes={iv.duration} />
-                              <CandidateZoomLink scheduleId={iv.id} />
+                              {!iv.otherRecord && (
+                                <>
+                                  <CandidateGoogleMeet scheduleId={iv.id} scheduledAt={iv.scheduledAt} durationMinutes={iv.duration} />
+                                  <CandidateZoomLink scheduleId={iv.id} />
+                                </>
+                              )}
                             </>
                           )}
                           <Link href="/portal/prep">

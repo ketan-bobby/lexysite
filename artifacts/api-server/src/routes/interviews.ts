@@ -156,7 +156,11 @@ import {
   scheduleRequestId,
   ScheduleSaveConflict,
 } from "../lib/coordinator-schedule-save";
-import { notifyCandidateScheduleProposed } from "../lib/candidate-schedule-email";
+import {
+  notifyCandidateScheduleProposed,
+  notifyScheduleCancelled,
+} from "../lib/candidate-schedule-email";
+import { issueScheduleBookingLink } from "./interview-booking-links";
 import {
   scheduleVersion,
   scheduleSnapshotPredicate,
@@ -4684,7 +4688,9 @@ router.post(
     try {
       const { schedule, replayed } = await createScheduleOnce(db, values, caller.id, requestId);
       if (!replayed) {
-        void notifyCandidateScheduleProposed({
+        void issueScheduleBookingLink(schedule.id, caller).then((bookingUrl) =>
+          notifyCandidateScheduleProposed({
+          bookingUrl,
           tenantId: appRow.application.tenantId as string,
           jobId: appRow.job.id,
           candidateId: appRow.application.candidateId,
@@ -4696,7 +4702,8 @@ router.post(
           notifyStaff: true,
           actorUserId: caller.id,
           interviewerId: schedule.interviewerId ?? null,
-        });
+          }),
+        );
       }
       res
         .status(replayed ? 200 : 201)
@@ -4713,7 +4720,11 @@ async function updateCoordinatorSchedule(req: any, res: any) {
      be tenant-scoped. */
   const caller = res.locals.scheduleCaller as Awaited<ReturnType<typeof calendarStaff>>;
   const [row] = await db
-    .select({ schedule: interviewSchedulesTable, job: jobsTable })
+    .select({
+      schedule: interviewSchedulesTable,
+      job: jobsTable,
+      candidateId: applicationsTable.candidateId,
+    })
     .from(interviewSchedulesTable)
     .innerJoin(applicationsTable, eq(interviewSchedulesTable.applicationId, applicationsTable.id))
     .innerJoin(jobsTable, eq(applicationsTable.jobId, jobsTable.id))
@@ -4789,6 +4800,13 @@ async function updateCoordinatorSchedule(req: any, res: any) {
   delete update.tenantId;
   delete update.expectedVersion;
   if (existing.panelRevision && timingChange) update.status = "pending";
+  // A moved interview is a new proposal the candidate has not agreed to yet.
+  const moved =
+    (update.scheduledAt !== undefined &&
+      update.scheduledAt.getTime() !== existing.scheduledAt.getTime()) ||
+    (update.durationMinutes !== undefined && update.durationMinutes !== existing.durationMinutes);
+  if (moved && [undefined, "scheduled", "rescheduled"].includes(update.status))
+    update.status = "pending";
   let sched;
   try {
     if (existing.panelRevision && (timingChange || activating)) {
@@ -4838,6 +4856,39 @@ async function updateCoordinatorSchedule(req: any, res: any) {
   if (!sched) {
     res.status(409).json({ error: SCHEDULE_CHANGED_MESSAGE, code: "schedule_changed" });
     return;
+  }
+  if (sched.status === "cancelled" && existing.status !== "cancelled") {
+    void notifyScheduleCancelled({
+      tenantId: sched.tenantId,
+      jobId: row.job.id,
+      candidateId: row.candidateId,
+      scheduleId: sched.id,
+      scheduledAt: sched.scheduledAt,
+      durationMinutes: sched.durationMinutes,
+      type: sched.type,
+      actorUserId: caller.id,
+      interviewerId: sched.interviewerId ?? null,
+    });
+  }
+  if (moved && sched.status === "pending") {
+    // The database has already revoked the old link; send a fresh one.
+    void issueScheduleBookingLink(sched.id, caller).then((bookingUrl) =>
+      notifyCandidateScheduleProposed({
+        bookingUrl,
+        rescheduled: true,
+        tenantId: sched.tenantId,
+        jobId: row.job.id,
+        candidateId: row.candidateId,
+        scheduleId: sched.id,
+        scheduledAt: sched.scheduledAt,
+        durationMinutes: sched.durationMinutes,
+        type: sched.type,
+        location: sched.location,
+        notifyStaff: true,
+        actorUserId: caller.id,
+        interviewerId: sched.interviewerId ?? null,
+      }),
+    );
   }
   res.json({
     ...sched,

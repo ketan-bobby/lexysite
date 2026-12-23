@@ -8,7 +8,7 @@ import {
   jobsTable,
 } from "@workspace/db";
 import { z } from "zod/v4";
-import { resolveCandidateId } from "../lib/portal-auth";
+import { resolveScheduleCandidateId } from "../lib/candidate-email-confirmation";
 import { scheduleSnapshotPredicate } from "../lib/coordinator-schedule-version";
 import { UNAPPROVED_JOB_STATUSES } from "../lib/job-approval";
 import { recordInterviewTimeConfirmation } from "../lib/interview-confirmation-notifications";
@@ -30,7 +30,7 @@ const input = z
 
 router.post("/portal/interview-schedules/:scheduleId/confirmation", async (req, res, next) => {
   try {
-    const candidateId = await resolveCandidateId(req);
+    const candidateId = await resolveScheduleCandidateId(req);
     if (!candidateId) return res.status(401).json({ error: "Candidate sign-in required." });
     const parsed = input.safeParse(req.body);
     if (!parsed.success)

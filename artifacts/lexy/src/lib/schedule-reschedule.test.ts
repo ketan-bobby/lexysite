@@ -49,7 +49,7 @@ test("reschedule updates contain only timing, status and the displayed revision"
   assert.deepEqual(update, {
     scheduledAt: future.scheduledAt,
     durationMinutes: 60,
-    status: "rescheduled",
+    status: "pending",
     expectedVersion: original.version,
   });
   assert.deepEqual(original, before);

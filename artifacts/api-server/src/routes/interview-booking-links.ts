@@ -20,7 +20,9 @@ import {
   bookingTokenHash,
   newBookingToken,
   BOOKING_TOKEN_PATTERN,
+  UNCHECKED_CALENDAR,
 } from "../lib/interview-booking-link";
+import { logger } from "../lib/logger";
 import {
   ownedSchedule,
   readOffer,
@@ -28,6 +30,7 @@ import {
   handleError,
 } from "./interview-offered-times";
 import { reviewBookingCalendar } from "../lib/interview-booking-availability";
+import { readNativeBookingPanel } from "../lib/native-interview-claim";
 import { notifyCandidateScheduleProposed } from "../lib/candidate-schedule-email";
 
 const router = Router();
@@ -111,6 +114,70 @@ function status(grant: Grant | undefined, now: number) {
     active: !!grant && !grant.usedAt && grant.expiresAt.getTime() > now,
     expiresAt: grant?.expiresAt.toISOString() ?? null,
   };
+}
+
+/**
+ * No-login link for the schedule email. The creator's own Outlook calendar is
+ * checked when connected; otherwise the link is issued without a calendar check.
+ * Never replaces a link staff already made. Returns null when no link can be
+ * issued (e.g. AI interviews), so the email falls back to the portal.
+ */
+export async function issueScheduleBookingLink(
+  scheduleId: string,
+  actor: Awaited<ReturnType<typeof calendarStaff>>,
+): Promise<string | null> {
+  try {
+    return await dbAdmin.transaction(async (tx) => {
+      const row = await ownedSchedule(tx, scheduleId, actor, true, true);
+      await requireLinkGuards(tx);
+      const proposal = offeredTimesView(
+        row.schedule,
+        row.candidateId,
+        row.schedule.applicationId,
+        await readOffer(tx, row.schedule.id),
+        row.now,
+      );
+      let mailbox: string | null = UNCHECKED_CALENDAR;
+      if (await readNativeBookingPanel(tx, row.schedule)) {
+        // A saved panel is never downgraded to unchecked: no coordinator, no link.
+        mailbox = await reviewBookingCalendar(tx, actor.id, row, proposal.startsAt);
+      } else if (!row.schedule.interviewerId || row.schedule.interviewerId === actor.id) {
+        // Only the creator's own calendar; never another interviewer's mailbox.
+        try {
+          // A nested transaction keeps a failed check from aborting the outer one.
+          mailbox =
+            (await tx.transaction((inner) =>
+              reviewBookingCalendar(inner, actor.id, row, []),
+            )) ?? UNCHECKED_CALENDAR;
+        } catch (error) {
+          logger.info({ err: error, scheduleId }, "[booking-link] issued without calendar check");
+        }
+      }
+      const token = newBookingToken();
+      const inserted = await tx
+        .insert(links)
+        .values({
+          scheduleId: row.schedule.id,
+          candidateId: row.candidateId,
+          applicationId: row.schedule.applicationId,
+          proposalVersion: proposal.version,
+          offerVersion: proposal.offerVersion,
+          version: randomUUID(),
+          tokenHash: bookingTokenHash(token),
+          expiresAt: bookingLinkExpiry(row.now, proposal),
+          calendarOwnerId: actor.id,
+          calendarMailboxHash: mailbox,
+        })
+        .onConflictDoNothing()
+        .returning({ scheduleId: links.scheduleId });
+      if (!inserted.length) return null;
+      const baseUrl = (process.env.APP_BASE_URL || "https://app.l3xy.ai").replace(/\/$/, "");
+      return `${baseUrl}/book-interview#token=${token}`;
+    });
+  } catch (error) {
+    logger.warn({ err: error, scheduleId }, "[booking-link] could not issue a no-login link");
+    return null;
+  }
 }
 
 const staffPath = "/coordinator/schedules/:scheduleId/booking-link";

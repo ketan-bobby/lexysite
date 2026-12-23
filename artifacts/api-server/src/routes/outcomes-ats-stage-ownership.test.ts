@@ -92,7 +92,8 @@ function fixture(external: boolean, stage: string) {
     createFeeLineItemIfEligible: async () => {
       effects.fees++;
     },
-    canExtendOfficialOffer: (role: string) => ["hr_admin", "tenant_admin", "platform_admin"].includes(role),
+    canExtendOfficialOffer: (role: string) =>
+      ["hr_admin", "tenant_admin", "platform_admin"].includes(role),
     notifyOfferHandoff: async () => {},
     PULSE_QUESTIONS: [],
     crypto,

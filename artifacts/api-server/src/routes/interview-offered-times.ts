@@ -17,7 +17,7 @@ import { z } from "zod";
 import { getAuthUserId } from "../lib/auth-token";
 import { calendarStaff } from "../lib/calendar-staff";
 import { getDataScopeTenantIds, getRecruiterAssignedJobIds } from "../lib/tenantUtils";
-import { resolveCandidateId } from "../lib/portal-auth";
+import { resolveScheduleCandidateId } from "../lib/candidate-email-confirmation";
 import { compliantCandidatePredicate } from "../lib/compliance-scope";
 import { CalendarError } from "../lib/outlook-calendar-core";
 import {
@@ -259,7 +259,7 @@ router.put(staffPath, async (req, res, next) => {
 router.get(candidatePath, async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const candidateId = await resolveCandidateId(req);
+    const candidateId = await resolveScheduleCandidateId(req);
     if (!candidateId) {
       res.status(401).json({ error: "Candidate sign-in required." });
       return;
@@ -283,7 +283,7 @@ router.get(candidatePath, async (req, res, next) => {
 router.post(candidatePath, async (req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    const candidateId = await resolveCandidateId(req);
+    const candidateId = await resolveScheduleCandidateId(req);
     if (!candidateId) {
       res.status(401).json({ error: "Candidate sign-in required." });
       return;

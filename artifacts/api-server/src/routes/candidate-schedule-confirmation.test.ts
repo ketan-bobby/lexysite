@@ -151,7 +151,7 @@ async function invoke(
         return fn(tx);
       },
     },
-    resolveCandidateId: async () =>
+    resolveScheduleCandidateId: async () =>
       options.candidateId === undefined ? "fixture-self" : options.candidateId,
     applicationsTable,
     candidatesTable,
