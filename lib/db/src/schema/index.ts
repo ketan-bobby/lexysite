@@ -115,3 +115,4 @@ export * from "./staff-zoom-accounts";
 export * from "./zoho-recruit-accounts";
 export * from "./zoho-stage-handoff";
 export * from "./meeting-notes";
+export * from "./candidate-email-confirmations";
