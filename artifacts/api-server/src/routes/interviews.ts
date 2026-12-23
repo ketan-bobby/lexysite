@@ -676,12 +676,10 @@ router.post(
         answerText.trim(),
       )
     ) {
-      res
-        .status(422)
-        .json({
-          error: "GREETING_ONLY",
-          message: "Please answer the interview question; a greeting does not consume a question.",
-        });
+      res.status(422).json({
+        error: "GREETING_ONLY",
+        message: "Please answer the interview question; a greeting does not consume a question.",
+      });
       return;
     }
 
@@ -3839,20 +3837,29 @@ router.post(
       });
     };
 
-    if (session.applicationId.startsWith("qor-request:")) {
-      // QOR owns the application and hiring stage; finish native evidence only.
-    } else if (session.applicationId && !["direct", "pipeline"].includes(session.applicationId)) {
+    const isQorSession = Boolean(session.applicationId?.startsWith("qor-request:"));
+    let explicitApp: typeof applicationsTable.$inferSelect | undefined;
+    if (
+      !isQorSession &&
+      session.applicationId &&
+      !["direct", "pipeline"].includes(session.applicationId)
+    ) {
       const [app] = await db
         .select()
         .from(applicationsTable)
         .where(eq(applicationsTable.id, session.applicationId))
         .limit(1);
-      if (app) {
-        connRecruiterLinked = true;
-        connCandidateId = app.candidateId;
-        connJobId = app.jobId ?? null;
-      }
-      if (app && PRE_COMPLETION.includes(app.stage)) {
+      explicitApp = app;
+    }
+
+    if (isQorSession) {
+      // QOR owns the application and hiring stage; finish native evidence only.
+    } else if (explicitApp) {
+      const app = explicitApp;
+      connRecruiterLinked = true;
+      connCandidateId = app.candidateId;
+      connJobId = app.jobId ?? null;
+      if (PRE_COMPLETION.includes(app.stage)) {
         if (app.candidateId && app.jobId) {
           const matchingSourced = await findMatchingSourcedRow(
             app.candidateId,
@@ -3880,7 +3887,7 @@ router.post(
           await db
             .update(applicationsTable)
             .set({ stage: "interview_completed", updatedAt: new Date() })
-            .where(eq(applicationsTable.id, session.applicationId));
+            .where(eq(applicationsTable.id, app.id));
         }
       }
     } else if (session.candidateId) {
@@ -4723,12 +4730,10 @@ async function updateCoordinatorSchedule(req: any, res: any) {
     ((req.body.interviewerId !== undefined && req.body.interviewerId !== existing.interviewerId) ||
       req.body.type === "ai_interview")
   ) {
-    res
-      .status(409)
-      .json({
-        error:
-          "Remove or review the saved panel before changing the primary interviewer or switching to an AI interview.",
-      });
+    res.status(409).json({
+      error:
+        "Remove or review the saved panel before changing the primary interviewer or switching to an AI interview.",
+    });
     return;
   }
   if (
