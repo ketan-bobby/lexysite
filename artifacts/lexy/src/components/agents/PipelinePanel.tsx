@@ -164,7 +164,8 @@ const STAGE_COLS: StageCol[] = [
   { key: "interview_scheduled", label: "Scheduled", boardLane: true },
   { key: "interview_completed", label: "Interview Done", boardLane: true },
   { key: "hm_review", label: "HM Review", boardLane: true },
-  { key: "offer", label: "Offer", boardLane: true },
+  /* Shown inside the Offer Recommended column; kept so stored rows still resolve. */
+  { key: "offer", label: "Offer Recommended", boardLane: false },
   { key: "offer_recommended", label: "Offer Recommended", boardLane: true },
   { key: "offer_extended", label: "Offer Extended", boardLane: true },
   { key: "offer_accepted", label: "Offer Accepted", boardLane: true },
@@ -616,7 +617,7 @@ function CandidateCard({
                   qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
                   onMove();
                   toast({
-                    title: "Moved to Offer",
+                    title: "Moved to Offer Recommended",
                     description: "Interview requirement overridden.",
                   });
                 } catch (e: any) {
@@ -865,12 +866,35 @@ function CandidateCard({
   });
 
   /* ── Offer-stage action mutations ──────────────────────────────────── */
+  /* Outcome endpoints require an application row. For a sourced-only card that
+   * reached HM Review / Offer without one, create the application at its
+   * current stage first (skipAutomation so no screening/outreach re-fires). */
+  const ensureApplicationId = async (): Promise<string> => {
+    if (row.applicationId) return row.applicationId;
+    if (!c?.id) throw new Error("Candidate record is missing");
+    const created = await apiFetch<any>("/applications", {
+      method: "POST",
+      body: JSON.stringify({
+        jobId,
+        candidateId: c.id,
+        stage: row.stage,
+        skipAutomation: true,
+      }),
+    });
+    const appId = created?.id ?? created?.application?.id;
+    if (!appId) throw new Error("Could not create application record for this candidate");
+    return appId;
+  };
+  const canRunOutcomeAction = Boolean(row.applicationId || c?.id);
+
   const extendOfferMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<any>(`/outcomes/${row.applicationId}/extend-offer`, {
+    mutationFn: async () => {
+      const appId = await ensureApplicationId();
+      return apiFetch<any>(`/outcomes/${appId}/extend-offer`, {
         method: "PUT",
         body: JSON.stringify({}),
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: "Offer extended", description: "Candidate moved to Offer Extended." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
@@ -881,11 +905,13 @@ function CandidateCard({
   });
 
   const acceptOfferMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<any>(`/outcomes/${row.applicationId}/accept-offer`, {
+    mutationFn: async () => {
+      const appId = await ensureApplicationId();
+      return apiFetch<any>(`/outcomes/${appId}/accept-offer`, {
         method: "PUT",
         body: JSON.stringify({}),
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: "Offer accepted", description: "Candidate moved to Offer Accepted." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
@@ -900,11 +926,13 @@ function CandidateCard({
   });
 
   const declineOfferMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<any>(`/outcomes/${row.applicationId}/decline-offer`, {
+    mutationFn: async () => {
+      const appId = await ensureApplicationId();
+      return apiFetch<any>(`/outcomes/${appId}/decline-offer`, {
         method: "PUT",
         body: JSON.stringify({}),
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: "Offer declined", description: "Candidate moved to Offer Declined." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
@@ -919,11 +947,13 @@ function CandidateCard({
   });
 
   const hireMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<any>(`/outcomes/${row.applicationId}/hire`, {
+    mutationFn: async () => {
+      const appId = await ensureApplicationId();
+      return apiFetch<any>(`/outcomes/${appId}/hire`, {
         method: "PUT",
         body: JSON.stringify({}),
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: "Candidate hired! 🎉", description: "Moved to Hired." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
@@ -934,11 +964,13 @@ function CandidateCard({
   });
 
   const startMutation = useMutation({
-    mutationFn: () =>
-      apiFetch<any>(`/outcomes/${row.applicationId}/start`, {
+    mutationFn: async () => {
+      const appId = await ensureApplicationId();
+      return apiFetch<any>(`/outcomes/${appId}/start`, {
         method: "PUT",
         body: JSON.stringify({}),
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: "Candidate started! 🚀", description: "Moved to Started." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
@@ -1132,15 +1164,18 @@ function CandidateCard({
                 )}
                 {/* When a draft occupies the primary slot, keep "Move to interview"
                   (acceptMutation) reachable here so no shortlisted action is lost. */}
-                {!externalStageAuthority && row.stage === "shortlisted" && row.sourcedId && draft && (
-                  <DropdownMenuItem
-                    className="text-xs"
-                    disabled={isPending}
-                    onSelect={() => acceptMutation.mutate()}
-                  >
-                    <Video className="w-3.5 h-3.5 mr-2" /> Move to interview
-                  </DropdownMenuItem>
-                )}
+                {!externalStageAuthority &&
+                  row.stage === "shortlisted" &&
+                  row.sourcedId &&
+                  draft && (
+                    <DropdownMenuItem
+                      className="text-xs"
+                      disabled={isPending}
+                      onSelect={() => acceptMutation.mutate()}
+                    >
+                      <Video className="w-3.5 h-3.5 mr-2" /> Move to interview
+                    </DropdownMenuItem>
+                  )}
                 {(row.stage === "interview_completed" || row.stage === "hm_review") && (
                   <DropdownMenuItem className="text-xs" asChild>
                     <a href="/coordinator">
@@ -1157,14 +1192,16 @@ function CandidateCard({
                       <Send className="w-3.5 h-3.5 mr-2" /> Send packet to HM
                     </DropdownMenuItem>
                   )}
-                {!externalStageAuthority && row.stage === "offer_extended" && row.applicationId && (
-                  <DropdownMenuItem
-                    className="text-xs"
-                    onSelect={() => declineOfferMutation.mutate()}
-                  >
-                    <ThumbsDown className="w-3.5 h-3.5 mr-2" /> Mark offer declined
-                  </DropdownMenuItem>
-                )}
+                {!externalStageAuthority &&
+                  row.stage === "offer_extended" &&
+                  canRunOutcomeAction && (
+                    <DropdownMenuItem
+                      className="text-xs"
+                      onSelect={() => declineOfferMutation.mutate()}
+                    >
+                      <ThumbsDown className="w-3.5 h-3.5 mr-2" /> Mark offer declined
+                    </DropdownMenuItem>
+                  )}
                 {(c?.githubProfile || c?.linkedinUrl) && <DropdownMenuSeparator />}
                 {c?.githubProfile && (
                   <DropdownMenuItem className="text-xs" asChild>
@@ -1195,28 +1232,32 @@ function CandidateCard({
                     No emails or agents triggered
                   </span>
                 </DropdownMenuLabel>
-                {STAGE_COLS.filter((st) => st.key !== row.stage && st.key !== "sourced").map(
-                  (st) => {
-                    const ph = STAGE_PHASE[st.key];
-                    const dot =
-                      ph === "engagement"
-                        ? "bg-primary"
-                        : ph === "decision"
-                          ? "bg-signal-green"
-                          : "bg-muted-foreground/50";
-                    return (
-                      <DropdownMenuItem
-                        key={st.key}
-                        className="text-xs"
-                        disabled={externalStageAuthority}
-                        onSelect={() => moveWithoutAutomationMutation.mutate(st.key)}
-                      >
-                        <span className={cn("w-1.5 h-1.5 rounded-full mr-2 shrink-0", dot)} />
-                        {st.label}
-                      </DropdownMenuItem>
-                    );
-                  },
-                )}
+                {STAGE_COLS.filter(
+                  (st) =>
+                    st.key !== row.stage &&
+                    st.key !== "sourced" &&
+                    st.key !== "offer" &&
+                    !(row.stage === "offer" && st.key === "offer_recommended"),
+                ).map((st) => {
+                  const ph = STAGE_PHASE[st.key];
+                  const dot =
+                    ph === "engagement"
+                      ? "bg-primary"
+                      : ph === "decision"
+                        ? "bg-signal-green"
+                        : "bg-muted-foreground/50";
+                  return (
+                    <DropdownMenuItem
+                      key={st.key}
+                      className="text-xs"
+                      disabled={externalStageAuthority}
+                      onSelect={() => moveWithoutAutomationMutation.mutate(st.key)}
+                    >
+                      <span className={cn("w-1.5 h-1.5 rounded-full mr-2 shrink-0", dot)} />
+                      {st.label}
+                    </DropdownMenuItem>
+                  );
+                })}
                 {!externalStageAuthority && !isTerminal && row.stage !== "offer_accepted" && (
                   <>
                     <DropdownMenuSeparator />
@@ -1500,7 +1541,10 @@ function CandidateCard({
               {(() => {
                 if (externalStageAuthority)
                   return (
-                    <span className="text-xs text-muted-foreground" title="The employer assigned hiring-stage control to its ATS. Change the stage there. No ATS write or live synchronization is performed here.">
+                    <span
+                      className="text-xs text-muted-foreground"
+                      title="The employer assigned hiring-stage control to its ATS. Change the stage there. No ATS write or live synchronization is performed here."
+                    >
                       ATS controls stage
                     </span>
                   );
@@ -1613,7 +1657,7 @@ function CandidateCard({
                   );
                 if (
                   (s === "hm_review" || s === "offer" || s === "offer_recommended") &&
-                  row.applicationId
+                  canRunOutcomeAction
                 )
                   return (
                     <PrimaryLink
@@ -1624,7 +1668,7 @@ function CandidateCard({
                       onClick={() => extendOfferMutation.mutate()}
                     />
                   );
-                if (s === "offer_extended" && row.applicationId)
+                if (s === "offer_extended" && canRunOutcomeAction)
                   return (
                     <PrimaryLink
                       label="Mark accepted"
@@ -1635,7 +1679,7 @@ function CandidateCard({
                       onClick={() => acceptOfferMutation.mutate()}
                     />
                   );
-                if (s === "offer_accepted" && row.applicationId)
+                if (s === "offer_accepted" && canRunOutcomeAction)
                   return (
                     <PrimaryLink
                       label="Mark hired"
@@ -1646,7 +1690,7 @@ function CandidateCard({
                       onClick={() => hireMutation.mutate()}
                     />
                   );
-                if (s === "hired" && row.applicationId)
+                if (s === "hired" && canRunOutcomeAction)
                   return (
                     <PrimaryLink
                       label="Mark started"
@@ -3874,10 +3918,16 @@ export function PipelinePanel({ jobId }: { jobId: string }) {
    * candidates), but the board has no Applied column — fold that bucket into
    * the Sourced lane so those candidates are never invisible. Each row keeps
    * its real stage ("applied") so advance/actions still work. */
-  const stages = useMemo(() => {
+  const stages = useMemo((): Record<string, any[]> => {
     const raw: Record<string, any[]> = data?.stages ?? {};
-    if (!raw.applied?.length) return raw;
-    return { ...raw, sourced: [...(raw.sourced ?? []), ...raw.applied], applied: [] };
+    /* Same for "offer": it shares the Offer Recommended lane. */
+    return {
+      ...raw,
+      sourced: [...(raw.sourced ?? []), ...(raw.applied ?? [])],
+      applied: [],
+      offer_recommended: [...(raw.offer_recommended ?? []), ...(raw.offer ?? [])],
+      offer: [],
+    };
   }, [data]);
   const total: number = data?.total ?? 0;
 
