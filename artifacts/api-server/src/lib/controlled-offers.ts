@@ -6,6 +6,7 @@ import {
   jobsTable,
   auditLogsTable,
   applicationsTable,
+  candidateOutcomesTable,
   recruitingJourneysTable as journeys,
   recruitingWorkflowsTable as workflows,
   type ControlledOfferRecord,
@@ -595,7 +596,7 @@ export function publicOfferView(offer: ControlledOfferRecord): PublicControlledO
   };
 }
 
-// Stages an online acceptance may move forward; closed and later stages stay put.
+// Stages an online response may move; closed and later stages stay put.
 const SETTLED_STAGES = [
   "offer_accepted",
   "hired",
@@ -606,10 +607,16 @@ const SETTLED_STAGES = [
 ];
 
 /**
- * Reflects an accepted offer on the pipeline board. Never marks anyone hired or
- * creates a fee. The acceptance is already recorded, so a failure here is only logged.
+ * Records an online offer response on the pipeline and in the candidate's outcome.
+ * Never marks anyone hired or creates a fee. The response is already stored on the
+ * offer, so a failure here is only logged.
  */
-async function showAcceptanceOnBoard(candidateId: string, jobId: string) {
+async function recordResponseOnPipeline(
+  candidateId: string,
+  jobId: string,
+  offer: Pick<ControlledOfferRecord, "status" | "respondedAt" | "responseReason">,
+) {
+  const accepted = offer.status === "accepted";
   try {
     const [app] = await dbAdmin
       .select()
@@ -623,23 +630,35 @@ async function showAcceptanceOnBoard(candidateId: string, jobId: string) {
       tenantId: app.tenantId,
       candidateId,
       jobId,
-      to: "offer_accepted",
+      to: accepted ? "offer_accepted" : "offer_declined",
       actor: { type: "candidate" },
       source: "controlled_offer",
       applicationId: app.id,
     });
-    if (changed)
-      await logCandidateEvent({
-        candidateId,
-        jobId,
-        tenantId: app.tenantId,
-        applicationId: app.id,
-        eventType: "OFFER_ACCEPTED",
-        actorType: "candidate",
-        metadata: { source: "controlled_offer" },
+    if (!changed) return;
+    const outcome = {
+      offerAccepted: accepted,
+      offerAcceptDate: accepted && offer.respondedAt ? new Date(offer.respondedAt) : null,
+      declineReason: accepted ? null : offer.responseReason || null,
+    };
+    await dbAdmin
+      .insert(candidateOutcomesTable)
+      .values({ tenantId: app.tenantId, applicationId: app.id, candidateId, jobId, ...outcome })
+      .onConflictDoUpdate({
+        target: candidateOutcomesTable.applicationId,
+        set: { ...outcome, updatedAt: new Date() },
       });
+    await logCandidateEvent({
+      candidateId,
+      jobId,
+      tenantId: app.tenantId,
+      applicationId: app.id,
+      eventType: accepted ? "OFFER_ACCEPTED" : "OFFER_DECLINED",
+      actorType: "candidate",
+      metadata: { source: "controlled_offer", declineReason: outcome.declineReason },
+    });
   } catch (err) {
-    logger.warn({ err, jobId }, "Offer accepted, but the pipeline stage was not updated");
+    logger.warn({ err, jobId }, "Offer response stored, but the pipeline was not updated");
   }
 }
 
@@ -709,7 +728,7 @@ export async function respondControlledOffer(
     },
   );
   const { offer } = await lookupPublicOffer(token);
-  if (offer.status === "accepted" && !offer.testOnly)
-    await showAcceptanceOnBoard(original.candidateId, original.jobId);
+  if ((offer.status === "accepted" || offer.status === "declined") && !offer.testOnly)
+    await recordResponseOnPipeline(original.candidateId, original.jobId, offer);
   return publicOfferView(offer);
 }

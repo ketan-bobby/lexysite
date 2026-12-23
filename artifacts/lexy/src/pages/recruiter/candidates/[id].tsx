@@ -1006,6 +1006,28 @@ function CareerProfileTab({ candidateId, onShare }: { candidateId: string; onSha
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
+const HIRING_STAGE_LABELS: Record<string, string> = {
+  applied: "Applied",
+  screening: "Screening",
+  verification: "Verify",
+  shortlisted: "Shortlisted",
+  phone_screen: "Phone Screen",
+  assessment: "Assessment",
+  interview_scheduled: "Scheduled",
+  interview: "Interview",
+  interview_completed: "Interview Done",
+  hm_review: "HM Review",
+  offer: "Offer Recommended",
+  offer_recommended: "Offer Recommended",
+  offer_extended: "Offer Extended",
+  offer_accepted: "Offer Accepted",
+  offer_declined: "Offer Declined",
+  hired: "Hired",
+  started: "Started",
+  rejected: "Rejected",
+  withdrawn: "Withdrawn",
+};
+
 export default function CandidateProfile() {
   const [, params] = useRoute("/candidates/:id");
   const [, navigate] = useLocation();
@@ -1399,6 +1421,25 @@ export default function CandidateProfile() {
   });
   const hmShares = hmSharesData?.shares ?? [];
 
+  /* Where the candidate actually stands on each job (the manager's answer is not the stage). */
+  const hiringStagesQuery = useQuery<
+    Array<{ id: string; stage: string; job: { title: string } | null }>
+  >({
+    queryKey: ["candidate-hiring-stages", candidateId],
+    queryFn: async () => {
+      const res = await fetch(`${BASE}/api/applications?candidateId=${candidateId}`, {
+        credentials: "include",
+        headers: { ...authHeaders() },
+      });
+      if (!res.ok) throw new Error("Could not load hiring stage");
+      return res.json();
+    },
+    enabled: !!candidateId,
+    staleTime: 0,
+    refetchOnMount: "always",
+  });
+  const hiringStages = hiringStagesQuery.failureReason ? [] : (hiringStagesQuery.data ?? []);
+
   const handleInvite = async () => {
     setInviteLoading(true);
     try {
@@ -1659,9 +1700,48 @@ export default function CandidateProfile() {
 
         <TabsContent value="overview" className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
           {/* ── Hiring-manager share decisions ── */}
-          {hmShares.length > 0 && (
+          {(hmShares.length > 0 || hiringStages.length > 0 || hiringStagesQuery.isError) && (
             <Card className="shadow-sm border-violet-500/20">
               <div className="h-1 bg-gradient-to-r from-violet-500 to-primary rounded-t-lg" />
+              {(hiringStages.length > 0 || hiringStagesQuery.isError) && (
+                <>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base">Hiring Stage</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    {hiringStagesQuery.isError && (
+                      <p className="text-sm text-muted-foreground">
+                        Could not load the hiring stage. Refresh the page to try again.
+                      </p>
+                    )}
+                    {hiringStages.map((a) => (
+                      <div
+                        key={a.id}
+                        className="flex items-center justify-between gap-3 p-3 rounded-lg border border-border/40 bg-muted/20"
+                        data-testid="candidate-hiring-stage"
+                      >
+                        <p className="text-sm font-medium text-foreground truncate">
+                          {a.job?.title ?? "Job"}
+                        </p>
+                        <span
+                          className={cn(
+                            "text-xs font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap shrink-0",
+                            a.stage === "hired" || a.stage === "started"
+                              ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
+                              : a.stage === "offer_declined" || a.stage === "rejected"
+                                ? "text-rose-400 bg-rose-500/10 border-rose-500/20"
+                                : "text-sky-400 bg-sky-500/10 border-sky-500/20",
+                          )}
+                        >
+                          {HIRING_STAGE_LABELS[a.stage] ?? a.stage}
+                        </span>
+                      </div>
+                    ))}
+                  </CardContent>
+                </>
+              )}
+              {hmShares.length > 0 && (
+                <>
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Mail className="w-4 h-4 text-violet-400" />
@@ -1701,6 +1781,8 @@ export default function CandidateProfile() {
                   );
                 })}
               </CardContent>
+                </>
+              )}
             </Card>
           )}
 

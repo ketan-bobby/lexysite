@@ -12,6 +12,7 @@ import {
   jobsTable,
   candidatesTable,
   applicationsTable,
+  candidateOutcomesTable,
   recruiterAdminClientsTable,
   jobRecruitersTable,
   recruitingJourneysTable as journeys,
@@ -5069,6 +5070,46 @@ test("controlled offers bind approval to version, send once and record recipient
         ),
       );
     assert.equal(moved.stage, "offer_accepted");
+
+    // A real decline is recorded with the candidate's reason.
+    const refused = await fixture();
+    await refused.act("save_draft", { terms });
+    await refused.act("submit_review");
+    await refused.act("approve");
+    await refused.act("send");
+    const refusedToken = offerEmails.at(-1)!.match(/\/offer\/([a-f0-9]{64})/)![1];
+    const refusedWorkflow = eq(workflows.jobId, refused.jobId);
+    const [pending] = await dbAdmin.select().from(workflows).where(refusedWorkflow);
+    await dbAdmin
+      .update(workflows)
+      .set({
+        steps: pending.steps.map((step) =>
+          step.controlledOffer
+            ? { ...step, controlledOffer: { ...step.controlledOffer, testOnly: false } }
+            : step,
+        ),
+      })
+      .where(refusedWorkflow);
+    const declined = await request(
+      "POST",
+      `/controlled-offers/public/${refusedToken}`,
+      { decision: "decline", reason: "Accepted another role" },
+      null,
+    );
+    assert.equal(declined.status, 200);
+    const refusedPair = (table: typeof applicationsTable | typeof candidateOutcomesTable) =>
+      and(eq(table.jobId, refused.jobId), eq(table.candidateId, pending.candidateId));
+    const [closed] = await dbAdmin
+      .select()
+      .from(applicationsTable)
+      .where(refusedPair(applicationsTable));
+    assert.equal(closed.stage, "offer_declined");
+    const [outcome] = await dbAdmin
+      .select()
+      .from(candidateOutcomesTable)
+      .where(refusedPair(candidateOutcomesTable));
+    assert.equal(outcome.offerAccepted, false);
+    assert.equal(outcome.declineReason, "Accepted another role");
 
     const g = await fixture();
     await g.act("save_draft", { terms });
