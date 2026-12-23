@@ -42,6 +42,7 @@ export const STAGE_LEVEL: Record<string, number> = {
   hm_review: 3,
   offer: 4,
   offer_recommended: 4,
+  verbal_offer_accepted: 4,
   offer_extended: 4,
   offer_accepted: 4,
   offer_declined: 4,

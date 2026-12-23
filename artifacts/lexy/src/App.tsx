@@ -170,7 +170,7 @@ function RootRedirect() {
   return <Redirect to="/dashboard" />;
 }
 
-const recruiterRoles = ["recruiter", "recruiter_admin", "platform_admin", "tenant_admin"];
+const recruiterRoles = ["recruiter", "recruiter_admin", "hr_admin", "platform_admin", "tenant_admin"];
 const adminRoles = ["platform_admin", "tenant_admin"];
 const hiringManagerRoles = ["hiring_manager"];
 const interviewerRoles = ["interviewer"];
@@ -233,7 +233,7 @@ function Router() {
       <Route path="/settings/calendar"><ProtectedRoute component={CalendarPreferences} roles={[...recruiterRoles, "hiring_manager", "interviewer"]} /></Route>
       <Route path="/settings/ats"><ProtectedRoute component={AtsSettings} roles={["platform_admin", "tenant_admin", "recruiter_admin"]} /></Route>
       <Route path="/settings/intro-video"><ProtectedRoute component={IntroVideo} roles={[...recruiterRoles, "hiring_manager", "interviewer"]} /></Route>
-      <Route path="/offer-inbox"><ProtectedRoute component={OfferInbox} roles={["tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"]} /></Route>
+      <Route path="/offer-inbox"><ProtectedRoute component={OfferInbox} roles={["tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager"]} /></Route>
       <Route path="/clients"><ProtectedRoute component={ClientsList} roles={[...adminRoles, "recruiter_admin"]} /></Route>
       <Route path="/clients/:id"><ProtectedRoute component={ClientDetail} roles={[...adminRoles, "recruiter_admin"]} /></Route>
       <Route path="/open-work-orders"><ProtectedRoute component={OpenWorkOrders} roles={["platform_admin"]} /></Route>

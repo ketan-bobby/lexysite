@@ -1884,7 +1884,7 @@ router.get("/candidates/:candidateId", async (req, res) => {
   if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
   // Candidate portal access does not confer staff directory access, even to a
   // same-tenant row. Resolve current role before looking up the requested ID.
-  if (!["platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"].includes(user.role)) {
+  if (!["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager"].includes(user.role)) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
   const [c] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, req.params.candidateId)).limit(1);

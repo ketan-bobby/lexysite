@@ -57,6 +57,7 @@ import { recruiterLinkOrigin } from "../lib/sourcing-origin";
 import { MAX_PAGE_SIZE } from "../lib/query-limits";
 import { isRealEmail } from "../lib/real-email";
 import { assertJobApproved } from "../lib/job-approval-gate";
+import { canExtendOfficialOffer, notifyOfferHandoff } from "../lib/offer-handoff-notify";
 import { ensureCandidateUser, generateInviteToken } from "./invites";
 import { getAuthUserId } from "../lib/auth-token";
 import {
@@ -314,6 +315,14 @@ router.post("/applications", validate({ body: CreateApplicationBody }), async (r
     return;
   }
 
+  if (stage === "offer_extended" && !canExtendOfficialOffer(user.role)) {
+    res.status(403).json({
+      error:
+        "Only HR Admin or Tenant Admin can move a candidate to Offer Extended. Recruiters record verbal offers first.",
+    });
+    return;
+  }
+
   /* Derive the owning tenant from the validated records — NOT the caller — so a
      parent admin creating an application for a child tenant writes the row into
      the CHILD tenant. Job and candidate must belong to the same tenant. */
@@ -377,6 +386,26 @@ router.post("/applications", validate({ body: CreateApplicationBody }), async (r
     source: "recruiter_action",
     metadata: { stage: app.stage },
   });
+
+  if (app.stage === "offer_recommended" && app.jobId) {
+    void notifyOfferHandoff({
+      tenantId: app.tenantId ?? "",
+      jobId: app.jobId,
+      candidateId: app.candidateId,
+      kind: "offer_recommended",
+      actorName: user?.name ?? user?.email,
+      excludeUserId: user?.id ?? null,
+    });
+  } else if (app.stage === "verbal_offer_accepted" && app.jobId) {
+    void notifyOfferHandoff({
+      tenantId: app.tenantId ?? "",
+      jobId: app.jobId,
+      candidateId: app.candidateId,
+      kind: "verbal_offer_accepted",
+      actorName: user?.name ?? user?.email,
+      excludeUserId: user?.id ?? null,
+    });
+  }
 
   if (skipAutomation) {
     logger.info(
@@ -631,6 +660,7 @@ router.put(
         const validHiredFromStages = [
           "offer",
           "offer_recommended",
+          "verbal_offer_accepted",
           "offer_extended",
           "offer_accepted",
         ];
@@ -648,6 +678,14 @@ router.put(
           return;
         }
       }
+    }
+
+    if (req.body.stage === "offer_extended" && !canExtendOfficialOffer(user.role)) {
+      res.status(403).json({
+        error:
+          "Only HR Admin or Tenant Admin can move a candidate to Offer Extended. Recruiters record verbal offers first.",
+      });
+      return;
     }
 
     let a: typeof applicationsTable.$inferSelect | undefined;
@@ -737,6 +775,26 @@ router.put(
           actorId: user?.id ?? null,
           source: "recruiter_action",
           metadata: { fromStage: req.body.stage },
+        });
+      }
+      if (req.body.stage === "offer_recommended" && a.jobId) {
+        void notifyOfferHandoff({
+          tenantId: a.tenantId ?? "",
+          jobId: a.jobId,
+          candidateId: a.candidateId,
+          kind: "offer_recommended",
+          actorName: user?.name ?? user?.email,
+          excludeUserId: user?.id ?? null,
+        });
+      }
+      if (req.body.stage === "verbal_offer_accepted" && a.jobId) {
+        void notifyOfferHandoff({
+          tenantId: a.tenantId ?? "",
+          jobId: a.jobId,
+          candidateId: a.candidateId,
+          kind: "verbal_offer_accepted",
+          actorName: user?.name ?? user?.email,
+          excludeUserId: user?.id ?? null,
         });
       }
     }

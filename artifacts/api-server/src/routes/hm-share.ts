@@ -31,6 +31,7 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { z } from "zod";
 import { validate } from "../middlewares/validate";
+import { notifyOfferHandoff } from "../lib/offer-handoff-notify";
 import {
   controlDb,
   dbAdmin,
@@ -784,6 +785,17 @@ hmSharePublicRouter.post("/:token/decision", validate({ body: DecisionBody }), a
       } catch (mailErr: any) {
         logger.error({ err: mailErr?.message, shareId: share.id }, "[hm-share] recruiter decision email failed (non-fatal)");
       }
+    }
+
+    if (decision === "advance" && share.jobId) {
+      void notifyOfferHandoff({
+        tenantId: share.tenantId,
+        jobId: share.jobId,
+        candidateId: share.candidateId,
+        kind: "offer_recommended",
+        actorName: who,
+        note: comment ?? null,
+      });
     }
   } catch (err: any) {
     logger.error({ err: err?.message, shareId: share.id }, "[hm-share] decision notify failed (non-fatal)");

@@ -258,7 +258,7 @@ async function notifyAdmins(
 
 /** Roles that occupy a paid staff seat. Candidates never do; platform_admins
  *  are L3xy operators, not tenant staff. */
-const SEAT_ROLES = ["tenant_admin", "recruiter", "hiring_manager", "interviewer", "recruiter_admin"] as const;
+const SEAT_ROLES = ["tenant_admin", "recruiter", "hiring_manager", "interviewer", "recruiter_admin", "hr_admin"] as const;
 
 /**
  * Monthly seat-overage sweep. For each billing tenant (paid contract, not

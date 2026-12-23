@@ -301,7 +301,7 @@ function FloatingHelpButton({ phoneSlot = null }: { phoneSlot?: HTMLElement | nu
 
   /* Chat bot answers from the recruiter guide — staff only (server enforces
      the role gate too; candidates get 403 so don't offer it to them). */
-  const staffRoles = ["recruiter", "recruiter_admin", "hiring_manager", "tenant_admin", "platform_admin", "interviewer"];
+  const staffRoles = ["recruiter", "recruiter_admin", "hr_admin", "hiring_manager", "tenant_admin", "platform_admin", "interviewer"];
   const canAskBot = !!user && staffRoles.includes(user.role);
 
   const pageTour = Object.values(tours).find(t =>
@@ -824,7 +824,7 @@ export function AppLayout({ children, style }: { children: React.ReactNode; styl
             </div>
           ))}
 
-          {["tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"].includes(user.role) && (
+          {["tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager"].includes(user.role) && (
             <div className="px-3">
               <div className="space-y-0.5">
                 <NavItem

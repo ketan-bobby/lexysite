@@ -75,6 +75,7 @@ const ROLE_LABELS: Record<string, string> = {
   platform_admin: "Platform Admin",
   tenant_admin:   "Admin",
   recruiter_admin: "Recruiter Admin",
+  hr_admin:       "HR Admin",
   recruiter:      "Recruiter",
   hiring_manager: "Hiring Manager",
   interviewer:    "Interviewer",
@@ -179,7 +180,7 @@ This invite expires on ${expiresStr}. If you weren't expecting this email, you c
 
 const router: IRouter = Router();
 
-const STAFF_ROLES = ["tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"] as const;
+const STAFF_ROLES = ["tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"] as const;
 
 // Which roles each caller role may invite. A Recruiter Admin manages line staff
 // only (never other admins); admins may invite the full STAFF_ROLES set.

@@ -48,6 +48,7 @@ const nodeStyle: Record<string, { icon: any; ring: string; chip: string; label: 
   platform_admin:  { icon: Shield,    ring: "border-red-500/40",       chip: "bg-red-500/10 text-red-300",            label: "Platform Admin" },
   tenant_admin:    { icon: Shield,    ring: "border-violet-500/40",    chip: "bg-violet-500/10 text-violet-300",      label: "Admin" },
   recruiter_admin: { icon: UserCog,   ring: "border-amber-500/40",     chip: "bg-amber-500/10 text-amber-300",        label: "Recruiter Admin" },
+  hr_admin:        { icon: Shield,    ring: "border-pink-500/40",      chip: "bg-pink-500/10 text-pink-300",          label: "HR Admin" },
   recruiter:       { icon: User,      ring: "border-blue-500/40",      chip: "bg-blue-500/10 text-blue-300",          label: "Recruiter" },
   hiring_manager:  { icon: UserCog,   ring: "border-emerald-500/40",   chip: "bg-emerald-500/10 text-emerald-300",    label: "Hiring Manager" },
   interviewer:     { icon: UserCog,   ring: "border-cyan-500/40",      chip: "bg-cyan-500/10 text-cyan-300",          label: "Interviewer" },
@@ -56,7 +57,7 @@ const nodeStyle: Record<string, { icon: any; ring: string; chip: string; label: 
   team:            { icon: Users,     ring: "border-border",           chip: "bg-muted text-muted-foreground",        label: "" },
 };
 
-const PERSON_TYPES = new Set(["platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"]);
+const PERSON_TYPES = new Set(["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"]);
 
 function initials(name?: string, email?: string) {
   return (name || email || "?")

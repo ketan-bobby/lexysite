@@ -91,6 +91,8 @@ function fixture(external: boolean, stage: string) {
     createFeeLineItemIfEligible: async () => {
       effects.fees++;
     },
+    canExtendOfficialOffer: (role: string) => ["hr_admin", "tenant_admin", "platform_admin"].includes(role),
+    notifyOfferHandoff: async () => {},
     PULSE_QUESTIONS: [],
     crypto,
   });
@@ -98,7 +100,9 @@ function fixture(external: boolean, stage: string) {
 }
 
 for (const [action, stage] of [
-  ["extend-offer", "hm_review"],
+  ["accept-verbal-offer", "offer_recommended"],
+  ["decline-verbal-offer", "offer_recommended"],
+  ["extend-offer", "verbal_offer_accepted"],
   ["accept-offer", "offer_extended"],
   ["decline-offer", "offer_extended"],
   ["hire", "offer_accepted"],
@@ -133,8 +137,10 @@ for (const [action, stage] of [
       } else {
         assert.equal(body.ok, true);
         assert.equal(f.effects.stages, 1);
-        assert.equal(f.effects.writes, 1);
-        assert.equal(f.effects.events, 1);
+        if (action !== "accept-verbal-offer") {
+          assert.equal(f.effects.writes, 1);
+          assert.equal(f.effects.events, 1);
+        }
       }
     }
   });

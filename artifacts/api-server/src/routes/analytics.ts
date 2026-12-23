@@ -567,6 +567,7 @@ router.get("/analytics/funnel", resolveUser, async (req, res) => {
       "hm_review",
       "offer",
       "offer_recommended",
+      "verbal_offer_accepted",
       "offer_extended",
       "offer_accepted",
       "hired",

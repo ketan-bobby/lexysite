@@ -189,11 +189,11 @@ async function canAccessTenantAsync(userRole: string, userTenantId: string | nul
 //                   they can see every client under their agency, including
 //                   ones they are not yet mapped to in recruiter_admin_clients
 // others          → 403
-router.get("/tenants", resolveUser, requireRole("platform_admin", "tenant_admin", "recruiter", "recruiter_admin"), async (req, res) => {
+router.get("/tenants", resolveUser, requireRole("platform_admin", "tenant_admin", "recruiter", "recruiter_admin", "hr_admin"), async (req, res) => {
   const { parentId, topLevel } = req.query;
   const user = req.resolvedUser!;
 
-  if (user.role === "tenant_admin" || user.role === "recruiter" || user.role === "recruiter_admin") {
+  if (user.role === "tenant_admin" || user.role === "recruiter" || user.role === "recruiter_admin" || user.role === "hr_admin") {
     // Scoped users may only list children of their own tenant.
     // If no parentId is provided, auto-scope to their own tenantId.
     const requestedParentId = (parentId as string | undefined) ?? user.tenantId ?? "";
@@ -823,7 +823,7 @@ router.get("/tenants/:tenantId/sub-clients", resolveUser, requireRole("platform_
 });
 
 /* ── GET /tenants/:tenantId/members ──────────────────────────────────────── */
-router.get("/tenants/:tenantId/members", resolveUser, requireRole("platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"), async (req, res) => {
+router.get("/tenants/:tenantId/members", resolveUser, requireRole("platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager"), async (req, res) => {
   const user = req.resolvedUser!;
   // Non-admin staff can only see members of their own tenant
   if (user.role !== "platform_admin" && !(await canAccessTenantAsync(user.role, user.tenantId, req.params.tenantId))) {
@@ -836,6 +836,7 @@ router.get("/tenants/:tenantId/members", resolveUser, requireRole("platform_admi
     "platform_admin",
     "tenant_admin",
     "recruiter_admin",
+    "hr_admin",
     "recruiter",
     "hiring_manager",
     "interviewer",

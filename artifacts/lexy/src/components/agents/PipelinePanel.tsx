@@ -25,6 +25,7 @@
 
 import { useState, useRef, useEffect, useMemo, forwardRef } from "react";
 import { authHeaders } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -167,6 +168,7 @@ const STAGE_COLS: StageCol[] = [
   /* Shown inside the Offer Recommended column; kept so stored rows still resolve. */
   { key: "offer", label: "Offer Recommended", boardLane: false },
   { key: "offer_recommended", label: "Offer Recommended", boardLane: true },
+  { key: "verbal_offer_accepted", label: "Verbal Offer Accepted", boardLane: true },
   { key: "offer_extended", label: "Offer Extended", boardLane: true },
   { key: "offer_accepted", label: "Offer Accepted", boardLane: true },
   { key: "hired", label: "Hired", boardLane: false, terminal: "win" },
@@ -201,6 +203,7 @@ const STAGE_PHASE: Record<string, Phase> = {
   hm_review: "decision",
   offer: "decision",
   offer_recommended: "decision",
+  verbal_offer_accepted: "decision",
   offer_extended: "decision",
   offer_accepted: "decision",
   hired: "decision",
@@ -482,6 +485,10 @@ function CandidateCard({
   const qc = useQueryClient();
   const [, setLocation] = useLocation();
   const c = row.candidate;
+  const { user } = useAuth();
+  const canExtendOfficialOffer = ["hr_admin", "tenant_admin", "platform_admin"].includes(
+    user?.role ?? "",
+  );
   const externalStageAuthority = row.stageAuthority === "external";
   const initials = `${c?.firstName?.charAt(0) ?? "?"}${c?.lastName?.charAt(0) ?? ""}`;
   /* Terminal semantics come from the canonical STAGE_COLS `terminal` flag — the
@@ -550,7 +557,8 @@ function CandidateCard({
         interview_completed: "hm_review",
         hm_review: "offer_recommended",
         offer: "offer_recommended",
-        offer_recommended: "offer_extended",
+        offer_recommended: "verbal_offer_accepted",
+        verbal_offer_accepted: "offer_extended",
         offer_extended: "offer_accepted",
         offer_accepted: "hired",
         hired: "started",
@@ -887,6 +895,54 @@ function CandidateCard({
   };
   const canRunOutcomeAction = Boolean(row.applicationId || c?.id);
 
+  const acceptVerbalOfferMutation = useMutation({
+    mutationFn: async () => {
+      const appId = await ensureApplicationId();
+      return apiFetch<any>(`/outcomes/${appId}/accept-verbal-offer`, {
+        method: "PUT",
+        body: JSON.stringify({}),
+      });
+    },
+    onSuccess: () => {
+      toast({
+        title: "Verbal offer accepted",
+        description: "Moved to Verbal Offer Accepted. HR has been notified to issue the official offer.",
+      });
+      qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      onMove();
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Failed to record verbal offer",
+        description: err?.message,
+        variant: "destructive",
+      }),
+  });
+
+  const declineVerbalOfferMutation = useMutation({
+    mutationFn: async () => {
+      const appId = await ensureApplicationId();
+      return apiFetch<any>(`/outcomes/${appId}/decline-verbal-offer`, {
+        method: "PUT",
+        body: JSON.stringify({}),
+      });
+    },
+    onSuccess: () => {
+      toast({
+        title: "Verbal offer declined",
+        description: "Candidate moved to Offer Declined.",
+      });
+      qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      onMove();
+    },
+    onError: (err: any) =>
+      toast({
+        title: "Failed to record verbal decline",
+        description: err?.message,
+        variant: "destructive",
+      }),
+  });
+
   const extendOfferMutation = useMutation({
     mutationFn: async () => {
       const appId = await ensureApplicationId();
@@ -988,6 +1044,8 @@ function CandidateCard({
     outreachMutation.isPending ||
     acceptMutation.isPending ||
     sendToHmMutation.isPending ||
+    acceptVerbalOfferMutation.isPending ||
+    declineVerbalOfferMutation.isPending ||
     extendOfferMutation.isPending ||
     acceptOfferMutation.isPending ||
     declineOfferMutation.isPending ||
@@ -1193,6 +1251,18 @@ function CandidateCard({
                     </DropdownMenuItem>
                   )}
                 {!externalStageAuthority &&
+                  ["hm_review", "offer", "offer_recommended", "verbal_offer_accepted"].includes(
+                    row.stage,
+                  ) &&
+                  canRunOutcomeAction && (
+                    <DropdownMenuItem
+                      className="text-xs"
+                      onSelect={() => declineVerbalOfferMutation.mutate()}
+                    >
+                      <ThumbsDown className="w-3.5 h-3.5 mr-2" /> Verbal offer declined
+                    </DropdownMenuItem>
+                  )}
+                {!externalStageAuthority &&
                   row.stage === "offer_extended" &&
                   canRunOutcomeAction && (
                     <DropdownMenuItem
@@ -1237,7 +1307,8 @@ function CandidateCard({
                     st.key !== row.stage &&
                     st.key !== "sourced" &&
                     st.key !== "offer" &&
-                    !(row.stage === "offer" && st.key === "offer_recommended"),
+                    !(row.stage === "offer" && st.key === "offer_recommended") &&
+                    !(st.key === "offer_extended" && !canExtendOfficialOffer),
                 ).map((st) => {
                   const ph = STAGE_PHASE[st.key];
                   const dot =
@@ -1661,12 +1732,29 @@ function CandidateCard({
                 )
                   return (
                     <PrimaryLink
-                      label="Extend offer"
+                      label="Verbal offer accepted"
+                      icon={ThumbsUp}
+                      loading={acceptVerbalOfferMutation.isPending}
+                      disabled={isPending}
+                      onClick={() => acceptVerbalOfferMutation.mutate()}
+                    />
+                  );
+                if (s === "verbal_offer_accepted" && canRunOutcomeAction)
+                  return canExtendOfficialOffer ? (
+                    <PrimaryLink
+                      label="Extend official offer"
                       icon={DollarSign}
                       loading={extendOfferMutation.isPending}
                       disabled={isPending}
                       onClick={() => extendOfferMutation.mutate()}
                     />
+                  ) : (
+                    <span
+                      className="text-xs text-muted-foreground"
+                      title="Only HR Admin or Tenant Admin can extend the official offer."
+                    >
+                      Awaiting HR offer
+                    </span>
                   );
                 if (s === "offer_extended" && canRunOutcomeAction)
                   return (

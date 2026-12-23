@@ -66,6 +66,7 @@ const roleConfig: Record<string, { label: string; icon: any; color: string }> = 
   platform_admin: { label: "Platform Admin", icon: Shield, color: "text-red-400 bg-red-500/10 border-red-500/25" },
   tenant_admin: { label: "Admin", icon: Shield, color: "text-violet-400 bg-violet-500/10 border-violet-500/25" },
   recruiter_admin: { label: "Recruiter Admin", icon: UserCog, color: "text-amber-400 bg-amber-500/10 border-amber-500/25" },
+  hr_admin:        { label: "HR Admin",        icon: Shield,  color: "text-pink-400 bg-pink-500/10 border-pink-500/25" },
   recruiter: { label: "Recruiter", icon: User, color: "text-blue-400 bg-blue-500/10 border-blue-500/25" },
   hiring_manager: { label: "Hiring Manager", icon: UserCog, color: "text-emerald-400 bg-emerald-500/10 border-emerald-500/25" },
   interviewer: { label: "Interviewer", icon: UserCog, color: "text-cyan-400 bg-cyan-500/10 border-cyan-500/25" },
@@ -215,8 +216,8 @@ function BranchCard({ branch }: { branch: any }) {
 
 /* Roles a caller may assign when editing a member, keyed by the caller's role. */
 const ASSIGNABLE_ROLES: Record<string, string[]> = {
-  platform_admin: ["platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"],
-  tenant_admin: ["tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"],
+  platform_admin: ["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"],
+  tenant_admin: ["tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"],
   recruiter_admin: ["recruiter", "hiring_manager"],
 };
 
@@ -1215,7 +1216,7 @@ export default function ClientDetailPage() {
             </Card>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {(["platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"] as const).map((role) => {
+              {(["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"] as const).map((role) => {
                 const roleMembers = members.filter((m: any) => m.role === role);
                 if (roleMembers.length === 0) return null;
                 const cfg = roleConfig[role];
@@ -1418,6 +1419,7 @@ export default function ClientDetailPage() {
                   <SelectContent>
                     <SelectItem value="tenant_admin">Admin</SelectItem>
                     <SelectItem value="recruiter_admin">Recruiter Admin</SelectItem>
+                    <SelectItem value="hr_admin">HR Admin</SelectItem>
                     <SelectItem value="recruiter">Recruiter</SelectItem>
                     <SelectItem value="hiring_manager">Hiring Manager</SelectItem>
                     <SelectItem value="interviewer">Interviewer</SelectItem>

@@ -854,6 +854,7 @@ router.get("/jobs/:jobId/pipeline-stages", async (req, res) => {
     "assessment",
     "offer",
     "offer_recommended",
+    "verbal_offer_accepted",
     "offer_extended",
     "offer_accepted",
     "hired",

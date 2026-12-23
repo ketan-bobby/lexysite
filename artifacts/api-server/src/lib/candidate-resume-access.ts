@@ -10,6 +10,7 @@ const staff = new Set([
   "tenant_admin",
   "agency_admin",
   "recruiter_admin",
+  "hr_admin",
   "recruiter",
   "hiring_manager",
 ]);

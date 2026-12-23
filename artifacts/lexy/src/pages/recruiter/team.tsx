@@ -48,6 +48,7 @@ const roleConfig: Record<string, { label: string; icon: any; color: string }> = 
   platform_admin:  { label: "Platform Admin",  icon: Shield,  color: "text-red-400 bg-red-500/10 border-red-500/25" },
   tenant_admin:    { label: "Admin",           icon: Shield,  color: "text-violet-400 bg-violet-500/10 border-violet-500/25" },
   recruiter_admin: { label: "Recruiter Admin", icon: UserCog, color: "text-amber-400 bg-amber-500/10 border-amber-500/25" },
+  hr_admin:        { label: "HR Admin",        icon: Shield,  color: "text-pink-400 bg-pink-500/10 border-pink-500/25" },
   recruiter:       { label: "Recruiter",       icon: User,    color: "text-blue-400 bg-blue-500/10 border-blue-500/25" },
   hiring_manager:  { label: "Hiring Manager",  icon: UserCog, color: "text-emerald-400 bg-emerald-500/10 border-emerald-500/25" },
   interviewer:     { label: "Interviewer",     icon: UserCog, color: "text-cyan-400 bg-cyan-500/10 border-cyan-500/25" },
@@ -56,8 +57,8 @@ const roleConfig: Record<string, { label: string; icon: any; color: string }> = 
 // Which roles each caller role may ASSIGN when editing a member. Mirrors
 // ALLOWED_ROLES_BY_CALLER on the backend (PATCH /api/users/:userId).
 const ASSIGNABLE_ROLES: Record<string, string[]> = {
-  platform_admin: ["platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"],
-  tenant_admin: ["tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"],
+  platform_admin: ["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"],
+  tenant_admin: ["tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"],
   recruiter_admin: ["recruiter", "hiring_manager"],
 };
 
@@ -251,6 +252,7 @@ export default function MyTeam() {
     : [
         { value: "tenant_admin", label: "Admin" },
         { value: "recruiter_admin", label: "Recruiter Admin" },
+        { value: "hr_admin", label: "HR Admin" },
         { value: "recruiter", label: "Recruiter" },
         { value: "hiring_manager", label: "Hiring Manager" },
         { value: "interviewer", label: "Interviewer" },
@@ -489,7 +491,7 @@ export default function MyTeam() {
     : "";
 
   const safeMembers = Array.isArray(members) ? members : [];
-  const roleOrder = ["tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer", "platform_admin"] as const;
+  const roleOrder = ["tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer", "platform_admin"] as const;
 
   // Recruiter Admins (with assigned clients) feeding the org chart. Tenant admins
   // get the full list from /recruiter-admins; a recruiter_admin sees themselves

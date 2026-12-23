@@ -75,6 +75,7 @@ export const applicationStageEnum = pgEnum("application_stage", [
   "hm_review",
   "offer",
   "offer_recommended",
+  "verbal_offer_accepted",
   "offer_extended",
   "offer_accepted",
   "offer_declined",

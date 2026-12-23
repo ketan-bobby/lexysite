@@ -74,7 +74,7 @@ const RELEVANT_EVENTS = [
 
 const TERMINAL_NEGATIVE = TERMINAL_NEGATIVE_STAGE_SET;
 const HIRED_STAGES = new Set(["hired", "started"]);
-const OFFER_STAGES = new Set(["offer", "offer_recommended", "offer_extended", "offer_accepted"]);
+const OFFER_STAGES = new Set(["offer", "offer_recommended", "verbal_offer_accepted", "offer_extended", "offer_accepted"]);
 /* Stages where an application is still awaiting the recruiter's first review. */
 const AWAITING_REVIEW_STAGES = new Set(["sourced", "applied", "screening"]);
 

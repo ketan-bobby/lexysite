@@ -106,7 +106,7 @@ router.get("/users", resolveUser, async (req, res) => {
 const UpdateUserBody = z.object({
   status: z.enum(["active", "suspended"]).optional(),
   name: z.string().min(1).optional(),
-  role: z.enum(["platform_admin", "tenant_admin", "recruiter_admin", "hiring_manager", "recruiter", "interviewer"]).optional(),
+  role: z.enum(["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "hiring_manager", "recruiter", "interviewer"]).optional(),
 });
 router.patch("/users/:userId",
   validate({ body: UpdateUserBody }),
@@ -202,8 +202,8 @@ router.post("/users", validate({ body: CreateUserBody }), resolveUser, requireRo
 
     // Role allowlist — prevent privilege escalation
     const ALLOWED_ROLES_BY_CALLER: Record<string, string[]> = {
-      platform_admin: ["platform_admin", "tenant_admin", "recruiter_admin", "hiring_manager", "recruiter", "interviewer"],
-      tenant_admin:   ["tenant_admin", "recruiter_admin", "hiring_manager", "recruiter", "interviewer"],
+      platform_admin: ["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "hiring_manager", "recruiter", "interviewer"],
+      tenant_admin:   ["tenant_admin", "recruiter_admin", "hr_admin", "hiring_manager", "recruiter", "interviewer"],
       // Recruiter Admin manages line staff only — never other admins.
       recruiter_admin: ["recruiter", "hiring_manager"],
     };

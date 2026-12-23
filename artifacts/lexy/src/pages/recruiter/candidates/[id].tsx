@@ -1019,6 +1019,7 @@ const HIRING_STAGE_LABELS: Record<string, string> = {
   hm_review: "HM Review",
   offer: "Offer Recommended",
   offer_recommended: "Offer Recommended",
+  verbal_offer_accepted: "Verbal Offer Accepted",
   offer_extended: "Offer Extended",
   offer_accepted: "Offer Accepted",
   offer_declined: "Offer Declined",

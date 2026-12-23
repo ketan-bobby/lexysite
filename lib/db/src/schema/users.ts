@@ -32,6 +32,9 @@ export const userRoleEnum = pgEnum("user_role", [
   // clients only. Does NOT own billing or create sub-tenants (tenant_admin
   // only). Appended last to match the ALTER TYPE ADD VALUE ordering in the DB.
   "recruiter_admin",
+  // HR Admin — issues official offers after verbal offer acceptance and
+  // receives offer-recommendation / verbal-acceptance notifications.
+  "hr_admin",
 ]);
 
 // Administrative account state, distinct from the `lockedAt` lockout (which

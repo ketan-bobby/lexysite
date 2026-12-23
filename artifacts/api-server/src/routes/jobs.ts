@@ -105,7 +105,7 @@ const RecruitingConfigurationUpdate = z.object({
   interviewPath: z.enum(["ai", "human", "ai_then_human", "human_then_ai", "recruiter_choice"]).optional(),
 }).strict().refine(v => Object.keys(v).length > 0, { message: "At least one configuration setting is required" });
 
-const CONFIGURE_RECRUITING_ROLES = ["platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager"];
+const CONFIGURE_RECRUITING_ROLES = ["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager"];
 
 const UpdateJobBody = z.object({
   title: z.string().min(1).optional(),
@@ -266,7 +266,7 @@ async function generateWorkOrderNumber(tenantId: string, subClientId?: string | 
 /* Tenant visibility scoping (own tenant + ALL descendant tenants) is shared in
  * lib/tenantUtils.ts getAllowedTenantIds, imported below. */
 
-const STAFF_ROLES = ["platform_admin", "tenant_admin", "recruiter_admin", "recruiter", "hiring_manager", "interviewer"];
+const STAFF_ROLES = ["platform_admin", "tenant_admin", "recruiter_admin", "hr_admin", "recruiter", "hiring_manager", "interviewer"];
 
 /* Infer the local currency from a free-text job location so AI-generated job
  * descriptions quote salaries in the right currency (e.g. India → ₹ INR, not $).
@@ -1319,7 +1319,7 @@ router.patch("/jobs/:jobId/close", async (req, res) => {
   if (existing.status === "closed") { res.status(400).json({ error: "Work order is already closed" }); return; }
 
   // ── 1. Find applications that need auto-advancing to hired ────────────
-  const AUTO_HIRE_STAGES = ["offer", "offer_recommended", "offer_extended", "offer_accepted"];
+  const AUTO_HIRE_STAGES = ["offer", "offer_recommended", "verbal_offer_accepted", "offer_extended", "offer_accepted"];
   const pendingApps = await db
     .select({
       id: applicationsTable.id,

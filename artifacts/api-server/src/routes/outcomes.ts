@@ -42,6 +42,7 @@ import { changeCandidateStage } from "../lib/change-candidate-stage.js";
 import { atsStageOwnershipConflict } from "../lib/ats-stage-owner.js";
 import { PULSE_QUESTIONS } from "../lib/post-hire-pulse-scheduler.js";
 import { createFeeLineItemIfEligible } from "../lib/fee-ledger.js";
+import { canExtendOfficialOffer, notifyOfferHandoff } from "../lib/offer-handoff-notify.js";
 
 const router: IRouter = Router();
 
@@ -157,10 +158,136 @@ const ExtendOfferBody = z.object({
 });
 
 /* ── PUT /outcomes/:applicationId/extend-offer ────────────────────────────── */
+/* ── PUT /outcomes/:applicationId/accept-verbal-offer ─────────────────────── */
+router.put(
+  "/outcomes/:applicationId/accept-verbal-offer",
+  resolveUser,
+  validate({ body: z.object({ note: z.string().max(1000).optional() }) }),
+  async (req, res) => {
+    try {
+      const user = await getCallerUser(req);
+      if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
+
+      const app = await getGatedApp(req.params.applicationId, user);
+      if (!app) { res.status(404).json({ error: "Not found" }); return; }
+
+      const allowedFrom = ["hm_review", "offer", "offer_recommended"];
+      if (!allowedFrom.includes(app.stage)) {
+        res.status(400).json({
+          error: `Cannot record verbal offer acceptance from stage '${app.stage}'. Must be in HM Review or Offer Recommended.`,
+        });
+        return;
+      }
+
+      await changeCandidateStage({
+        tenantId: app.tenantId,
+        candidateId: app.candidateId,
+        jobId: app.jobId,
+        to: "verbal_offer_accepted",
+        actor: { type: "user", role: user.role, id: user.id },
+        source: "recruiter_action",
+        applicationId: app.id,
+        metadata: req.body.note ? { verbalOfferNote: req.body.note } : undefined,
+      });
+
+      void notifyOfferHandoff({
+        tenantId: app.tenantId,
+        jobId: app.jobId,
+        candidateId: app.candidateId,
+        kind: "verbal_offer_accepted",
+        actorName: user.name ?? user.email,
+        excludeUserId: user.id,
+        note: req.body.note ?? null,
+      });
+
+      logger.info({ applicationId: app.id, candidateId: app.candidateId }, "Verbal offer accepted → stage: verbal_offer_accepted");
+      res.json({ ok: true, stage: "verbal_offer_accepted" });
+    } catch (err) {
+      const conflict = atsStageOwnershipConflict(err);
+      if (conflict) { res.status(409).json({ error: conflict.message, code: conflict.code }); return; }
+      logger.error({ err }, "Failed to record verbal offer acceptance");
+      res.status(500).json({ error: "Failed to record verbal offer acceptance" });
+    }
+  },
+);
+
+/* ── PUT /outcomes/:applicationId/decline-verbal-offer ────────────────────── */
+router.put(
+  "/outcomes/:applicationId/decline-verbal-offer",
+  resolveUser,
+  validate({ body: z.object({ declineReason: z.string().max(1000).optional() }) }),
+  async (req, res) => {
+    try {
+      const user = await getCallerUser(req);
+      if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
+
+      const app = await getGatedApp(req.params.applicationId, user);
+      if (!app) { res.status(404).json({ error: "Not found" }); return; }
+
+      const allowedFrom = ["hm_review", "offer", "offer_recommended", "verbal_offer_accepted"];
+      if (!allowedFrom.includes(app.stage)) {
+        res.status(400).json({
+          error: `Cannot record verbal offer decline from stage '${app.stage}'. Must be in HM Review, Offer Recommended, or Verbal Offer Accepted.`,
+        });
+        return;
+      }
+
+      const reason = req.body.declineReason?.trim() || "Verbal offer declined";
+
+      await changeCandidateStage({
+        tenantId: app.tenantId,
+        candidateId: app.candidateId,
+        jobId: app.jobId,
+        to: "offer_declined",
+        actor: { type: "user", role: user.role, id: user.id },
+        source: "recruiter_action",
+        reason,
+        applicationId: app.id,
+        metadata: { verbal: true, declineReason: reason },
+      });
+
+      const outcome = await upsertOutcome({
+        tenantId: app.tenantId,
+        applicationId: app.id,
+        candidateId: app.candidateId,
+        jobId: app.jobId,
+        offerAccepted: false,
+        declineReason: reason,
+      });
+
+      await logEvent({
+        candidateId: app.candidateId,
+        jobId: app.jobId,
+        tenantId: app.tenantId,
+        applicationId: app.id,
+        eventType: "OFFER_DECLINED",
+        actorId: user.id,
+        actorType: actorTypeFromRole(user.role),
+        metadata: { verbal: true, declineReason: reason },
+      });
+
+      logger.info({ applicationId: app.id }, "Verbal offer declined → stage: offer_declined");
+      res.json({ ok: true, stage: "offer_declined", outcome });
+    } catch (err) {
+      const conflict = atsStageOwnershipConflict(err);
+      if (conflict) { res.status(409).json({ error: conflict.message, code: conflict.code }); return; }
+      logger.error({ err }, "Failed to decline verbal offer");
+      res.status(500).json({ error: "Failed to decline verbal offer" });
+    }
+  },
+);
+
 router.put("/outcomes/:applicationId/extend-offer", resolveUser, validate({ body: ExtendOfferBody }), async (req, res) => {
   try {
     const user = await getCallerUser(req);
     if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
+
+    if (!canExtendOfficialOffer(user.role)) {
+      res.status(403).json({
+        error: "Only HR Admin or Tenant Admin can issue an official offer. Recruiters can record the verbal offer first.",
+      });
+      return;
+    }
 
     const app = await getGatedApp(req.params.applicationId, user);
     if (!app) { res.status(404).json({ error: "Not found" }); return; }
@@ -169,9 +296,10 @@ router.put("/outcomes/:applicationId/extend-offer", resolveUser, validate({ body
       return;
     }
 
-    const allowedFrom = ["hm_review", "offer", "offer_recommended"];
-    if (!allowedFrom.includes(app.stage)) {
-      res.status(400).json({ error: `Cannot extend offer from stage '${app.stage}'. Must be in HM Review, Offer Recommended, or Offer.` });
+    if (app.stage !== "verbal_offer_accepted") {
+      res.status(400).json({
+        error: `Cannot extend official offer from stage '${app.stage}'. Verbal offer must be accepted first.`,
+      });
       return;
     }
 
