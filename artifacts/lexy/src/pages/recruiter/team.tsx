@@ -121,6 +121,8 @@ function EditMemberDialog({
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["my-team", tenantId] });
+      queryClient.invalidateQueries({ queryKey: ["recruiter-admins"] });
+      queryClient.invalidateQueries({ queryKey: ["recruiter-reporting"] });
       toast({ title: data ? "Member updated" : "No changes", description: data ? `${name}'s details were saved.` : "Nothing was changed." });
       onClose();
     },
@@ -210,9 +212,9 @@ function MemberRow({ member, tenantId, callerRole, callerTenantId }: { member: a
       )}
       {canEdit && (
         <Button
-          variant="ghost"
+          variant="outline"
           size="sm"
-          className="h-7 px-2 gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity"
+          className="h-7 px-2.5 gap-1.5 shrink-0"
           onClick={() => setEditing(true)}
         >
           <Edit className="w-3.5 h-3.5" /> Edit
@@ -323,6 +325,7 @@ export default function MyTeam() {
 
   // ── Manage-clients dialog state (tenant admin) ──────────────────────────────
   const [manageFor, setManageFor] = useState<any>(null); // the recruiter_admin being edited
+  const [editingRowMember, setEditingRowMember] = useState<any>(null);
   const [selectedClientIds, setSelectedClientIds] = useState<string[]>([]);
 
   const saveClients = useMutation({
@@ -590,6 +593,15 @@ export default function MyTeam() {
         )}
 
         {/* Tenant-admin: recruiter admins & client assignments */}
+        {editingRowMember && (
+          <EditMemberDialog
+            open={!!editingRowMember}
+            onClose={() => setEditingRowMember(null)}
+            member={editingRowMember}
+            tenantId={tenantId}
+            callerRole={user?.role ?? "tenant_admin"}
+          />
+        )}
         {isTenantAdmin && recruiterAdmins.length > 0 && (
           <Card className="mb-6 border-amber-500/20">
             <CardHeader className="py-3 px-4 border-b border-border/60 bg-amber-500/[0.04]">
@@ -617,9 +629,29 @@ export default function MyTeam() {
                       )}
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => openManage(ra)}>
-                    <Settings2 className="w-3.5 h-3.5" /> Manage Clients
-                  </Button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5 shrink-0"
+                      onClick={() =>
+                        setEditingRowMember(
+                          safeMembers.find((m: any) => m.id === ra.id) ?? {
+                            id: ra.id,
+                            name: ra.name,
+                            email: ra.email,
+                            role: "recruiter_admin",
+                            status: "active",
+                          },
+                        )
+                      }
+                    >
+                      <Edit className="w-3.5 h-3.5" /> Edit
+                    </Button>
+                    <Button variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => openManage(ra)}>
+                      <Settings2 className="w-3.5 h-3.5" /> Manage Clients
+                    </Button>
+                  </div>
                 </div>
               ))}
             </CardContent>
@@ -663,9 +695,29 @@ export default function MyTeam() {
                       })()}
                     </div>
                   </div>
-                  <Button variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => openManageManagers(r)}>
-                    <Settings2 className="w-3.5 h-3.5" /> Manage Managers
-                  </Button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5 shrink-0"
+                      onClick={() =>
+                        setEditingRowMember(
+                          safeMembers.find((m: any) => m.id === r.id) ?? {
+                            id: r.id,
+                            name: r.name,
+                            email: r.email,
+                            role: "recruiter",
+                            status: "active",
+                          },
+                        )
+                      }
+                    >
+                      <Edit className="w-3.5 h-3.5" /> Edit
+                    </Button>
+                    <Button variant="outline" size="sm" className="gap-1.5 shrink-0" onClick={() => openManageManagers(r)}>
+                      <Settings2 className="w-3.5 h-3.5" /> Manage Managers
+                    </Button>
+                  </div>
                 </div>
               ))}
             </CardContent>

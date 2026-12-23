@@ -26,9 +26,11 @@ import {
   applicationsTable,
   candidateOutcomesTable,
   candidateEventsTable,
+  candidatesTable,
+  jobsTable,
   usersTable,
 } from "@workspace/db";
-import { eq, and, inArray, sql } from "drizzle-orm";
+import { eq, and, inArray, sql, desc } from "drizzle-orm";
 import { restrictToCompliantCandidates } from "../lib/compliance-scope.js";
 import { controlDb } from "@workspace/db";
 import { getAuthUserId } from "../lib/auth-token";
@@ -127,6 +129,91 @@ async function logEvent(params: {
     metadata:      params.metadata,
   });
 }
+
+/* ── GET /outcomes/pending-official-offers ────────────────────────────────── */
+// Returns verbal-offer-accepted applications awaiting official offer issuance
+// by HR Admin (or Tenant Admin fallback when HR is unavailable).
+router.get("/outcomes/pending-official-offers", resolveUser, async (req, res) => {
+  try {
+    const user = await getCallerUser(req);
+    if (!user) { res.status(401).json({ error: "Unauthorized" }); return; }
+    if (!canExtendOfficialOffer(user.role)) {
+      res.status(403).json({ error: "Only HR Admin or Tenant Admin can view official offer approvals." });
+      return;
+    }
+
+    const allowed = await getDataScopeTenantIds(user);
+    if (allowed !== null && allowed.length === 0) {
+      res.json({ offers: [], count: 0, hasHrAdmin: false });
+      return;
+    }
+
+    const rows = await db
+      .select({
+        applicationId: applicationsTable.id,
+        tenantId: applicationsTable.tenantId,
+        jobId: applicationsTable.jobId,
+        candidateId: applicationsTable.candidateId,
+        stage: applicationsTable.stage,
+        updatedAt: applicationsTable.updatedAt,
+        candidateFirstName: candidatesTable.firstName,
+        candidateLastName: candidatesTable.lastName,
+        candidateEmail: candidatesTable.email,
+        jobTitle: jobsTable.title,
+        workOrderNumber: jobsTable.workOrderNumber,
+        jobLocation: jobsTable.location,
+        jobDepartment: jobsTable.department,
+      })
+      .from(applicationsTable)
+      .innerJoin(candidatesTable, eq(applicationsTable.candidateId, candidatesTable.id))
+      .innerJoin(jobsTable, eq(applicationsTable.jobId, jobsTable.id))
+      .where(
+        allowed === null
+          ? eq(applicationsTable.stage, "verbal_offer_accepted")
+          : and(
+              eq(applicationsTable.stage, "verbal_offer_accepted"),
+              inArray(applicationsTable.tenantId, allowed),
+            ),
+      )
+      .orderBy(desc(applicationsTable.updatedAt))
+      .limit(100);
+
+    let hasHrAdmin = false;
+    if (user.tenantId) {
+      const [hr] = await controlDb
+        .select({ id: usersTable.id })
+        .from(usersTable)
+        .where(
+          and(
+            eq(usersTable.tenantId, user.tenantId),
+            eq(usersTable.role, "hr_admin"),
+            eq(usersTable.status, "active"),
+          ),
+        )
+        .limit(1);
+      hasHrAdmin = Boolean(hr);
+    }
+
+    const offers = rows.map((r) => ({
+      applicationId: r.applicationId,
+      tenantId: r.tenantId,
+      jobId: r.jobId,
+      candidateId: r.candidateId,
+      candidateName: `${r.candidateFirstName ?? ""} ${r.candidateLastName ?? ""}`.trim() || r.candidateEmail || "Candidate",
+      candidateEmail: r.candidateEmail,
+      jobTitle: r.jobTitle,
+      workOrderNumber: r.workOrderNumber,
+      jobLocation: r.jobLocation,
+      jobDepartment: r.jobDepartment,
+      updatedAt: r.updatedAt,
+    }));
+
+    res.json({ offers, count: offers.length, hasHrAdmin });
+  } catch (err) {
+    logger.error({ err }, "Failed to fetch pending official offers");
+    res.status(500).json({ error: "Failed to fetch pending official offers" });
+  }
+});
 
 /* ── GET /outcomes ────────────────────────────────────────────────────────── */
 router.get("/outcomes", resolveUser, async (req, res) => {

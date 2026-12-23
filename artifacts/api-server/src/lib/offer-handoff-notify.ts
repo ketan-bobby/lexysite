@@ -44,15 +44,20 @@ async function resolveHrAndRecruiterRecipients(
   jobId: string,
   includeRecruiter: boolean,
   excludeUserId?: string | null,
-): Promise<Array<{ id: string; email: string | null; name: string | null; role: string }>> {
+): Promise<Array<{ id: string; email: string | null; name: string | null; role: string; tenantId: string | null }>> {
   const tenantIds = new Set<string>([tenantId]);
   try {
-    const [tenant] = await dbAdmin
-      .select({ parentId: tenantsTable.parentId })
-      .from(tenantsTable)
-      .where(eq(tenantsTable.id, tenantId))
-      .limit(1);
-    if (tenant?.parentId) tenantIds.add(tenant.parentId);
+    let cursor: string | null = tenantId;
+    for (let depth = 0; depth < 6 && cursor; depth++) {
+      const [tenant] = await dbAdmin
+        .select({ parentId: tenantsTable.parentId })
+        .from(tenantsTable)
+        .where(eq(tenantsTable.id, cursor))
+        .limit(1);
+      if (!tenant?.parentId || tenantIds.has(tenant.parentId)) break;
+      tenantIds.add(tenant.parentId);
+      cursor = tenant.parentId;
+    }
   } catch {
     // Non-fatal — fall back to job's own tenantId
   }
@@ -63,6 +68,7 @@ async function resolveHrAndRecruiterRecipients(
       email: usersTable.email,
       name: usersTable.name,
       role: usersTable.role,
+      tenantId: usersTable.tenantId,
     })
     .from(usersTable)
     .where(
@@ -73,7 +79,10 @@ async function resolveHrAndRecruiterRecipients(
       ),
     );
 
-  const byId = new Map<string, { id: string; email: string | null; name: string | null; role: string }>();
+  const byId = new Map<
+    string,
+    { id: string; email: string | null; name: string | null; role: string; tenantId: string | null }
+  >();
   for (const u of hrUsers) byId.set(u.id, u);
 
   if (includeRecruiter) {
@@ -89,6 +98,7 @@ async function resolveHrAndRecruiterRecipients(
           email: usersTable.email,
           name: usersTable.name,
           role: usersTable.role,
+          tenantId: usersTable.tenantId,
         })
         .from(usersTable)
         .where(and(eq(usersTable.id, job.assignedRecruiterId), eq(usersTable.status, "active")))
@@ -133,22 +143,22 @@ export async function notifyOfferHandoff(params: OfferHandoffNotifyParams): Prom
       `${cand?.firstName ?? ""} ${cand?.lastName ?? ""}`.trim() || cand?.email || "Candidate";
     const jobTitle = job?.title ?? "the role";
     const actor = params.actorName?.trim() || (params.kind === "offer_recommended" ? "Hiring manager" : "Recruiter");
-    const actionUrl = `/jobs/${params.jobId}?tab=pipeline`;
+    const isRecommended = params.kind === "offer_recommended";
+    const actionUrl = isRecommended ? `/jobs/${params.jobId}?tab=pipeline` : "/jobs?queue=pending";
     const baseUrl = (process.env.APP_BASE_URL || "https://app.l3xy.ai").replace(/\/$/, "");
 
-    const isRecommended = params.kind === "offer_recommended";
     const title = isRecommended
       ? "Candidate recommended for offer"
-      : "Verbal offer accepted — ready for official offer";
+      : "Official offer approval needed";
     const message = isRecommended
-      ? `${actor} moved ${candName} to Offer Recommended for ${jobTitle}. Recruiter can proceed with the verbal offer; HR will extend the official offer once verbally accepted.`
-      : `${actor} recorded that ${candName} accepted the verbal offer for ${jobTitle}. HR can now issue the official offer.`;
+      ? `${actor} moved ${candName} to Offer Recommended for ${jobTitle}. Recruiter can proceed with the verbal offer; HR Admin will issue the official offer once verbally accepted (or Tenant Admin if HR is unavailable).`
+      : `${actor} recorded that ${candName} accepted the verbal offer for ${jobTitle}. HR Admin should issue the official offer (Tenant Admin can step in if HR is unavailable).`;
 
     await Promise.all(
       recipients.map(async (u) => {
         try {
           await dbAdmin.insert(userNotificationsTable).values({
-            tenantId: params.tenantId,
+            tenantId: u.tenantId ?? params.tenantId,
             userId: u.id,
             type: params.kind,
             title,

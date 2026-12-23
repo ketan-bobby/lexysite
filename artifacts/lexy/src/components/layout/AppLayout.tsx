@@ -479,12 +479,21 @@ export function AppLayout({ children, style }: { children: React.ReactNode; styl
     : "bg-emerald-500/8 border-emerald-500/15 text-emerald-400";
 
   /* Pending-approval count — drives the "Approvals" sidebar badge for
-     hiring managers, tenant admins, and platform admins. */
-  const canApprove = ["hiring_manager", "tenant_admin", "platform_admin"].includes(user?.role ?? "");
+     hiring managers, HR admins, tenant admins, and platform admins. */
+  const canApproveWorkOrders = ["hiring_manager", "tenant_admin", "platform_admin"].includes(user?.role ?? "");
+  const canApproveOffers = ["hr_admin", "tenant_admin", "platform_admin"].includes(user?.role ?? "");
+  const canApprove = canApproveWorkOrders || canApproveOffers;
   const { data: jobsForApproval } = useQuery<any>({
     queryKey: ["sidebar-pending-approval"],
     queryFn: () => layoutApiFetch("/jobs"),
-    enabled: canApprove,
+    enabled: canApproveWorkOrders,
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  });
+  const { data: pendingOffersForApproval } = useQuery<any>({
+    queryKey: ["sidebar-pending-official-offers"],
+    queryFn: () => layoutApiFetch("/outcomes/pending-official-offers"),
+    enabled: canApproveOffers,
     refetchInterval: 30_000,
     staleTime: 15_000,
   });
@@ -517,12 +526,14 @@ export function AppLayout({ children, style }: { children: React.ReactNode; styl
     ? [...candidateNavBase, { title: "Learning & Growth", href: "/portal/learning-growth" }]
     : candidateNavBase;
 
-  const pendingApprovalCount = (jobsForApproval?.jobs ?? jobsForApproval ?? [])
+  const pendingWorkOrderCount = (jobsForApproval?.jobs ?? jobsForApproval ?? [])
     .filter((j: any) => {
       if (j.status !== "pending_approval") return false;
       if (user?.role === "hiring_manager") return j.assignedHiringManagerId === user?.id;
       return true;
     }).length;
+  const pendingOfficialOfferCount = pendingOffersForApproval?.count ?? 0;
+  const pendingApprovalCount = pendingWorkOrderCount + pendingOfficialOfferCount;
 
   /* Inject "Approvals" into the sidebar for users who can approve WOs. */
   const navWithApprovals = canApprove && !isHiringManager

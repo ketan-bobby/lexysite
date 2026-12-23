@@ -69,6 +69,7 @@ function fixture(external: boolean, stage: string) {
     and: () => null,
     inArray: () => null,
     sql: () => null,
+    desc: () => null,
     validate: () => null,
     resolveUser: () => null,
     getAuthUserId: () => "admin",

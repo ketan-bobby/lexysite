@@ -364,13 +364,13 @@ function MemberRow({ member, tenantId, callerRole, callerTenantId }: { member: a
       )}
       {canEdit && (
         <Button
-          variant="ghost"
-          size="icon"
-          className="w-7 h-7 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
+          variant="outline"
+          size="sm"
+          className="h-7 px-2 gap-1 shrink-0"
           onClick={() => setEditing(true)}
           aria-label={`Edit ${member.name}`}
         >
-          <Edit className="w-3.5 h-3.5" />
+          <Edit className="w-3 h-3" /> Edit
         </Button>
       )}
       {canEdit && editing && (

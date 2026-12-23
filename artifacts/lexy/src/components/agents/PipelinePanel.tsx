@@ -570,6 +570,8 @@ function CandidateCard({
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
       /* Advancing screening → Verify kicks off the Verification Agent on the
        * backend (fire-and-forget). Refetch a few seconds later so the verdict
@@ -678,6 +680,8 @@ function CandidateCard({
         description: "No automated emails or agents were triggered.",
       });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -698,6 +702,8 @@ function CandidateCard({
       toast({ title: "Email added", description: "This candidate can now be messaged." });
       setEmailEditOpen(false);
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -714,6 +720,8 @@ function CandidateCard({
     onSuccess: () => {
       toast({ title: "Candidate sent to Verify" });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: () => toast({ title: "Failed to send to verify", variant: "destructive" }),
@@ -789,6 +797,8 @@ function CandidateCard({
         ) : undefined,
       });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -863,6 +873,8 @@ function CandidateCard({
     onSuccess: () => {
       toast({ title: "Sent to Hiring Manager", description: "Candidate moved to HM Review." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -909,6 +921,8 @@ function CandidateCard({
         description: "Moved to Verbal Offer Accepted. HR has been notified to issue the official offer.",
       });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -933,6 +947,8 @@ function CandidateCard({
         description: "Candidate moved to Offer Declined.",
       });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -954,6 +970,8 @@ function CandidateCard({
     onSuccess: () => {
       toast({ title: "Offer extended", description: "Candidate moved to Offer Extended." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -971,6 +989,8 @@ function CandidateCard({
     onSuccess: () => {
       toast({ title: "Offer accepted", description: "Candidate moved to Offer Accepted." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -992,6 +1012,8 @@ function CandidateCard({
     onSuccess: () => {
       toast({ title: "Offer declined", description: "Candidate moved to Offer Declined." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -1013,6 +1035,8 @@ function CandidateCard({
     onSuccess: () => {
       toast({ title: "Candidate hired! 🎉", description: "Moved to Hired." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>
@@ -1030,6 +1054,8 @@ function CandidateCard({
     onSuccess: () => {
       toast({ title: "Candidate started! 🚀", description: "Moved to Started." });
       qc.invalidateQueries({ queryKey: ["pipeline-stages", jobId] });
+      qc.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      qc.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
       onMove();
     },
     onError: (err: any) =>

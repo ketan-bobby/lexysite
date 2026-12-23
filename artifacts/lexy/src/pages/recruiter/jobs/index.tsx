@@ -1589,6 +1589,151 @@ function CreateWorkOrderDialog({ open, onClose }: { open: boolean; onClose: () =
   );
 }
 
+/* ── Official Offer Approvals Queue (HR Admin + Tenant Admin fallback) ──────── */
+function OfficialOfferApprovalsQueue({ user }: { user: any }) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [extendingId, setExtendingId] = useState<string | null>(null);
+  const canApproveOffers = ["hr_admin", "tenant_admin", "platform_admin"].includes(user?.role);
+
+  const { data } = useQuery<{
+    offers: Array<{
+      applicationId: string;
+      jobId: string;
+      candidateId: string;
+      candidateName: string;
+      candidateEmail: string | null;
+      jobTitle: string;
+      workOrderNumber: string | null;
+      jobLocation: string | null;
+      jobDepartment: string | null;
+      updatedAt: string;
+    }>;
+    count: number;
+    hasHrAdmin: boolean;
+  }>({
+    queryKey: ["pending-official-offers"],
+    queryFn: async () => {
+      const res = await fetch(`${BASE}/api/outcomes/pending-official-offers`, {
+        credentials: "include",
+        headers: { ...authHeaders() },
+      });
+      if (!res.ok) return { offers: [], count: 0, hasHrAdmin: false };
+      return res.json();
+    },
+    enabled: canApproveOffers,
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+  });
+
+  const offers = data?.offers ?? [];
+  if (!canApproveOffers || offers.length === 0) return null;
+
+  const extendOfficialOffer = async (offer: (typeof offers)[number]) => {
+    setExtendingId(offer.applicationId);
+    try {
+      const res = await fetch(`${BASE}/api/outcomes/${offer.applicationId}/extend-offer`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || "Failed to extend official offer");
+      toast({
+        title: "Official offer extended",
+        description: `${offer.candidateName} moved to Offer Extended for ${offer.jobTitle}.`,
+      });
+      queryClient.invalidateQueries({ queryKey: ["pending-official-offers"] });
+      queryClient.invalidateQueries({ queryKey: ["sidebar-pending-official-offers"] });
+      queryClient.invalidateQueries({ queryKey: ["pipeline-stages", offer.jobId] });
+    } catch (err: any) {
+      toast({
+        title: "Could not extend official offer",
+        description: err?.message,
+        variant: "destructive",
+      });
+    } finally {
+      setExtendingId(null);
+    }
+  };
+
+  const roleHint =
+    user?.role === "tenant_admin"
+      ? data?.hasHrAdmin
+        ? "HR Admin issues the official offer — you can step in if HR is unavailable."
+        : "No HR Admin is assigned — as Tenant Admin, you can issue the official offer."
+      : "Verbal offer accepted by candidate — ready for HR to issue the official offer.";
+
+  return (
+    <div className="mb-6 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 overflow-hidden">
+      <div className="flex items-center gap-3 px-5 py-3.5 border-b border-emerald-500/20">
+        <div className="w-7 h-7 rounded-lg bg-emerald-500/15 flex items-center justify-center">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+        </div>
+        <div>
+          <p className="text-sm font-semibold text-emerald-400">Official Offer Approvals</p>
+          <p className="text-xs text-muted-foreground">
+            {pluralize(offers.length, "candidate")} accepted a verbal offer · {roleHint}
+          </p>
+        </div>
+      </div>
+      <div className="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        {offers.map((offer) => (
+          <div
+            key={offer.applicationId}
+            className="rounded-xl border border-border/60 bg-card/80 p-4 flex flex-col justify-between gap-3"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-2">
+                <p className="text-sm font-semibold text-foreground leading-snug">
+                  {offer.candidateName}
+                </p>
+                {offer.workOrderNumber && (
+                  <span className="shrink-0 text-[10px] font-mono px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                    {offer.workOrderNumber}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                {offer.jobTitle}
+                {offer.jobLocation ? ` · ${offer.jobLocation}` : ""}
+              </p>
+              {offer.candidateEmail && (
+                <p className="text-[11px] text-muted-foreground/80 mt-0.5 truncate">
+                  {offer.candidateEmail}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <Button
+                size="sm"
+                className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs h-8"
+                disabled={extendingId === offer.applicationId}
+                onClick={() => extendOfficialOffer(offer)}
+              >
+                {extendingId === offer.applicationId ? (
+                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
+                )}
+                Extend Official Offer
+              </Button>
+              <Link
+                href={`/jobs/${offer.jobId}?tab=pipeline`}
+                className="inline-flex items-center justify-center h-8 px-2.5 rounded-lg border border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted/40 transition-colors"
+                title="Open Pipeline Board"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /* ── Approval Queue Card ─────────────────────────────────────────────────────── */
 // Pending-approval job card with approve/reject actions (TA can also assign a
 // recruiter inline when approving hiring-manager-created jobs).
@@ -2181,6 +2326,9 @@ export default function JobsList() {
           </div>
         );
       })()}
+
+      {/* ── Official Offer Approvals — HR Admin & Tenant Admin fallback ── */}
+      <OfficialOfferApprovalsQueue user={user} />
 
       {/* ── Approval Queue — hiring managers, recruiter admins & tenant admins ── */}
       {(() => {
