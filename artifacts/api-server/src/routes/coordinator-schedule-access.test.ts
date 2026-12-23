@@ -253,6 +253,7 @@ runInNewContext(
     getDataScopeTenantIds: async () => state.allowed,
     getRecruiterAssignedJobIds: async () => ["job-fixture"],
     recruiterOwnsResource: async () => state.owned,
+    notifyCandidateScheduleProposed: async () => false,
   },
 );
 app.use(router);

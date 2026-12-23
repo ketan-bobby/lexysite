@@ -156,6 +156,7 @@ import {
   scheduleRequestId,
   ScheduleSaveConflict,
 } from "../lib/coordinator-schedule-save";
+import { notifyCandidateScheduleProposed } from "../lib/candidate-schedule-email";
 import {
   scheduleVersion,
   scheduleSnapshotPredicate,
@@ -4682,6 +4683,21 @@ router.post(
     }
     try {
       const { schedule, replayed } = await createScheduleOnce(db, values, caller.id, requestId);
+      if (!replayed) {
+        void notifyCandidateScheduleProposed({
+          tenantId: appRow.application.tenantId as string,
+          jobId: appRow.job.id,
+          candidateId: appRow.application.candidateId,
+          scheduleId: schedule.id,
+          scheduledAt: schedule.scheduledAt,
+          durationMinutes: schedule.durationMinutes,
+          type: schedule.type,
+          location: schedule.location,
+          notifyStaff: true,
+          actorUserId: caller.id,
+          interviewerId: schedule.interviewerId ?? null,
+        });
+      }
       res
         .status(replayed ? 200 : 201)
         .json({ ...schedule, version: scheduleVersion(schedule), replayed });

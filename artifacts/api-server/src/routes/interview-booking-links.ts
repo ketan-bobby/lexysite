@@ -28,6 +28,7 @@ import {
   handleError,
 } from "./interview-offered-times";
 import { reviewBookingCalendar } from "../lib/interview-booking-availability";
+import { notifyCandidateScheduleProposed } from "../lib/candidate-schedule-email";
 
 const router = Router();
 const revision = z.string().regex(/^v1_[a-f0-9]{64}$/);
@@ -196,8 +197,34 @@ for (const method of ["post", "delete"] as const) {
           target: links.scheduleId,
           set: grant,
         });
-        return { version: grant.version, active: true, expiresAt: expiresAt.toISOString(), token };
+        return {
+          version: grant.version,
+          active: true,
+          expiresAt: expiresAt.toISOString(),
+          token,
+          _emailMeta: {
+            tenantId: row.schedule.tenantId,
+            jobId: row.jobId,
+            candidateId: row.candidateId,
+            scheduleId: row.schedule.id,
+            scheduledAt: row.schedule.scheduledAt,
+            durationMinutes: row.schedule.durationMinutes,
+            type: row.schedule.type,
+            location: row.schedule.location,
+          },
+        };
       });
+      if ("token" in result && result.token && "_emailMeta" in result && result._emailMeta) {
+        const baseUrl = (process.env.APP_BASE_URL || "https://app.l3xy.ai").replace(/\/$/, "");
+        const bookingUrl = `${baseUrl}/book-interview#token=${result.token}`;
+        void notifyCandidateScheduleProposed({
+          ...result._emailMeta,
+          bookingUrl,
+        });
+        const { _emailMeta: _, ...publicResult } = result;
+        res.json(publicResult);
+        return;
+      }
       res.json(result);
     } catch (error) {
       bookingError(error, res, next);
