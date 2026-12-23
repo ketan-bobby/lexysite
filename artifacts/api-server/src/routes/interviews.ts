@@ -64,6 +64,7 @@ import {
   candidateAiConsentTable,
 } from "@workspace/db";
 import { resolveCandidateIntro } from "../lib/recruiter-intro-video";
+import { pickSourcedRowForSession } from "../lib/interview-sourced-match";
 import { eq, desc, inArray, or, and, sql } from "drizzle-orm";
 import { resolveUser } from "../middlewares/resolveUser";
 import {
@@ -136,19 +137,42 @@ import {
   TrustEventType,
 } from "../lib/interview-session-cookie";
 import { sendEmail, plainToHtml, isEmailConfigured } from "./../lib/email";
-import { recordingSegmentUpload, uploadRecordingSegment, listRecordingSegments, downloadRecordingSegment } from "../lib/interview-recording-segments";
-import { CaptureDiagnosticBody, saveCaptureDiagnostic, readCaptureDiagnostics } from "../lib/interview-capture-diagnostics";
+import {
+  recordingSegmentUpload,
+  uploadRecordingSegment,
+  listRecordingSegments,
+  downloadRecordingSegment,
+} from "../lib/interview-recording-segments";
+import {
+  CaptureDiagnosticBody,
+  saveCaptureDiagnostic,
+  readCaptureDiagnostics,
+} from "../lib/interview-capture-diagnostics";
 import nodeCrypto from "crypto";
 import { interviewMintLockKey } from "../lib/interview-mint-lock";
-import { createScheduleOnce, sameScheduleInput, scheduleRequestId, ScheduleSaveConflict } from "../lib/coordinator-schedule-save";
-import { scheduleVersion, scheduleSnapshotPredicate, SCHEDULE_CHANGED_MESSAGE } from "../lib/coordinator-schedule-version";
+import {
+  createScheduleOnce,
+  sameScheduleInput,
+  scheduleRequestId,
+  ScheduleSaveConflict,
+} from "../lib/coordinator-schedule-save";
+import {
+  scheduleVersion,
+  scheduleSnapshotPredicate,
+  SCHEDULE_CHANGED_MESSAGE,
+} from "../lib/coordinator-schedule-version";
 import { assertSavedPanel, lockPanelSchedule } from "../lib/interview-schedule-panel";
 import { ScheduleFeedbackBody } from "../lib/coordinator-schedule-input";
 import { z } from "zod";
 import { validate } from "../middlewares/validate";
 import { logCandidateEvent, actorTypeFromRole } from "../lib/candidate-event-logger.js";
 import { enqueueAiJob } from "../lib/ai-queue/queue";
-import { accountInterviewTurn, isValidInterviewScore, parseInterviewGrade, type ConversationAnswer } from "../lib/interview-turn-policy";
+import {
+  accountInterviewTurn,
+  isValidInterviewScore,
+  parseInterviewGrade,
+  type ConversationAnswer,
+} from "../lib/interview-turn-policy";
 import {
   createInterviewPlanInput,
   interviewPlanJobContext,
@@ -299,9 +323,7 @@ async function requireActiveAiConsent(req: any, res: any, next: any): Promise<vo
     vendorUsageScope.run(
       {
         tenantId:
-          typeof req.interviewSession?.tenantId === "string"
-            ? req.interviewSession.tenantId
-            : null,
+          typeof req.interviewSession?.tenantId === "string" ? req.interviewSession.tenantId : null,
         area: "interview_unclassified",
       },
       next,
@@ -648,8 +670,18 @@ router.post(
   async (req, res) => {
     if (!(await assertSessionJobApproved(res, req.params.interviewId))) return;
     const { questionText = "", answerText = "", turnNumber = 1 } = req.body;
-    if (turnNumber === 1 && /^(hi|hello|hey|good morning|good afternoon|good evening)(\s+(lexy|lexi))?[.!?,\s]*$/i.test(answerText.trim())) {
-      res.status(422).json({ error: "GREETING_ONLY", message: "Please answer the interview question; a greeting does not consume a question." });
+    if (
+      turnNumber === 1 &&
+      /^(hi|hello|hey|good morning|good afternoon|good evening)(\s+(lexy|lexi))?[.!?,\s]*$/i.test(
+        answerText.trim(),
+      )
+    ) {
+      res
+        .status(422)
+        .json({
+          error: "GREETING_ONLY",
+          message: "Please answer the interview question; a greeting does not consume a question.",
+        });
       return;
     }
 
@@ -664,9 +696,12 @@ router.post(
     }
 
     try {
-      const result = await db.transaction(async tx => {
-        const [locked] = await tx.select().from(interviewSessionsTable)
-          .where(eq(interviewSessionsTable.id, session.id)).for("update");
+      const result = await db.transaction(async (tx) => {
+        const [locked] = await tx
+          .select()
+          .from(interviewSessionsTable)
+          .where(eq(interviewSessionsTable.id, session.id))
+          .for("update");
         if (!locked || !["in_progress", "active", "resumed"].includes(locked.status)) {
           throw new Error("Interview is not accepting answers");
         }
@@ -680,14 +715,20 @@ router.post(
         if (!next.clarification && turnNumber > locked.totalQuestions) {
           throw new Error("Interview turn is out of sequence");
         }
-        await tx.update(interviewSessionsTable)
+        await tx
+          .update(interviewSessionsTable)
           .set({ answers: next.answers, currentQuestionIndex: next.currentQuestionIndex })
           .where(eq(interviewSessionsTable.id, locked.id));
         return next;
       });
       res.json({ ok: true, turns: result.answers.length });
     } catch (error) {
-      if (error instanceof Error && /^(Invalid interview turn|Audio clarification requires|An assessed answer|This interview turn|Interview turn is out of sequence|Interview is not accepting)/.test(error.message)) {
+      if (
+        error instanceof Error &&
+        /^(Invalid interview turn|Audio clarification requires|An assessed answer|This interview turn|Interview turn is out of sequence|Interview is not accepting)/.test(
+          error.message,
+        )
+      ) {
         res.status(409).json({ error: error.message });
         return;
       }
@@ -962,8 +1003,10 @@ router.get("/interviews", async (req: any, res) => {
   );
   const sessionJobScopeMap = new Map(
     sessions.flatMap((session) => {
-      const jobId = (session.planId ? staffVisiblePlans.find((plan) => plan.id === session.planId)?.jobId : null)
-        ?? (session.applicationId ? applicationJobMap.get(session.applicationId) : null);
+      const jobId =
+        (session.planId
+          ? staffVisiblePlans.find((plan) => plan.id === session.planId)?.jobId
+          : null) ?? (session.applicationId ? applicationJobMap.get(session.applicationId) : null);
       return jobId ? [[session.id, jobId] as const] : [];
     }),
   );
@@ -2144,14 +2187,14 @@ router.post(
     let candidateEmailSent = false;
     let candidateEmailedTo: string | null = null;
     if (sendInvite) {
-    try {
-      const { email: candEmail, firstName: candFirst } = await lookupCandidateEmail(session);
-      if (candEmail) {
-        const roomUrl = interviewRoomUrl(session.id);
-        const greet = candFirst || "there";
-        const roleLine = jobRow?.title ? ` for the ${jobRow.title} role` : "";
-        const subject = `You're invited to an interview${jobRow?.title ? ` — ${jobRow.title}` : ""}`;
-        const body = `Hi ${greet},
+      try {
+        const { email: candEmail, firstName: candFirst } = await lookupCandidateEmail(session);
+        if (candEmail) {
+          const roomUrl = interviewRoomUrl(session.id);
+          const greet = candFirst || "there";
+          const roleLine = jobRow?.title ? ` for the ${jobRow.title} role` : "";
+          const subject = `You're invited to an interview${jobRow?.title ? ` — ${jobRow.title}` : ""}`;
+          const body = `Hi ${greet},
 
 Thank you again for your time.
 
@@ -2165,34 +2208,34 @@ This link is personal to you, so please don't share it.
 ${interviewInviteTips(plan.estimatedDurationMinutes)}
 
 — Lexy AI Hiring Platform`;
-        const result = await sendEmail({
-          to: candEmail,
-          subject,
-          text: body,
-          html: inviteEmailHtml(body),
-          audit: {
-            tenantId: resolvedTenantId,
-            actorLabel: "Interview Engine",
-            subjectType: "candidate",
-            subjectId: candidateId,
-            action: "interview.invite.sent",
-            metadata: {
-              sessionId: session.id,
-              jobId: jobRow?.id,
-              jobTitle: jobRow?.title,
-              interviewType,
+          const result = await sendEmail({
+            to: candEmail,
+            subject,
+            text: body,
+            html: inviteEmailHtml(body),
+            audit: {
+              tenantId: resolvedTenantId,
+              actorLabel: "Interview Engine",
+              subjectType: "candidate",
+              subjectId: candidateId,
+              action: "interview.invite.sent",
+              metadata: {
+                sessionId: session.id,
+                jobId: jobRow?.id,
+                jobTitle: jobRow?.title,
+                interviewType,
+              },
             },
-          },
-        });
-        candidateEmailSent = !!(result.ok && !result.simulated);
-        if (candidateEmailSent) candidateEmailedTo = candEmail;
+          });
+          candidateEmailSent = !!(result.ok && !result.simulated);
+          if (candidateEmailSent) candidateEmailedTo = candEmail;
+        }
+      } catch (err) {
+        logger.error(
+          { err, sessionId: session.id },
+          "[interviews] candidate invite email failed (non-fatal)",
+        );
       }
-    } catch (err) {
-      logger.error(
-        { err, sessionId: session.id },
-        "[interviews] candidate invite email failed (non-fatal)",
-      );
-    }
     }
 
     res.status(201).json(
@@ -3114,19 +3157,30 @@ router.get("/interviews/:interviewId/intro", async (req: any, res) => {
 
 /* Session-cookie path is essential: its cookie is not sent to /interviews/plans.
  * Resolve the plan from the authenticated session, never a caller-supplied planId. */
-router.get("/interviews/:interviewId/configuration", requireInterviewSessionCookie, async (req: any, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const session = req.interviewSession;
-  if (!(await assertSessionJobApproved(res, session.id))) return;
-  const [plan] = await db.select().from(interviewPlansTable)
-    .where(and(eq(interviewPlansTable.id, session.planId), eq(interviewPlansTable.tenantId, session.tenantId)))
-    .limit(1);
-  if (!plan) {
-    res.status(404).json({ error: "Plan not found" });
-    return;
-  }
-  res.json(candidateInterviewConfiguration(plan, session.language));
-});
+router.get(
+  "/interviews/:interviewId/configuration",
+  requireInterviewSessionCookie,
+  async (req: any, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const session = req.interviewSession;
+    if (!(await assertSessionJobApproved(res, session.id))) return;
+    const [plan] = await db
+      .select()
+      .from(interviewPlansTable)
+      .where(
+        and(
+          eq(interviewPlansTable.id, session.planId),
+          eq(interviewPlansTable.tenantId, session.tenantId),
+        ),
+      )
+      .limit(1);
+    if (!plan) {
+      res.status(404).json({ error: "Plan not found" });
+      return;
+    }
+    res.json(candidateInterviewConfiguration(plan, session.language));
+  },
+);
 
 router.post(
   "/interviews/:interviewId/recording-segments",
@@ -3144,7 +3198,12 @@ router.post(
   requireSameOriginPost,
   requireInterviewSessionCookie,
   requireActiveAiConsent,
-  rateLimit({ windowMs: 60_000, max: 120, scope: "interview-capture-diagnostics", keyFn: req => String(stringRouteParam(req, "interviewId")) }),
+  rateLimit({
+    windowMs: 60_000,
+    max: 120,
+    scope: "interview-capture-diagnostics",
+    keyFn: (req) => String(stringRouteParam(req, "interviewId")),
+  }),
   validate({ body: CaptureDiagnosticBody }),
   async (req: any, res) => {
     if (!(await assertSessionJobApproved(res, req.params.interviewId))) return;
@@ -3152,24 +3211,35 @@ router.post(
       await saveCaptureDiagnostic(req.interviewSession, req.body);
       res.status(202).json({ recorded: true });
     } catch {
-      logger.warn({ interviewId: req.params.interviewId }, "[interviews] capture diagnostic persistence failed");
+      logger.warn(
+        { interviewId: req.params.interviewId },
+        "[interviews] capture diagnostic persistence failed",
+      );
       res.status(503).json({ error: "capture_diagnostics_unavailable" });
     }
   },
 );
-router.get("/interviews/:interviewId/capture-diagnostics", gateInterviewRead, async (req: any, res) => {
-  if (!req.interviewStaffRead) {
-    res.status(403).json({ error: "Staff access required" });
-    return;
-  }
-  try {
-    res.json(await readCaptureDiagnostics(req.interviewSession));
-  } catch {
-    res.status(503).json({ error: "capture_diagnostics_unavailable" });
-  }
-});
+router.get(
+  "/interviews/:interviewId/capture-diagnostics",
+  gateInterviewRead,
+  async (req: any, res) => {
+    if (!req.interviewStaffRead) {
+      res.status(403).json({ error: "Staff access required" });
+      return;
+    }
+    try {
+      res.json(await readCaptureDiagnostics(req.interviewSession));
+    } catch {
+      res.status(503).json({ error: "capture_diagnostics_unavailable" });
+    }
+  },
+);
 router.get("/interviews/:interviewId/recording-segments", gateInterviewRead, listRecordingSegments);
-router.get("/interviews/:interviewId/recording-segments/:attemptId", gateInterviewRead, downloadRecordingSegment);
+router.get(
+  "/interviews/:interviewId/recording-segments/:attemptId",
+  gateInterviewRead,
+  downloadRecordingSegment,
+);
 
 router.get("/interviews/:interviewId", gateInterviewRead, async (req: any, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -3332,7 +3402,9 @@ router.post(
 
     // Average only over answers that were actually scored (numeric); null grades
     // are excluded rather than counted as a flattering 70.
-    const scoredAnswers = answers.filter((a: any) => isValidInterviewScore(a.score) && typeof a.answer === "string" && a.answer.trim());
+    const scoredAnswers = answers.filter(
+      (a: any) => isValidInterviewScore(a.score) && typeof a.answer === "string" && a.answer.trim(),
+    );
     const avgScore = scoredAnswers.length
       ? scoredAnswers.reduce((sum: number, a: any) => sum + a.score, 0) / scoredAnswers.length
       : null;
@@ -3727,6 +3799,46 @@ router.post(
     let connCandidateId: string | null = null;
     let connJobId: string | null = null;
 
+    // Resolve this session's job once (plan_id → plans.job_id) so both
+    // application/sourced stage-advancement and recruiter notification target
+    // the exact requisition this interview belongs to.
+    let sessionJobId: string | null = null;
+    if (session.planId) {
+      const [plan] = await db
+        .select({ jobId: interviewPlansTable.jobId })
+        .from(interviewPlansTable)
+        .where(eq(interviewPlansTable.id, session.planId))
+        .limit(1);
+      sessionJobId = plan?.jobId ?? null;
+    }
+
+    const findMatchingSourcedRow = async (
+      candidateId: string,
+      jobId: string | null,
+      tenantId: string | null,
+      includeDirectId: boolean,
+    ) => {
+      const rows = await db
+        .select()
+        .from(sourcedCandidatesTable)
+        .where(
+          includeDirectId
+            ? or(
+                eq(sourcedCandidatesTable.id, candidateId),
+                eq(sourcedCandidatesTable.normalizedCandidateId, candidateId),
+              )!
+            : eq(sourcedCandidatesTable.normalizedCandidateId, candidateId),
+        )
+        .orderBy(desc(sourcedCandidatesTable.createdAt));
+      return pickSourcedRowForSession(rows, {
+        sessionId: session.id,
+        candidateId,
+        jobId,
+        tenantId,
+        preCompletionStages: PRE_COMPLETION,
+      });
+    };
+
     if (session.applicationId.startsWith("qor-request:")) {
       // QOR owns the application and hiring stage; finish native evidence only.
     } else if (session.applicationId && !["direct", "pipeline"].includes(session.applicationId)) {
@@ -3742,6 +3854,12 @@ router.post(
       }
       if (app && PRE_COMPLETION.includes(app.stage)) {
         if (app.candidateId && app.jobId) {
+          const matchingSourced = await findMatchingSourcedRow(
+            app.candidateId,
+            app.jobId,
+            app.tenantId ?? session.tenantId ?? null,
+            false,
+          );
           await updateInterviewCompletionStage({
             tenantId: app.tenantId ?? session.tenantId ?? "",
             candidateId: app.candidateId,
@@ -3751,6 +3869,10 @@ router.post(
             actor: { type: "system", role: null, id: session.id },
             source: "interview_end",
             applicationId: app.id,
+            sourcedId: matchingSourced?.id ?? null,
+            sourcedRawDataPatch: matchingSourced
+              ? { interviewCompletedAt: new Date().toISOString() }
+              : undefined,
             metadata: { sessionId: session.id },
           });
         } else {
@@ -3770,21 +3892,10 @@ router.post(
        * the card from "Interview Scheduled" to "Interview Done"; only fall back
        * to the sourced_candidates pipeline row when no advanceable application
        * exists. */
-      // Resolve this session's job (plan_id → plans.job_id) so we target the
-      // right application when the candidate has applied to more than one job.
       // NB: we match on candidate + job, NOT tenant. A session is stamped with
       // the JOB's tenant, but the candidate's application row can live under a
       // different tenant (candidate-owned vs job-owning tenant), so a strict
       // tenant-equality filter would miss the real application.
-      let sessionJobId: string | null = null;
-      if (session.planId) {
-        const [plan] = await db
-          .select({ jobId: interviewPlansTable.jobId })
-          .from(interviewPlansTable)
-          .where(eq(interviewPlansTable.id, session.planId))
-          .limit(1);
-        sessionJobId = plan?.jobId ?? null;
-      }
       const candidateApps = await db
         .select()
         .from(applicationsTable)
@@ -3810,6 +3921,12 @@ router.post(
          * pipeline stage for this candidate+job. */
         if (PRE_COMPLETION.includes(targetApp.stage)) {
           if (targetApp.candidateId && targetApp.jobId) {
+            const matchingSourced = await findMatchingSourcedRow(
+              targetApp.candidateId,
+              targetApp.jobId,
+              targetApp.tenantId ?? session.tenantId ?? null,
+              false,
+            );
             await updateInterviewCompletionStage({
               tenantId: targetApp.tenantId ?? session.tenantId ?? "",
               candidateId: targetApp.candidateId,
@@ -3819,6 +3936,10 @@ router.post(
               actor: { type: "system", role: null, id: session.id },
               source: "interview_end",
               applicationId: targetApp.id,
+              sourcedId: matchingSourced?.id ?? null,
+              sourcedRawDataPatch: matchingSourced
+                ? { interviewCompletedAt: new Date().toISOString() }
+                : undefined,
               metadata: { sessionId: session.id },
             });
           } else {
@@ -3835,18 +3956,14 @@ router.post(
          *   (a) sourced_candidates.id (the sourced row itself), OR
          *   (b) candidates.id (the canonical record), in which case the sourced
          *       row is linked via sourced_candidates.normalized_candidate_id.
-         * Match on either column so the auto-advance works regardless of which
-         * shape was stored on the session. */
-        const [sourced] = await db
-          .select()
-          .from(sourcedCandidatesTable)
-          .where(
-            or(
-              eq(sourcedCandidatesTable.id, session.candidateId),
-              eq(sourcedCandidatesTable.normalizedCandidateId, session.candidateId),
-            )!,
-          )
-          .limit(1);
+         * Match by session/job so a candidate sourced onto multiple jobs always
+         * advances the card for THIS job rather than an arbitrary older row. */
+        const sourced = await findMatchingSourcedRow(
+          session.candidateId,
+          sessionJobId,
+          session.tenantId ?? null,
+          true,
+        );
         if (sourced) {
           connRecruiterLinked = true;
           connCandidateId = sourced.normalizedCandidateId ?? null;
@@ -4006,23 +4123,14 @@ router.post(
           tenantId = app.tenantId ?? tenantId;
         }
       } else if (session.candidateId) {
-        /* Sourced-pipeline sessions: session.candidateId points at the
-         * normalized `candidates` row (not the sourced row directly). The
-         * sourced row carries `jobId` in raw_data, and links back via
-         * `normalized_candidate_id`. Try the direct id first (legacy),
-         * then fall back to the normalized link. */
-        let [sourced] = await db
-          .select()
-          .from(sourcedCandidatesTable)
-          .where(eq(sourcedCandidatesTable.id, session.candidateId))
-          .limit(1);
-        if (!sourced) {
-          [sourced] = await db
-            .select()
-            .from(sourcedCandidatesTable)
-            .where(eq(sourcedCandidatesTable.normalizedCandidateId, session.candidateId))
-            .limit(1);
-        }
+        /* Sourced-pipeline sessions: match the sourced row for THIS session/job
+         * rather than an arbitrary row when the candidate spans multiple jobs. */
+        const sourced = await findMatchingSourcedRow(
+          session.candidateId,
+          sessionJobId,
+          session.tenantId ?? null,
+          true,
+        );
         const raw = (sourced?.rawData as any) || {};
         /* Prefer the canonical `candidates` row when available, since sourced
          * raw_data can be stale or partially populated. */
@@ -4039,7 +4147,7 @@ router.post(
             candidateName;
         candidateEmail = cand?.email ?? raw.email ?? null;
         candidateFirstName = cand?.firstName ?? raw.firstName ?? null;
-        const jobId = raw.jobId ?? null;
+        const jobId = raw.jobId ?? sessionJobId ?? null;
         let job: any = null;
         if (jobId) {
           [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId)).limit(1);
@@ -4283,7 +4391,11 @@ router.get("/interviews/:interviewId/summary", async (req: any, res) => {
   }
   res.json({
     ...summary,
-    claimEvidenceReview: reviewAssessmentClaims(interviewClaimFields(summary), session.answers, session.id),
+    claimEvidenceReview: reviewAssessmentClaims(
+      interviewClaimFields(summary),
+      session.answers,
+      session.id,
+    ),
     createdAt: summary.createdAt.toISOString(),
   });
 });
@@ -4371,13 +4483,21 @@ async function coordinatorJobScope(
   );
 }
 
-async function coordinatorInterviewerAllowed(interviewerId: string | null | undefined, jobId: string) {
+async function coordinatorInterviewerAllowed(
+  interviewerId: string | null | undefined,
+  jobId: string,
+) {
   if (!interviewerId) return true;
   try {
     const interviewer = await calendarStaff(interviewerId);
-    const [job] = await db.select().from(jobsTable)
-      .where(and(eq(jobsTable.id, jobId), await coordinatorJobScope(interviewer))).limit(1);
-    return Boolean(job && await recruiterOwnsResource(interviewer, { kind: "jobId", value: jobId }));
+    const [job] = await db
+      .select()
+      .from(jobsTable)
+      .where(and(eq(jobsTable.id, jobId), await coordinatorJobScope(interviewer)))
+      .limit(1);
+    return Boolean(
+      job && (await recruiterOwnsResource(interviewer, { kind: "jobId", value: jobId })),
+    );
   } catch (error) {
     if (error instanceof CalendarError) return false;
     throw error;
@@ -4385,20 +4505,27 @@ async function coordinatorInterviewerAllowed(interviewerId: string | null | unde
 }
 
 async function findCoordinatorScheduleRequest(
-  caller: Awaited<ReturnType<typeof calendarStaff>>, requestId: string,
+  caller: Awaited<ReturnType<typeof calendarStaff>>,
+  requestId: string,
 ) {
-  const [row] = await db.select({ schedule: interviewSchedulesTable })
+  const [row] = await db
+    .select({ schedule: interviewSchedulesTable })
     .from(interviewSchedulesTable)
     .innerJoin(applicationsTable, eq(interviewSchedulesTable.applicationId, applicationsTable.id))
     .innerJoin(jobsTable, eq(applicationsTable.jobId, jobsTable.id))
     .innerJoin(candidatesTable, eq(applicationsTable.candidateId, candidatesTable.id))
-    .where(and(
-      eq(interviewSchedulesTable.id, scheduleRequestId(caller.id, requestId)),
-      eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
-      await coordinatorJobScope(caller),
-      compliantCandidatePredicate(),
-      caller.role === "interviewer" ? eq(interviewSchedulesTable.interviewerId, caller.id) : undefined,
-    )).limit(1);
+    .where(
+      and(
+        eq(interviewSchedulesTable.id, scheduleRequestId(caller.id, requestId)),
+        eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
+        await coordinatorJobScope(caller),
+        compliantCandidatePredicate(),
+        caller.role === "interviewer"
+          ? eq(interviewSchedulesTable.interviewerId, caller.id)
+          : undefined,
+      ),
+    )
+    .limit(1);
   return row?.schedule ?? null;
 }
 
@@ -4437,30 +4564,33 @@ router.get("/coordinator/schedules", async (req: any, res) => {
     .innerJoin(applicationsTable, eq(interviewSchedulesTable.applicationId, applicationsTable.id))
     .innerJoin(candidatesTable, eq(applicationsTable.candidateId, candidatesTable.id))
     .innerJoin(jobsTable, eq(applicationsTable.jobId, jobsTable.id))
-    .where(and(
-      await coordinatorJobScope(caller),
-      eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
-      compliantCandidatePredicate(),
-      filterAppId ? eq(applicationsTable.id, filterAppId) : undefined,
-      caller.role === "interviewer" ? eq(interviewSchedulesTable.interviewerId, caller.id) : undefined,
-    ))
+    .where(
+      and(
+        await coordinatorJobScope(caller),
+        eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
+        compliantCandidatePredicate(),
+        filterAppId ? eq(applicationsTable.id, filterAppId) : undefined,
+        caller.role === "interviewer"
+          ? eq(interviewSchedulesTable.interviewerId, caller.id)
+          : undefined,
+      ),
+    )
     .orderBy(desc(interviewSchedulesTable.scheduledAt));
 
-  const schedules = rows
-    .map((r) => {
-      const first = r.firstName ?? "";
-      const last = r.lastName ?? "";
-      const candidateName = [first, last].filter(Boolean).join(" ") || "Unknown Candidate";
-      return {
-        ...r.schedule,
-        version: scheduleVersion(r.schedule),
-        scheduledAt: r.schedule.scheduledAt.toISOString(),
-        createdAt: r.schedule.createdAt.toISOString(),
-        candidateName,
-        candidateEmail: r.candidateEmail ?? null,
-        jobTitle: r.jobTitle ?? "Open Role",
-      };
-    });
+  const schedules = rows.map((r) => {
+    const first = r.firstName ?? "";
+    const last = r.lastName ?? "";
+    const candidateName = [first, last].filter(Boolean).join(" ") || "Unknown Candidate";
+    return {
+      ...r.schedule,
+      version: scheduleVersion(r.schedule),
+      scheduledAt: r.schedule.scheduledAt.toISOString(),
+      createdAt: r.schedule.createdAt.toISOString(),
+      candidateName,
+      candidateEmail: r.candidateEmail ?? null,
+      jobTitle: r.jobTitle ?? "Open Role",
+    };
+  });
 
   res.json(schedules);
 });
@@ -4489,9 +4619,18 @@ router.post(
       .from(applicationsTable)
       .innerJoin(jobsTable, eq(applicationsTable.jobId, jobsTable.id))
       .innerJoin(candidatesTable, eq(applicationsTable.candidateId, candidatesTable.id))
-      .where(and(eq(applicationsTable.id, applicationId), await coordinatorJobScope(caller), compliantCandidatePredicate()))
+      .where(
+        and(
+          eq(applicationsTable.id, applicationId),
+          await coordinatorJobScope(caller),
+          compliantCandidatePredicate(),
+        ),
+      )
       .limit(1);
-    if (!appRow || !(await recruiterOwnsResource(caller, { kind: "jobId", value: appRow.job.id }))) {
+    if (
+      !appRow ||
+      !(await recruiterOwnsResource(caller, { kind: "jobId", value: appRow.job.id }))
+    ) {
       res.status(404).json({ error: "Application not found" });
       return;
     }
@@ -4527,14 +4666,18 @@ router.post(
       res.status(400).json({ error: "Choose a future interview time." });
       return;
     }
-    if ((caller.role === "interviewer" && interviewerId !== caller.id) ||
-      !(await coordinatorInterviewerAllowed(interviewerId, appRow.job.id))) {
+    if (
+      (caller.role === "interviewer" && interviewerId !== caller.id) ||
+      !(await coordinatorInterviewerAllowed(interviewerId, appRow.job.id))
+    ) {
       res.status(404).json({ error: "Interviewer not available for this work order." });
       return;
     }
     try {
       const { schedule, replayed } = await createScheduleOnce(db, values, caller.id, requestId);
-      res.status(replayed ? 200 : 201).json({ ...schedule, version: scheduleVersion(schedule), replayed });
+      res
+        .status(replayed ? 200 : 201)
+        .json({ ...schedule, version: scheduleVersion(schedule), replayed });
     } catch (error) {
       if (!(error instanceof ScheduleSaveConflict)) throw error;
       res.status(409).json({ error: error.message });
@@ -4543,109 +4686,144 @@ router.post(
 );
 
 async function updateCoordinatorSchedule(req: any, res: any) {
-    /* Staff-only — schedule mutations affect interviewer calendars and must
+  /* Staff-only — schedule mutations affect interviewer calendars and must
      be tenant-scoped. */
-    const caller = res.locals.scheduleCaller as Awaited<ReturnType<typeof calendarStaff>>;
-    const [row] = await db
-      .select({ schedule: interviewSchedulesTable, job: jobsTable })
-      .from(interviewSchedulesTable)
-      .innerJoin(applicationsTable, eq(interviewSchedulesTable.applicationId, applicationsTable.id))
-      .innerJoin(jobsTable, eq(applicationsTable.jobId, jobsTable.id))
-      .innerJoin(candidatesTable, eq(applicationsTable.candidateId, candidatesTable.id))
-      .where(and(
+  const caller = res.locals.scheduleCaller as Awaited<ReturnType<typeof calendarStaff>>;
+  const [row] = await db
+    .select({ schedule: interviewSchedulesTable, job: jobsTable })
+    .from(interviewSchedulesTable)
+    .innerJoin(applicationsTable, eq(interviewSchedulesTable.applicationId, applicationsTable.id))
+    .innerJoin(jobsTable, eq(applicationsTable.jobId, jobsTable.id))
+    .innerJoin(candidatesTable, eq(applicationsTable.candidateId, candidatesTable.id))
+    .where(
+      and(
         eq(interviewSchedulesTable.id, req.params.scheduleId),
         eq(interviewSchedulesTable.tenantId, applicationsTable.tenantId),
         await coordinatorJobScope(caller),
         req.body.status === "cancelled" ? undefined : compliantCandidatePredicate(),
-        caller.role === "interviewer" ? eq(interviewSchedulesTable.interviewerId, caller.id) : undefined,
-      ))
-      .limit(1);
-    if (!row || !(await recruiterOwnsResource(caller, { kind: "jobId", value: row.job.id }))) {
-      res.status(404).json({ error: "Not found" });
-      return;
-    }
-    const existing = row.schedule;
-    if (req.body.expectedVersion && req.body.expectedVersion !== scheduleVersion(existing)) {
-      res.status(409).json({ error: SCHEDULE_CHANGED_MESSAGE, code: "schedule_changed" });
-      return;
-    }
-    const timingChange = req.body.scheduledAt !== undefined || req.body.durationMinutes !== undefined;
-    const activating = req.body.status && !["completed", "cancelled"].includes(req.body.status);
-    if (existing.panelRevision &&
-      ((req.body.interviewerId !== undefined && req.body.interviewerId !== existing.interviewerId) ||
-        req.body.type === "ai_interview")) {
-      res.status(409).json({ error: "Remove or review the saved panel before changing the primary interviewer or switching to an AI interview." });
-      return;
-    }
-    if (["completed", "cancelled"].includes(existing.status) &&
-      req.body.status !== undefined && req.body.status !== existing.status) {
-      res.status(409).json({ error: "This schedule is closed. Create a new schedule instead." });
-      return;
-    }
-    if ((timingChange || activating) && !isJobApprovedForInterview(row.job.status)) {
-      res.status(403).json({ error: JOB_NOT_APPROVED_MESSAGE });
-      return;
-    }
-    if ((timingChange || activating) && ["completed", "cancelled"].includes(existing.status)) {
-      res.status(409).json({ error: "This schedule is closed. Create a new schedule instead." });
-      return;
-    }
-    if ((timingChange || activating) &&
-      !assertFutureSchedule(req.body.scheduledAt ?? existing.scheduledAt.toISOString())) {
-      res.status(400).json({ error: "Choose a future interview time." });
-      return;
-    }
-    if (req.body.interviewerId !== undefined &&
-      ((caller.role === "interviewer" && req.body.interviewerId !== caller.id) ||
-        !(await coordinatorInterviewerAllowed(req.body.interviewerId, row.job.id)))) {
-      res.status(404).json({ error: "Interviewer not available for this work order." });
-      return;
-    }
-    const update: any = { ...req.body };
-    if (update.scheduledAt) update.scheduledAt = new Date(update.scheduledAt);
-    /* Don't allow tenantId reassignment via PUT body. */
-    delete update.tenantId;
-    delete update.expectedVersion;
-    if (existing.panelRevision && timingChange) update.status = "pending";
-    let sched;
-    try {
-      if (existing.panelRevision && (timingChange || activating)) {
-        [sched] = await dbAdmin.transaction(async tx => {
-          const locked = await lockPanelSchedule(tx, existing.id);
-          await tx.select().from(usersTable).where(eq(usersTable.id, caller.id)).for("share");
-          const currentCaller = await calendarStaff(caller.id, tx);
-          const [authorized] = await tx.select({ id: jobsTable.id }).from(jobsTable).where(and(
-            eq(jobsTable.id, locked.job.id),
-            await coordinatorJobScope(currentCaller, tx),
-          ));
-          if (!authorized ||
-            (currentCaller.role === "interviewer" && locked.schedule.interviewerId !== currentCaller.id))
-            throw new CalendarError(409, "schedule_changed", SCHEDULE_CHANGED_MESSAGE);
-          await assertSavedPanel(tx, existing,
-            update.scheduledAt?.toISOString() ?? existing.scheduledAt.toISOString(),
-            update.durationMinutes ?? existing.durationMinutes);
-          return tx.update(interviewSchedulesTable).set(update).where(scheduleSnapshotPredicate(existing)).returning();
-        });
-      } else {
-        [sched] = await db.update(interviewSchedulesTable).set(update).where(scheduleSnapshotPredicate(existing)).returning();
-      }
-    } catch (error) {
-      if (!(error instanceof CalendarError)) throw error;
-      res.status(error.status >= 500 ? 503 : 409).json({
-        error: "The whole panel could not be confirmed for this time. Nothing was saved. Review the panel or try again.",
+        caller.role === "interviewer"
+          ? eq(interviewSchedulesTable.interviewerId, caller.id)
+          : undefined,
+      ),
+    )
+    .limit(1);
+  if (!row || !(await recruiterOwnsResource(caller, { kind: "jobId", value: row.job.id }))) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+  const existing = row.schedule;
+  if (req.body.expectedVersion && req.body.expectedVersion !== scheduleVersion(existing)) {
+    res.status(409).json({ error: SCHEDULE_CHANGED_MESSAGE, code: "schedule_changed" });
+    return;
+  }
+  const timingChange = req.body.scheduledAt !== undefined || req.body.durationMinutes !== undefined;
+  const activating = req.body.status && !["completed", "cancelled"].includes(req.body.status);
+  if (
+    existing.panelRevision &&
+    ((req.body.interviewerId !== undefined && req.body.interviewerId !== existing.interviewerId) ||
+      req.body.type === "ai_interview")
+  ) {
+    res
+      .status(409)
+      .json({
+        error:
+          "Remove or review the saved panel before changing the primary interviewer or switching to an AI interview.",
       });
-      return;
+    return;
+  }
+  if (
+    ["completed", "cancelled"].includes(existing.status) &&
+    req.body.status !== undefined &&
+    req.body.status !== existing.status
+  ) {
+    res.status(409).json({ error: "This schedule is closed. Create a new schedule instead." });
+    return;
+  }
+  if ((timingChange || activating) && !isJobApprovedForInterview(row.job.status)) {
+    res.status(403).json({ error: JOB_NOT_APPROVED_MESSAGE });
+    return;
+  }
+  if ((timingChange || activating) && ["completed", "cancelled"].includes(existing.status)) {
+    res.status(409).json({ error: "This schedule is closed. Create a new schedule instead." });
+    return;
+  }
+  if (
+    (timingChange || activating) &&
+    !assertFutureSchedule(req.body.scheduledAt ?? existing.scheduledAt.toISOString())
+  ) {
+    res.status(400).json({ error: "Choose a future interview time." });
+    return;
+  }
+  if (
+    req.body.interviewerId !== undefined &&
+    ((caller.role === "interviewer" && req.body.interviewerId !== caller.id) ||
+      !(await coordinatorInterviewerAllowed(req.body.interviewerId, row.job.id)))
+  ) {
+    res.status(404).json({ error: "Interviewer not available for this work order." });
+    return;
+  }
+  const update: any = { ...req.body };
+  if (update.scheduledAt) update.scheduledAt = new Date(update.scheduledAt);
+  /* Don't allow tenantId reassignment via PUT body. */
+  delete update.tenantId;
+  delete update.expectedVersion;
+  if (existing.panelRevision && timingChange) update.status = "pending";
+  let sched;
+  try {
+    if (existing.panelRevision && (timingChange || activating)) {
+      [sched] = await dbAdmin.transaction(async (tx) => {
+        const locked = await lockPanelSchedule(tx, existing.id);
+        await tx.select().from(usersTable).where(eq(usersTable.id, caller.id)).for("share");
+        const currentCaller = await calendarStaff(caller.id, tx);
+        const [authorized] = await tx
+          .select({ id: jobsTable.id })
+          .from(jobsTable)
+          .where(
+            and(eq(jobsTable.id, locked.job.id), await coordinatorJobScope(currentCaller, tx)),
+          );
+        if (
+          !authorized ||
+          (currentCaller.role === "interviewer" &&
+            locked.schedule.interviewerId !== currentCaller.id)
+        )
+          throw new CalendarError(409, "schedule_changed", SCHEDULE_CHANGED_MESSAGE);
+        await assertSavedPanel(
+          tx,
+          existing,
+          update.scheduledAt?.toISOString() ?? existing.scheduledAt.toISOString(),
+          update.durationMinutes ?? existing.durationMinutes,
+        );
+        return tx
+          .update(interviewSchedulesTable)
+          .set(update)
+          .where(scheduleSnapshotPredicate(existing))
+          .returning();
+      });
+    } else {
+      [sched] = await db
+        .update(interviewSchedulesTable)
+        .set(update)
+        .where(scheduleSnapshotPredicate(existing))
+        .returning();
     }
-    if (!sched) {
-      res.status(409).json({ error: SCHEDULE_CHANGED_MESSAGE, code: "schedule_changed" });
-      return;
-    }
-    res.json({
-      ...sched,
-      version: scheduleVersion(sched),
-      scheduledAt: sched.scheduledAt.toISOString(),
-      createdAt: sched.createdAt.toISOString(),
+  } catch (error) {
+    if (!(error instanceof CalendarError)) throw error;
+    res.status(error.status >= 500 ? 503 : 409).json({
+      error:
+        "The whole panel could not be confirmed for this time. Nothing was saved. Review the panel or try again.",
     });
+    return;
+  }
+  if (!sched) {
+    res.status(409).json({ error: SCHEDULE_CHANGED_MESSAGE, code: "schedule_changed" });
+    return;
+  }
+  res.json({
+    ...sched,
+    version: scheduleVersion(sched),
+    scheduledAt: sched.scheduledAt.toISOString(),
+    createdAt: sched.createdAt.toISOString(),
+  });
 }
 router.put(
   "/coordinator/schedules/:scheduleId",
@@ -4674,8 +4852,10 @@ async function updateInterviewCompletionStage(params: Parameters<typeof changeCa
     if (!(error instanceof AtsStageOwnershipConflict)) throw error;
     // Assessment evidence/queue handoff remain valid independently of a native
     // pipeline move. Never fail the candidate's completed interview for this.
-    logger.info({code:error.code,jobId:params.jobId},
-      "[interviews] ATS-owned hiring stage preserved; assessment completion continues");
+    logger.info(
+      { code: error.code, jobId: params.jobId },
+      "[interviews] ATS-owned hiring stage preserved; assessment completion continues",
+    );
   }
 }
 
