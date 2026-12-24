@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiBase, apiFetch } from "@/lib/api";
+import { clearEmailConfirmation, pendingEmailConfirmation } from "@/lib/pending-email-confirmation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 
@@ -13,11 +14,10 @@ export function EmailConfirmationCard({ onConfirmed }: { onConfirmed: () => void
 
   useEffect(() => {
     let active = true;
-    const token = new URLSearchParams(window.location.hash.slice(1)).get("confirm");
+    const token = pendingEmailConfirmation();
     void (async () => {
       try {
         if (token) {
-          window.history.replaceState(null, "", window.location.pathname);
           const res = await apiFetch(`${path}/confirm`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -25,6 +25,8 @@ export function EmailConfirmationCard({ onConfirmed }: { onConfirmed: () => void
           });
           const body = await res.json();
           if (!active) return;
+          clearEmailConfirmation();
+          window.history.replaceState(null, "", window.location.pathname);
           setMessage(res.ok ? "Email confirmed. All your interviews are shown below." : body.error);
           if (res.ok) {
             onConfirmed();
@@ -36,6 +38,9 @@ export function EmailConfirmationCard({ onConfirmed }: { onConfirmed: () => void
         if (active && res.ok && !body.confirmed) setEmail(body.email);
       } catch {
         // The interview list still works without this optional check.
+        if (!active || !token) return;
+        clearEmailConfirmation();
+        setMessage("Your email could not be confirmed. Click the link in the email again.");
       }
     })();
     return () => {

@@ -25,7 +25,7 @@
  * Portal routes use a separate <PortalRoute> guard keyed to candidateToken.
  */
 
-import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
+import { useLocation, Switch, Route, Router as WouterRouter, Redirect } from "wouter";
 import { TourProvider } from "@/lib/tour/TourProvider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -70,6 +70,7 @@ import ClientsList from "@/pages/recruiter/clients/index";
 import ClientDetail from "@/pages/recruiter/clients/[id]";
 import CandidatePortal from "@/pages/portal/index";
 import PortalInterviews from "@/pages/portal/interviews";
+import { pendingEmailConfirmation } from "@/lib/pending-email-confirmation";
 import PrepCenter from "@/pages/portal/prep";
 import PortalApplications from "@/pages/portal/applications";
 import PortalIntroduction from "@/pages/portal/introduction";
@@ -147,8 +148,13 @@ const queryClient = new QueryClient({
 
 function ProtectedRoute({ component: Component, roles }: { component: any; roles?: string[] }) {
   const { user, isAuthenticated, isLoading } = useAuth();
+  const [location] = useLocation();
   if (isLoading) return <div className="min-h-screen flex items-center justify-center"><div className="animate-spin w-8 h-8 border-4 border-primary border-t-transparent rounded-full" /></div>;
-  if (!isAuthenticated) return <Redirect to="/login" />;
+  if (!isAuthenticated) return <Redirect to={pendingEmailConfirmation() ? "/portal/login" : "/login"} />;
+  // Finish an emailed confirmation right after the candidate signs in.
+  if (user?.role === "candidate" && location !== "/portal/interviews" && pendingEmailConfirmation()) {
+    return <Redirect to="/portal/interviews" />;
+  }
   if (roles && user && !roles.includes(user.role)) {
     if (user.role === "candidate")        return <Redirect to="/portal/career" />;
     if (user.role === "hiring_manager")   return <Redirect to="/hiring/dashboard" />;

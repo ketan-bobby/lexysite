@@ -14,6 +14,7 @@ import { ThemeProvider } from "next-themes";
 import { setAuthTokenGetter } from "@workspace/api-client-react";
 import { authHeaders } from "./lib/api";
 import App from "./App";
+import { captureEmailConfirmation } from "./lib/pending-email-confirmation";
 import "./index.css";
 
 // Match apiFetch in development previews where third-party cookies are blocked.
@@ -59,6 +60,8 @@ if (import.meta.env.DEV && typeof window !== "undefined" && window.ResizeObserve
     }
   };
 }
+
+captureEmailConfirmation();
 
 createRoot(document.getElementById("root")!).render(
   <ThemeProvider
